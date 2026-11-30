@@ -17,7 +17,7 @@ Codex Account Manager 是一个在本机运行的 Codex 多账号管理器。它
 
 也可以打开 [Latest Release](https://github.com/bennettnaida-cloud/codex-account-manager/releases/tag/latest) 查看版本、发布时间和全部文件。
 
-当前发布版本为 2.4.9。Windows 2.4.9 修复新版 Codex Desktop（26.1117+）启动就绪识别一直超时显示「尚未确认主页面就绪」的问题（兼容 `remote_connections.connection_state_changed`／`manager_state_set` 本地连接日志，页面就绪后立即确认并解锁按钮），并大幅优化账号切换与启动速度（15 分钟内已验证模型目录直接命中本地缓存省去 4 秒阻塞查询、官方模板后台刷新、缩短旧客户端关闭等待 8s → 1.5s、插件清单元数据缓存跳过重复扫描）。详见 [2.4.9 更新说明](docs/release-2.4.9.md)。同时包含 2.4.6–2.4.8 系统配置与模型价格页重构、16 模型官方定价目录、额度展示去噪与浅色主题提亮，2.4.5 全画布宇宙星空背景与本地网关 HTTP 413 压缩重试（`request-boundary-v19`），以及 2.4.3／2.4.1 核心修复。macOS 本次同步版本号。
+当前发布版本为 2.4.10。Windows 官方 ChatGPT 登录新增手动回调入口：浏览器未自动回传时，可在新增/编辑账号窗口或重新登录弹窗中粘贴最终回调链接并提交。链接与本次登录绑定，只有官方组件验证成功后才能保存。详见 [2.4.10 更新说明](docs/release-2.4.10.md)。保留 2.4.9 新版 Codex 就绪检测与启动提速，以及既有模型同步、账号轮换、额度统计、代理和主题功能。macOS 本次仅同步版本号，不包含手动回调入口。
 
 保留旧会话续聊用量统计、轮换、逐账号代理与模型目录，以及升级时同步桌面和任务栏快捷方式。当前本机桌面版本为 Windows OpenAI.Codex 26.1002.7124.0（ChatGPT.exe）；专项回归并不等于已在所有电脑上完成交互实测，未来版本及第三方上游仍需按实际协议验证。
 
@@ -153,7 +153,7 @@ Windows：
 仓库使用 [Build and publish latest packages](https://github.com/bennettnaida-cloud/codex-account-manager/actions/workflows/build-latest.yml) 自动发布：
 
 1. 将经过测试的源码和 README 推送到 `main`。
-2. 发布前把根目录 `VERSION` 更新为目标版本；GitHub Actions 构建并验证 Windows 安装包，macOS 安装包作为独立发布资产维护，不阻塞 Windows CI。
+2. 发布前同步根目录 `VERSION`、Windows 运行时版本和 macOS 包版本；GitHub Actions 分别构建并验证两平台安装包，均通过后统一发布。
 3. 工作流覆盖 `latest` Release 中固定名称的 ZIP、SHA-256 和 `update-manifest.json`。
 4. README 的下载链接始终指向 `latest`，以后无需修改下载地址，也不要把大型 ZIP 提交到 Git 仓库。
 
