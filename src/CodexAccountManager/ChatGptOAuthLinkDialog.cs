@@ -7,6 +7,7 @@ internal sealed class ChatGptOAuthLinkDialog : Form
     private readonly string _loginUrl;
     private readonly TextBox _urlBox;
     private readonly Label _copyStatus;
+    private readonly OAuthCallbackInput _callbackInput;
     private bool _allowClose;
     private bool _cancellationRaised;
 
@@ -21,8 +22,8 @@ internal sealed class ChatGptOAuthLinkDialog : Form
         Text = "ChatGPT 官方网页登录";
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(720, 430);
-        MinimumSize = new Size(660, 410);
+        ClientSize = new Size(720, 590);
+        MinimumSize = new Size(660, 570);
         MaximizeBox = false;
         MinimizeBox = false;
         ShowInTaskbar = false;
@@ -34,7 +35,7 @@ internal sealed class ChatGptOAuthLinkDialog : Form
             Dock = DockStyle.Fill,
             Padding = new Padding(28, 24, 28, 22),
             ColumnCount = 2,
-            RowCount = 7,
+            RowCount = 8,
             BackColor = palette.SurfaceColor
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -45,6 +46,7 @@ internal sealed class ChatGptOAuthLinkDialog : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 58F));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 160F));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
 
         var heading = new Label
@@ -126,6 +128,11 @@ internal sealed class ChatGptOAuthLinkDialog : Form
         layout.Controls.Add(privacyNote, 0, 5);
         layout.SetColumnSpan(privacyNote, 2);
 
+        _callbackInput = new OAuthCallbackInput(palette) { Dock = DockStyle.Fill };
+        _callbackInput.SetSession(authorization.CallbackSession);
+        layout.Controls.Add(_callbackInput, 0, 6);
+        layout.SetColumnSpan(_callbackInput, 2);
+
         var cancel = new ModernButton
         {
             Text = "取消本次登录",
@@ -134,7 +141,7 @@ internal sealed class ChatGptOAuthLinkDialog : Form
         };
         ThemeStyler.ApplySoftButton(cancel, palette);
         cancel.Click += (_, _) => RequestCancellation();
-        layout.Controls.Add(cancel, 0, 6);
+        layout.Controls.Add(cancel, 0, 7);
         layout.SetColumnSpan(cancel, 2);
 
         Controls.Add(layout);
@@ -242,6 +249,7 @@ internal sealed class ChatGptOAuthLinkDialog : Form
 
     private void ClearEphemeralValues()
     {
+        if (!_callbackInput.IsDisposed) _callbackInput.SetSession(null);
         if (!_urlBox.IsDisposed)
         {
             _urlBox.Clear();

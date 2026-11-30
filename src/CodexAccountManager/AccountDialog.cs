@@ -37,6 +37,7 @@ public sealed class AccountDialog : Form
     private readonly ModernInputShell _baseUrlShell;
     private readonly ModernInputShell _modelShell;
     private readonly PillLabel _oauthStatusBadge = new();
+    private readonly OAuthCallbackInput _oauthCallbackInput;
     private readonly Control[] _apiControls;
     private readonly ThemePalette _palette;
     private readonly ConstrainedToolTip _pathToolTip = new()
@@ -301,6 +302,11 @@ public sealed class AccountDialog : Form
         _oauthStatusBadge.UseMnemonic = false;
         _formCard.Controls.Add(_oauthStatusBadge);
 
+        _oauthCallbackInput = new OAuthCallbackInput(palette);
+        _oauthCallbackInput.SetBounds(164, 420, 744, 160);
+        _oauthCallbackInput.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        _formCard.Controls.Add(_oauthCallbackInput);
+
         _secretLabel.SetBounds(22, 247, 130, 38);
         _secretLabel.Font = new Font(Font.FontFamily, 9F, FontStyle.Bold);
         _secretLabel.TextAlign = ContentAlignment.MiddleLeft;
@@ -492,6 +498,7 @@ public sealed class AccountDialog : Form
             }
             _oauthCancellation?.Dispose();
             _oauthCancellation = null;
+            _oauthCallbackInput.SetSession(null);
             ClearOAuthLoginClipboard();
             ScheduleOAuthDraftCleanup();
             _pathToolTip.Dispose();
@@ -673,6 +680,9 @@ public sealed class AccountDialog : Form
         if (dialog._cancelButton.UseSurfaceSheen) failures.Add("cancel-sheen-enabled");
         if (!ButtonTextFits(dialog._browseButton)) failures.Add("browse-text-clipped");
         if (isOAuth && !ButtonTextFits(dialog._generateLoginLinkButton)) failures.Add("oauth-link-text-clipped");
+        if (isOAuth && (dialog._oauthCallbackInput.Top <= dialog._secretNoteCard.Bottom ||
+            dialog._oauthCallbackInput.Bottom > dialog._formCard.ClientSize.Height - 10 ||
+            dialog._oauthCallbackInput.Right > dialog._formCard.ClientSize.Width)) failures.Add("oauth-callback-overlap");
         if (!ButtonTextFits(dialog._saveButton)) failures.Add("save-text-clipped");
         if (!ButtonTextFits(dialog._cancelButton)) failures.Add("cancel-text-clipped");
         if (isApi && (dialog._apiNote.Parent != dialog._apiNoteCard || !dialog._apiControls.Contains(dialog._apiNoteCard))) failures.Add("api-note-hierarchy");
@@ -691,6 +701,28 @@ public sealed class AccountDialog : Form
             throw new InvalidOperationException(
                 $"Account dialog layout failed at scale {scale:0.##} in {authKind} mode: {string.Join(", ", failures)}.");
         }
+    }
+
+    internal static void RenderOAuthCallbackPreview(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var palette = new ThemeService(directory).GetPalette(ThemeMode.Light);
+        using var dialog = new AccountDialog(null, directory, palette, codex: new CodexCliService());
+        dialog._nameBox.Text = "示例账号";
+        dialog._homeBox.Text = @"C:\Accounts\example";
+        dialog._authKindBox.SelectedIndex = OfficialOAuthAuthIndex;
+        using var session = OfficialOAuthCallbackSession.TryCreate(
+            "https://auth.openai.com/oauth/authorize?state=preview&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback", default);
+        dialog._oauthCallbackInput.SetSession(session);
+        dialog.ShowInTaskbar = false;
+        dialog.StartPosition = FormStartPosition.Manual;
+        dialog.Location = new Point(-20000, -20000);
+        dialog.Show();
+        dialog.PerformLayout();
+        using var bitmap = new Bitmap(dialog.Width, dialog.Height);
+        dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+        bitmap.Save(Path.Combine(directory, "oauth-callback.png"));
+        dialog.Hide();
     }
 
     private static bool ButtonTextFits(ModernButton button)
@@ -994,6 +1026,7 @@ public sealed class AccountDialog : Form
         Directory.CreateDirectory(_oauthDraftRoot);
         _oauthDraftVerified = false;
         _oauthLoginUrl = "";
+        _oauthCallbackInput.SetSession(null);
         _oauthCancellation?.Dispose();
         var cancellation = new CancellationTokenSource();
         _oauthCancellation = cancellation;
@@ -1011,13 +1044,15 @@ public sealed class AccountDialog : Form
 
         var progress = new Progress<ChatGptOAuthAuthorization>(authorization =>
         {
-            if (IsDisposed || Disposing || !IsOfficialOAuthSelected)
+            if (IsDisposed || Disposing || !IsOfficialOAuthSelected ||
+                !ReferenceEquals(_oauthCancellation, cancellation) || cancellation.IsCancellationRequested)
             {
                 try { cancellation.Cancel(); } catch (ObjectDisposedException) { }
                 return;
             }
 
             _oauthLoginUrl = authorization.LoginUrl;
+            _oauthCallbackInput.SetSession(authorization.CallbackSession);
             _generateLoginLinkButton.Text = "复制登录链接";
             _oauthStatusBadge.Text = "登录链接已复制，正在等待浏览器登录…";
             _oauthStatusBadge.ForeColor = activeAccentText;
@@ -1094,6 +1129,7 @@ public sealed class AccountDialog : Form
             }
             if (!IsDisposed && !Disposing)
             {
+                _oauthCallbackInput.SetSession(null);
                 SetOAuthInputsBusy(false);
                 UpdateAuthMode();
             }
@@ -1108,6 +1144,7 @@ public sealed class AccountDialog : Form
         }
 
         _oauthCancellation?.Cancel();
+        _oauthCallbackInput.SetSession(null);
         ClearOAuthLoginClipboard();
         ScheduleOAuthDraftCleanup();
     }
@@ -1264,7 +1301,7 @@ public sealed class AccountDialog : Form
                     : "登录凭据";
             _secretLabel.Text = isApi ? "API Key" : "访问令牌";
             _secretNote.Text = isOAuth
-                ? $"点击登录方式右侧的“生成登录链接”。链接只会复制到剪贴板，不会自动打开浏览器；请自行粘贴并确认 ChatGPT 账号。只有官方回调完成并显示“✓ 已登录”后才能保存。\nOAuth 凭据只会保存在当前账号目录：{_homeBox.Text}"
+                ? $"点击“生成登录链接”后，粘贴到你选择的浏览器完成授权。若未自动回传，可在下方粘贴最终回调地址并提交；显示“✓ 已登录”后才能保存。\nOAuth 凭据只会保存在当前账号目录：{_homeBox.Text}"
                 : isApi
                     ? $"API Key 只会保存到当前账号目录：{_homeBox.Text}\n新增时必填；编辑时留空会保留该目录中的原 API Key。"
                     : useTokenUpdateButton
@@ -1298,6 +1335,7 @@ public sealed class AccountDialog : Form
                 : _homeShell.Width;
             _oauthStatusBadge.Visible = isOAuth;
             _oauthStatusBadge.Enabled = isOAuth;
+            _oauthCallbackInput.Visible = isOAuth;
 
             if (isOAuth)
             {
@@ -1390,7 +1428,9 @@ public sealed class AccountDialog : Form
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
             _saveButton.Width = Math.Max((int)Math.Ceiling(140 * scale),
                 saveTextWidth + 2 * Math.Max(10, _saveButton.Padding.Horizontal / 2) + (int)Math.Ceiling(8 * scale));
-            var contentBottom = isApi ? _apiNoteCard.Bottom : _secretNoteCard.Bottom;
+            if (isOAuth)
+                _oauthCallbackInput.Top = _secretNoteCard.Bottom + (int)Math.Ceiling(8 * scale);
+            var contentBottom = isApi ? _apiNoteCard.Bottom : isOAuth ? _oauthCallbackInput.Bottom : _secretNoteCard.Bottom;
             var desiredCardHeight = contentBottom + cardBottomPadding;
             var desiredClientWidth = Math.Max(ClientSize.Width, _formCard.Right + horizontalMargin);
             var desiredClientHeight = _formCard.Top + desiredCardHeight + footerGap + _saveButton.Height + bottomMargin;

@@ -13595,6 +13595,7 @@ public sealed partial class CodexCliService
         Task<string>? stderrTask = null;
         string? loginId = null;
         var loginCompleted = false;
+        OfficialOAuthCallbackSession? callbackSession = null;
         try
         {
             process.Start();
@@ -13658,10 +13659,10 @@ public sealed partial class CodexCliService
 
             // The URL is intentionally reported only to the in-memory UI callback. It is never
             // written to logs, account manifests, settings, or command-line arguments.
-            progress?.Report(new ChatGptOAuthAuthorization(authUrl));
-
             using var loginTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             loginTimeout.CancelAfter(TimeSpan.FromMinutes(15));
+            callbackSession = OfficialOAuthCallbackSession.TryCreate(authUrl, loginTimeout.Token);
+            progress?.Report(new ChatGptOAuthAuthorization(authUrl) { CallbackSession = callbackSession });
             while (true)
             {
                 var message = await ReadAppServerMessageAsync(
@@ -13721,6 +13722,7 @@ public sealed partial class CodexCliService
         }
         finally
         {
+            callbackSession?.Dispose();
             if (!loginCompleted && !string.IsNullOrWhiteSpace(loginId) && !HasProcessExited(process))
             {
                 try
@@ -16438,7 +16440,10 @@ public sealed record ChatGptDeviceAuthorization(
     string BrowserName,
     string BrowserNotice);
 
-public sealed record ChatGptOAuthAuthorization(string LoginUrl);
+public sealed record ChatGptOAuthAuthorization(string LoginUrl)
+{
+    internal OfficialOAuthCallbackSession? CallbackSession { get; init; }
+}
 
 internal enum DeviceAuthBrowserKind
 {

@@ -31,6 +31,21 @@ static class Program
             }
         }
 
+        if (args.Contains("--oauth-callback-self-test", StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                ApplicationConfiguration.Initialize();
+                OfficialOAuthCallbackTests.ValidateAsync().GetAwaiter().GetResult();
+                AccountDialog.ValidateExistingTokenEditLayout();
+                var previewIndex = Array.IndexOf(args, "--preview-directory");
+                if (previewIndex >= 0 && previewIndex + 1 < args.Length)
+                    AccountDialog.RenderOAuthCallbackPreview(args[previewIndex + 1]);
+                Console.WriteLine("OAuth callback UI layout passed at 100%, 150% and 200%.");
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        }
         if (args.Contains("--access-token-model-self-test", StringComparer.OrdinalIgnoreCase))
         {
             try { CodexCliService.ValidateAccessTokenRemoteDiscoveryAsync().GetAwaiter().GetResult(); return 0; }
@@ -716,6 +731,7 @@ static class Program
             CodexCliService.ValidateDualLoginLaunchTransaction();
             CodexCliService.ValidateServiceTierAccountIsolation();
             CodexCliService.ValidateOfficialOAuthBrowserFlow();
+            OfficialOAuthCallbackTests.ValidateAsync().GetAwaiter().GetResult();
             CodexCliService.ValidateOfficialOAuthProfileProjection();
             CodexCliService.ValidateDesktopStateRewrite();
             CodexCliService.ValidateCompatibleApiLaunchPreflight();
@@ -878,6 +894,7 @@ static class Program
         var progress = new Progress<ChatGptOAuthAuthorization>(authorization =>
         {
             if (CodexCliService.IsAllowedOfficialOAuthAuthorizationUri(authorization.LoginUrl) &&
+                authorization.CallbackSession != null &&
                 Uri.TryCreate(authorization.LoginUrl, UriKind.Absolute, out var uri))
             {
                 linkReceived.TrySetResult(uri);
@@ -906,7 +923,7 @@ static class Program
                 // Expected: this diagnostic only verifies link generation, then cancels before login.
             }
             Console.WriteLine(
-                $"OAuth link probe passed. Scheme={uri.Scheme}; Host={uri.Host}; URL was not printed or persisted.");
+                $"OAuth link probe passed. Manual callback available; Scheme={uri.Scheme}; Host={uri.Host}; URL was not printed or persisted.");
             return 0;
         }
         catch (Exception ex)
