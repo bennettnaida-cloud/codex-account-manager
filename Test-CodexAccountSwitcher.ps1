@@ -3262,7 +3262,7 @@ if ($accountStoreSource -notmatch 'LegacyCompatibleApiProviderId\s*=\s*"codex_co
 }
 if ($cliServiceModelsSource -notmatch 'AccessTokenModel\s*=>\s*ModelCatalogService\.CanonicalDefaultModel' -or
     $cliServiceModelsSource -notmatch 'AccessTokenReasoningEffort\s*=>\s*ModelCatalogService\.DefaultReasoningEffort' -or
-    $cliServiceModelsSource -notmatch 'CompatibleApiDefaultModel\s*=\s*"gpt-5\.5"' -or
+    $cliServiceModelsSource -notmatch 'CompatibleApiDefaultModel\s*=\s*AccountRecord\.DefaultApiModel' -or
     $cliServiceModelsSource -notmatch 'CompatibleApiReasoningEffort\s*=\s*"xhigh"' -or
     $cliServiceSource -notmatch 'sites@openai-bundled' -or
     $cliServiceSource -notmatch 'SanitizeCuratedPluginManifests') {

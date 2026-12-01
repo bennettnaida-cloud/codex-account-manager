@@ -4,7 +4,7 @@ namespace CodexAccountManager;
 
 public sealed class AccountRecord
 {
-    internal const string DefaultApiModel = "gpt-6.1-sol";
+    internal const string DefaultApiModel = "gpt-6.2-astra";
 
     // A fresh registration must not inherit cached state when a name/home is reused.
     // Missing IDs retain the legacy key so upgrading existing accounts is non-destructive.

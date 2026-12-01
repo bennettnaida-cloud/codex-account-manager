@@ -17,7 +17,7 @@ Codex Account Manager 是一个在本机运行的 Codex 多账号管理器。它
 
 也可以打开 [Latest Release](https://github.com/bennettnaida-cloud/codex-account-manager/releases/tag/latest) 查看版本、发布时间和全部文件。
 
-当前发布版本为 2.4.10。Windows 官方 ChatGPT 登录新增手动回调入口：浏览器未自动回传时，可在新增/编辑账号窗口或重新登录弹窗中粘贴最终回调链接并提交。链接与本次登录绑定，只有官方组件验证成功后才能保存。详见 [2.4.10 更新说明](docs/release-2.4.10.md)。保留 2.4.9 新版 Codex 就绪检测与启动提速，以及既有模型同步、账号轮换、额度统计、代理和主题功能。macOS 本次仅同步版本号，不包含手动回调入口。
+当前发布版本为 2.4.11。新增兼容 API 账号的默认模型统一更新为 `gpt-6.2-astra`（覆盖 Windows 新增账号弹窗、账号字段、文件导入与配置生成空模型兜底，以及 macOS 兼容 API 默认模型，同时内置官方 `assets/codex-models/gpt-6.2-astra.json` 模板）；已有账号明确设置的模型继续保留。详见 [2.4.11 更新说明](docs/release-2.4.11.md)。保留 2.4.10 官方 ChatGPT 手动回传回调入口、2.4.9 新版 Codex 就绪检测与启动提速，以及既有模型同步、账号轮换、额度统计、代理和主题功能。
 
 保留旧会话续聊用量统计、轮换、逐账号代理与模型目录，以及升级时同步桌面和任务栏快捷方式。当前本机桌面版本为 Windows OpenAI.Codex 26.1002.7124.0（ChatGPT.exe）；专项回归并不等于已在所有电脑上完成交互实测，未来版本及第三方上游仍需按实际协议验证。
 

@@ -13,6 +13,7 @@ const ACCESS_TOKEN_CHATGPT_BASE_URL = 'http://127.0.0.1:8317/backend-api';
 const AUTH_KIND_ACCESS_TOKEN = 'access_token';
 const AUTH_KIND_COMPATIBLE_API = 'compatible_api';
 const AUTH_KIND_OFFICIAL_OAUTH = 'official_oauth';
+const DEFAULT_COMPATIBLE_API_MODEL = 'gpt-6.2-astra';
 const DEFAULT_OAUTH_DRAFT_TTL_MS = 15 * 60 * 1000;
 const QUOTA_SNAPSHOT_CACHE_VERSION = 1;
 const PENDING_OAUTH_DIRECTORY_PATTERN = /^\.pending-oauth-[A-Za-z0-9]{6}$/;
@@ -168,7 +169,7 @@ function isOfficialOAuthAuthFile(authPath) {
 
 function buildCompatibleApiConfig(account, existingText = '') {
   const providerName = account.apiProviderName || 'OpenAI Compatible';
-  const model = account.apiModel || defaultModel();
+  const model = account.apiModel || DEFAULT_COMPATIBLE_API_MODEL;
   const wireApi = 'responses';
   const generated = `model_provider = "codex_account_manager"
 model = ${tomlString(model)}
@@ -696,7 +697,7 @@ class AccountStore {
       authKind,
       apiProviderName: String(value.apiProviderName || 'OpenAI'),
       apiBaseUrl: String(value.apiBaseUrl || ''),
-      apiModel: String(value.apiModel || defaultModel()),
+      apiModel: String(value.apiModel || (authKind === AUTH_KIND_COMPATIBLE_API ? DEFAULT_COMPATIBLE_API_MODEL : defaultModel())),
       apiWireApi: 'responses',
       createdAt: value.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
