@@ -7,11 +7,14 @@ namespace CodexAccountManager;
 internal sealed partial class LocalPatGatewayHost
 {
     private const int CompactionSseBufferMaxBytes = 16 * 1024 * 1024;
-    private const int CompactionV2MaxRetries = 1;
+    private const int CompactionV2MaxRetries = 2;
+    private const int CompatiblePreOutputMaxRetries = 2;
+    private const int CompatibleSsePreludeMaxBytes = 64 * 1024;
     private static readonly TimeSpan CompactionSseKeepAliveInterval = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan CompactionSseIdleTimeout = TimeSpan.FromSeconds(180);
     private static readonly TimeSpan CompactionSseAttemptTimeout = TimeSpan.FromSeconds(300);
     private static readonly TimeSpan GeneralSseStallTimeout = TimeSpan.FromSeconds(360);
+    private static readonly TimeSpan CompatibleSsePreludePeekTimeout = TimeSpan.FromSeconds(25);
     private static readonly byte[] CompactionTriggerMarkerBytes =
         Encoding.UTF8.GetBytes("compaction_trigger");
     private static readonly byte[] CompactionKeepAliveCommentBytes =
@@ -454,15 +457,18 @@ internal sealed partial class LocalPatGatewayHost
                                       c.ValueKind == JsonValueKind.String
                             ? c.GetString() ?? ""
                             : "";
+                        var errType = errObj.ValueKind == JsonValueKind.Object &&
+                                      errObj.TryGetProperty("type", out var et) &&
+                                      et.ValueKind == JsonValueKind.String
+                            ? et.GetString() ?? ""
+                            : "";
                         var errMsg = errObj.ValueKind == JsonValueKind.Object &&
                                      errObj.TryGetProperty("message", out var m) &&
                                      m.ValueKind == JsonValueKind.String
                             ? m.GetString()
                             : null;
                         terminalErrorMessage = string.IsNullOrWhiteSpace(errMsg) ? type : errMsg;
-                        if (errCode is "incomplete_stream" or "pool_unavailable" or
-                            "server_is_overloaded" or "overloaded_error" or
-                            "service_unavailable_error" or "upstream_error" or "auth_unavailable")
+                        if (IsRetryablePreOutputSseFailure(errCode, errType, errMsg))
                         {
                             retryableStreamError = true;
                         }
@@ -614,6 +620,335 @@ internal sealed partial class LocalPatGatewayHost
             FilteredStreamBytes: filteredOutput.ToArray(),
             SawTerminalFailure: false,
             TerminalErrorMessage: "上游返回了 response.completed，但缺少 compaction 压缩输出项。");
+    }
+
+    private static bool IsCompatibleTransientHttpStatus(HttpStatusCode statusCode) =>
+        statusCode is HttpStatusCode.BadGateway
+            or HttpStatusCode.ServiceUnavailable
+            or HttpStatusCode.GatewayTimeout;
+
+    private static TimeSpan SelectCompatiblePreOutputRetryDelay(int retryIndex) =>
+        retryIndex switch
+        {
+            <= 0 => TimeSpan.FromMilliseconds(1000),
+            1 => TimeSpan.FromMilliseconds(2200),
+            _ => TimeSpan.FromMilliseconds(3000)
+        };
+
+    internal static bool IsRetryablePreOutputSseFailure(
+        string? errorCode,
+        string? errorType,
+        string? errorMessage)
+    {
+        var code = (errorCode ?? string.Empty).Trim().ToLowerInvariant();
+        var type = (errorType ?? string.Empty).Trim().ToLowerInvariant();
+        var message = (errorMessage ?? string.Empty).Trim().ToLowerInvariant();
+
+        // Never replay deterministic client, auth, quota, or payload validation errors.
+        if (code is "invalid_request_error" or "invalid_api_key" or "invalid_token" or
+                "token_expired" or "authentication_error" or "permission_error" or
+                "context_length_exceeded" or "content_policy_violation" or
+                "insufficient_quota" or "usage_limit_reached" or "missing_required_parameter" or
+                "model_not_found" or "unsupported_value" ||
+            type is "invalid_request_error" or "authentication_error" or "permission_error")
+        {
+            return false;
+        }
+
+        if (message.Contains("http 400", StringComparison.Ordinal) ||
+            message.Contains("http 401", StringComparison.Ordinal) ||
+            message.Contains("http 403", StringComparison.Ordinal) ||
+            message.Contains("http 404", StringComparison.Ordinal) ||
+            message.Contains("http 413", StringComparison.Ordinal) ||
+            message.Contains("http 422", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (code is "incomplete_stream" or "pool_unavailable" or
+            "server_is_overloaded" or "overloaded_error" or
+            "service_unavailable_error" or "service_unavailable" or
+            "auth_unavailable" or "bad_gateway" or "gateway_timeout" or
+            "internal_server_error" or "server_error" or "upstream_timeout")
+        {
+            return true;
+        }
+
+        if (type is "server_error" or "overloaded_error" or "service_unavailable_error")
+        {
+            return true;
+        }
+
+        var hasTransientHttpOrCapacityMessage =
+            message.Contains("http 500", StringComparison.Ordinal) ||
+            message.Contains("http 502", StringComparison.Ordinal) ||
+            message.Contains("http 503", StringComparison.Ordinal) ||
+            message.Contains("http 504", StringComparison.Ordinal) ||
+            message.Contains("http 520", StringComparison.Ordinal) ||
+            message.Contains("http 521", StringComparison.Ordinal) ||
+            message.Contains("http 522", StringComparison.Ordinal) ||
+            message.Contains("http 523", StringComparison.Ordinal) ||
+            message.Contains("http 524", StringComparison.Ordinal) ||
+            message.Contains("overloaded", StringComparison.Ordinal) ||
+            message.Contains("service unavailable", StringComparison.Ordinal) ||
+            message.Contains("temporarily unavailable", StringComparison.Ordinal) ||
+            message.Contains("bad gateway", StringComparison.Ordinal) ||
+            message.Contains("gateway timeout", StringComparison.Ordinal) ||
+            message.Contains("connection reset", StringComparison.Ordinal) ||
+            message.Contains("upstream timeout", StringComparison.Ordinal);
+
+        if (code == "upstream_error")
+        {
+            return string.IsNullOrEmpty(message) || hasTransientHttpOrCapacityMessage;
+        }
+
+        return hasTransientHttpOrCapacityMessage;
+    }
+
+    internal sealed record CompatibleSsePreludePeekResult(
+        bool CanRetryPreOutput,
+        string FailureReason,
+        string? ErrorMessage,
+        byte[] BufferedBytes,
+        bool UpstreamReachedEof);
+
+    /// <summary>
+    /// Peeks the SSE prelude of a compatible API 200 stream before any downstream
+    /// headers or bytes are committed. Transparently detects pre-output relay
+    /// failures (such as pool_forward.py emitting <c>CPA upstream HTTP 503</c>
+    /// inside an HTTP 200 SSE envelope) while passing normal streams through
+    /// immediately upon the first substantive frame.
+    /// </summary>
+    internal static async Task<CompatibleSsePreludePeekResult> PeekCompatibleSsePreludeAsync(
+        Stream upstreamStream,
+        TimeSpan peekTimeout,
+        CancellationToken cancellationToken)
+    {
+        using var peekCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        peekCts.CancelAfter(peekTimeout);
+
+        var buffered = new MemoryStream(8192);
+        var frameBuf = new List<byte>(4096);
+        var readBuf = new byte[16 * 1024];
+        var sawSubstantiveFrame = false;
+        var retryableFailure = false;
+        string failureReason = "";
+        string? errorMessage = null;
+
+        // Returns true when we have reached a definitive decision and should stop peeking.
+        bool InspectCompletedFrame(ReadOnlySpan<byte> rawFrame)
+        {
+            if (rawFrame.IsEmpty || IsKeepAliveSseFrame(rawFrame))
+            {
+                return false;
+            }
+
+            sawSubstantiveFrame = true;
+            var remaining = rawFrame;
+            while (!remaining.IsEmpty)
+            {
+                var nl = remaining.IndexOf((byte)'\n');
+                ReadOnlySpan<byte> line;
+                if (nl >= 0)
+                {
+                    line = remaining[..nl];
+                    remaining = remaining[(nl + 1)..];
+                }
+                else
+                {
+                    line = remaining;
+                    remaining = ReadOnlySpan<byte>.Empty;
+                }
+                if (!line.IsEmpty && line[^1] == (byte)'\r')
+                {
+                    line = line[..^1];
+                }
+                if (!line.StartsWith("data:"u8))
+                {
+                    continue;
+                }
+
+                var dataSpan = line["data:".Length..];
+                while (!dataSpan.IsEmpty && dataSpan[0] == (byte)' ')
+                {
+                    dataSpan = dataSpan[1..];
+                }
+                if (dataSpan.IsEmpty || dataSpan.SequenceEqual("[DONE]"u8))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    using var doc = JsonDocument.Parse(dataSpan.ToArray());
+                    var root = doc.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object)
+                    {
+                        return true;
+                    }
+                    var eventType = root.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String
+                        ? t.GetString() ?? ""
+                        : "";
+                    if (string.Equals(eventType, "response.failed", StringComparison.Ordinal) ||
+                        string.Equals(eventType, "error", StringComparison.Ordinal))
+                    {
+                        var errObj = root.TryGetProperty("error", out var directErr) &&
+                                     directErr.ValueKind == JsonValueKind.Object
+                            ? directErr
+                            : root.TryGetProperty("response", out var failedResp) &&
+                              failedResp.ValueKind == JsonValueKind.Object &&
+                              failedResp.TryGetProperty("error", out var nestedErr) &&
+                              nestedErr.ValueKind == JsonValueKind.Object
+                                ? nestedErr
+                                : default;
+                        var errCode = errObj.ValueKind == JsonValueKind.Object &&
+                                      errObj.TryGetProperty("code", out var c) &&
+                                      c.ValueKind == JsonValueKind.String
+                            ? c.GetString()
+                            : null;
+                        var errType = errObj.ValueKind == JsonValueKind.Object &&
+                                      errObj.TryGetProperty("type", out var et) &&
+                                      et.ValueKind == JsonValueKind.String
+                            ? et.GetString()
+                            : null;
+                        var errMsg = errObj.ValueKind == JsonValueKind.Object &&
+                                     errObj.TryGetProperty("message", out var m) &&
+                                     m.ValueKind == JsonValueKind.String
+                            ? m.GetString()
+                            : null;
+                        errorMessage = errMsg;
+                        if (IsRetryablePreOutputSseFailure(errCode, errType, errMsg))
+                        {
+                            retryableFailure = true;
+                            failureReason = "sse_preoutput_transient_error";
+                        }
+                    }
+                    // Either retryable pre-output failure or normal first substantive event
+                    // (e.g. response.created) — stop peeking immediately.
+                    return true;
+                }
+                catch (JsonException)
+                {
+                    return true;
+                }
+            }
+
+            return true;
+        }
+
+        try
+        {
+            while (true)
+            {
+                int read;
+                try
+                {
+                    read = await upstreamStream.ReadAsync(readBuf, peekCts.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Peek budget expired without a substantive event; pass through immediately
+                    // so slow-TTFB upstream streams are never delayed further.
+                    return new CompatibleSsePreludePeekResult(
+                        CanRetryPreOutput: false,
+                        FailureReason: "",
+                        ErrorMessage: null,
+                        BufferedBytes: buffered.ToArray(),
+                        UpstreamReachedEof: false);
+                }
+
+                if (read == 0)
+                {
+                    if (frameBuf.Count > 0)
+                    {
+                        InspectCompletedFrame(
+                            System.Runtime.InteropServices.CollectionsMarshal.AsSpan(frameBuf));
+                        frameBuf.Clear();
+                    }
+
+                    if (!sawSubstantiveFrame)
+                    {
+                        return new CompatibleSsePreludePeekResult(
+                            CanRetryPreOutput: true,
+                            FailureReason: "sse_preoutput_empty_eof",
+                            ErrorMessage: "上游流在产生任何实质事件前断开。",
+                            BufferedBytes: buffered.ToArray(),
+                            UpstreamReachedEof: true);
+                    }
+
+                    return new CompatibleSsePreludePeekResult(
+                        CanRetryPreOutput: retryableFailure,
+                        FailureReason: failureReason,
+                        ErrorMessage: errorMessage,
+                        BufferedBytes: buffered.ToArray(),
+                        UpstreamReachedEof: true);
+                }
+
+                buffered.Write(readBuf, 0, read);
+
+                var decided = false;
+                for (var i = 0; i < read; i++)
+                {
+                    var b = readBuf[i];
+                    frameBuf.Add(b);
+                    if (frameBuf.Count >= 2 &&
+                        frameBuf[^1] == (byte)'\n' &&
+                        (frameBuf[^2] == (byte)'\n' ||
+                         (frameBuf.Count >= 4 &&
+                          frameBuf[^2] == (byte)'\r' &&
+                          frameBuf[^3] == (byte)'\n' &&
+                          frameBuf[^4] == (byte)'\r')))
+                    {
+                        if (InspectCompletedFrame(
+                                System.Runtime.InteropServices.CollectionsMarshal.AsSpan(frameBuf)))
+                        {
+                            decided = true;
+                            break;
+                        }
+                        frameBuf.Clear();
+                    }
+                }
+
+                if (decided)
+                {
+                    return new CompatibleSsePreludePeekResult(
+                        CanRetryPreOutput: retryableFailure,
+                        FailureReason: failureReason,
+                        ErrorMessage: errorMessage,
+                        BufferedBytes: buffered.ToArray(),
+                        UpstreamReachedEof: false);
+                }
+
+                if (buffered.Length >= CompatibleSsePreludeMaxBytes)
+                {
+                    return new CompatibleSsePreludePeekResult(
+                        CanRetryPreOutput: false,
+                        FailureReason: "",
+                        ErrorMessage: null,
+                        BufferedBytes: buffered.ToArray(),
+                        UpstreamReachedEof: false);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or HttpRequestException)
+        {
+            if (!sawSubstantiveFrame)
+            {
+                return new CompatibleSsePreludePeekResult(
+                    CanRetryPreOutput: true,
+                    FailureReason: "sse_preoutput_disconnected",
+                    ErrorMessage: SanitizeNetworkError(ex.Message),
+                    BufferedBytes: buffered.ToArray(),
+                    UpstreamReachedEof: true);
+            }
+
+            return new CompatibleSsePreludePeekResult(
+                CanRetryPreOutput: retryableFailure,
+                FailureReason: failureReason,
+                ErrorMessage: errorMessage,
+                BufferedBytes: buffered.ToArray(),
+                UpstreamReachedEof: true);
+        }
     }
 
     private sealed class SseSubstantiveProgressTracker
@@ -817,6 +1152,85 @@ internal sealed partial class LocalPatGatewayHost
         {
             throw new InvalidOperationException(
                 "Keepalive-only compaction stream must abort as retryable stalled_idle.");
+        }
+
+        // 8. Pre-output transient SSE failure classification (e.g. CPA upstream HTTP 503 vs HTTP 400).
+        if (!IsRetryablePreOutputSseFailure("upstream_error", null, "CPA upstream HTTP 503") ||
+            !IsRetryablePreOutputSseFailure("upstream_error", null, "CPA upstream HTTP 502") ||
+            !IsRetryablePreOutputSseFailure("upstream_error", null, "CPA upstream HTTP 504") ||
+            !IsRetryablePreOutputSseFailure("server_is_overloaded", null, "overloaded") ||
+            IsRetryablePreOutputSseFailure("upstream_error", null, "CPA upstream HTTP 400") ||
+            IsRetryablePreOutputSseFailure("invalid_request_error", null, "bad parameter") ||
+            IsRetryablePreOutputSseFailure("authentication_error", null, "invalid key") ||
+            IsRetryablePreOutputSseFailure("insufficient_quota", null, "quota exceeded"))
+        {
+            throw new InvalidOperationException(
+                "Pre-output SSE transient failure classifier misclassified error.");
+        }
+
+        // 9. Pre-output SSE prelude peeker detects CPA 503 / empty EOF and passes normal streams cleanly.
+        var cpa503Sse =
+            ": pool keep-alive\n\n" +
+            "event: response.failed\n" +
+            "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"upstream_error\",\"message\":\"CPA upstream HTTP 503\"}}}\n\n";
+        using var cpa503Stream = new MemoryStream(Encoding.UTF8.GetBytes(cpa503Sse));
+        var cpa503Peek = PeekCompatibleSsePreludeAsync(
+            cpa503Stream,
+            TimeSpan.FromSeconds(5),
+            CancellationToken.None).GetAwaiter().GetResult();
+        if (!cpa503Peek.CanRetryPreOutput ||
+            cpa503Peek.FailureReason != "sse_preoutput_transient_error")
+        {
+            throw new InvalidOperationException(
+                "SSE prelude peeker failed to mark CPA upstream HTTP 503 as retryable pre-output failure.");
+        }
+
+        var normalSse =
+            ": pool keep-alive\n\n" +
+            "event: response.created\n" +
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_ok_1\"}}\n\n" +
+            "event: response.completed\n" +
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok_1\"}}\n\n";
+        using var normalSseStream = new MemoryStream(Encoding.UTF8.GetBytes(normalSse));
+        var normalPeek = PeekCompatibleSsePreludeAsync(
+            normalSseStream,
+            TimeSpan.FromSeconds(5),
+            CancellationToken.None).GetAwaiter().GetResult();
+        var normalRest = new MemoryStream();
+        normalRest.Write(normalPeek.BufferedBytes);
+        normalSseStream.CopyTo(normalRest);
+        if (normalPeek.CanRetryPreOutput ||
+            Encoding.UTF8.GetString(normalRest.ToArray()) != normalSse)
+        {
+            throw new InvalidOperationException(
+                "SSE prelude peeker must pass normal streams through with zero byte loss.");
+        }
+
+        var emptyKeepAliveSse = ": pool keep-alive\n\n";
+        using var emptyKeepAliveStream = new MemoryStream(Encoding.UTF8.GetBytes(emptyKeepAliveSse));
+        var emptyPeek = PeekCompatibleSsePreludeAsync(
+            emptyKeepAliveStream,
+            TimeSpan.FromSeconds(5),
+            CancellationToken.None).GetAwaiter().GetResult();
+        if (!emptyPeek.CanRetryPreOutput ||
+            emptyPeek.FailureReason != "sse_preoutput_empty_eof")
+        {
+            throw new InvalidOperationException(
+                "SSE prelude peeker must mark keepalive-only EOF as retryable pre-output empty EOF.");
+        }
+
+        var clientErrorSse =
+            "event: response.failed\n" +
+            "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"upstream_error\",\"message\":\"CPA upstream HTTP 400\"}}}\n\n";
+        using var clientErrorStream = new MemoryStream(Encoding.UTF8.GetBytes(clientErrorSse));
+        var clientErrorPeek = PeekCompatibleSsePreludeAsync(
+            clientErrorStream,
+            TimeSpan.FromSeconds(5),
+            CancellationToken.None).GetAwaiter().GetResult();
+        if (clientErrorPeek.CanRetryPreOutput)
+        {
+            throw new InvalidOperationException(
+                "SSE prelude peeker must NOT retry deterministic client errors such as HTTP 400.");
         }
     }
 

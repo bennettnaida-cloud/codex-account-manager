@@ -2482,6 +2482,9 @@ internal sealed partial class LocalPatGatewayHost
         using var compactionDownstreamWriteGate = new SemaphoreSlim(1, 1);
         CancellationTokenSource? compactionKeepAliveCts = null;
         Task? compactionKeepAliveTask = null;
+        Stream? peekedUpstreamStream = null;
+        byte[]? peekedPreludeBytes = null;
+        var peekedUpstreamReachedEof = false;
 
         async Task StopCompactionKeepAliveAsync()
         {
@@ -2899,6 +2902,7 @@ internal sealed partial class LocalPatGatewayHost
             var preserveAffinityBindingOnSuccess = false;
             var attemptedOfficialSearchFallback = false;
             var compactionV2RetryCount = 0;
+            var compatiblePreOutputRetryCount = 0;
             CompactionSseAttemptResult? completedCompactionResult = null;
             string? successfulProxyNodeId = null;
             var successfulRequestUsedGlobalProxy = false;
@@ -4001,6 +4005,24 @@ internal sealed partial class LocalPatGatewayHost
                         }
                     }
 
+                    if (credential.IsCompatibleApi &&
+                        isModelRequest &&
+                        !isIndependentAccountProbe &&
+                        (!context.Request.HasEntityBody || replayableBody != null) &&
+                        compatiblePreOutputRetryCount < CompatiblePreOutputMaxRetries &&
+                        !requestCancellationToken.IsCancellationRequested)
+                    {
+                        var retry503Delay = SelectCompatiblePreOutputRetryDelay(compatiblePreOutputRetryCount);
+                        compatiblePreOutputRetryCount++;
+                        ManagerLifecycleDiagnostics.Write(
+                            "pat-gateway-compatible-http-5xx-retry",
+                            $"status=503; attempt={compatiblePreOutputRetryCount + 1}; " +
+                            $"delay_ms={(int)retry503Delay.TotalMilliseconds}; downstream_bytes=0");
+                        attemptResponse.Dispose();
+                        await Task.Delay(retry503Delay, requestCancellationToken);
+                        continue;
+                    }
+
                     // Keep the actual upstream 503 (including its body and Retry-After)
                     // when there is no safe candidate.  This is preferable to turning a
                     // provider outage into a synthetic 502 and lets Codex perform its
@@ -4016,6 +4038,31 @@ internal sealed partial class LocalPatGatewayHost
                         $"compatible_api={credential.IsCompatibleApi}; " +
                         $"retryable={retryable503}; downstream_bytes=0");
                     break;
+                }
+
+                if (credential.IsCompatibleApi &&
+                    isModelRequest &&
+                    !isIndependentAccountProbe &&
+                    IsCompatibleTransientHttpStatus(attemptResponse.StatusCode) &&
+                    attemptResponse.StatusCode != HttpStatusCode.ServiceUnavailable &&
+                    (!context.Request.HasEntityBody || replayableBody != null) &&
+                    compatiblePreOutputRetryCount < CompatiblePreOutputMaxRetries &&
+                    !requestCancellationToken.IsCancellationRequested)
+                {
+                    var transientStatus = (int)attemptResponse.StatusCode;
+                    var retry5xxDelay = SelectCompatiblePreOutputRetryDelay(compatiblePreOutputRetryCount);
+                    compatiblePreOutputRetryCount++;
+                    ManagerLifecycleDiagnostics.Write(
+                        "pat-gateway-compatible-http-5xx-retry",
+                        $"status={transientStatus}; attempt={compatiblePreOutputRetryCount + 1}; " +
+                        $"delay_ms={(int)retry5xxDelay.TotalMilliseconds}; downstream_bytes=0");
+                    attemptResponse.Dispose();
+                    if (TryCpaBeforeModelFailure(out var next5xxCandidate))
+                    {
+                        credential = next5xxCandidate!;
+                    }
+                    await Task.Delay(retry5xxDelay, requestCancellationToken);
+                    continue;
                 }
 
                 if (lastQuotaResponse == null &&
@@ -4136,15 +4183,18 @@ internal sealed partial class LocalPatGatewayHost
                              compactionV2RetryCount < CompactionV2MaxRetries &&
                              !requestCancellationToken.IsCancellationRequested)
                     {
+                        var compactRetryDelay = SelectCompatiblePreOutputRetryDelay(compactionV2RetryCount);
                         compactionV2RetryCount++;
                         ManagerLifecycleDiagnostics.Write(
                             "pat-gateway-compact-v2-retry",
-                            $"reason={compactAttempt.FailureReason}; attempt={compactionV2RetryCount + 1}");
+                            $"reason={compactAttempt.FailureReason}; attempt={compactionV2RetryCount + 1}; " +
+                            $"delay_ms={(int)compactRetryDelay.TotalMilliseconds}");
                         attemptResponse.Dispose();
                         if (TryCpaBeforeModelFailure(out var nextCompactCandidate))
                         {
                             credential = nextCompactCandidate!;
                         }
+                        await Task.Delay(compactRetryDelay, requestCancellationToken);
                         continue;
                     }
                     else
@@ -4154,6 +4204,55 @@ internal sealed partial class LocalPatGatewayHost
                             $"reason={compactAttempt.FailureReason}; retries={compactionV2RetryCount}");
                         completedCompactionResult = compactAttempt;
                     }
+                }
+                else if (credential.IsCompatibleApi &&
+                         isModelRequest &&
+                         !isIndependentAccountProbe &&
+                         !isRemoteCompactionV2 &&
+                         attemptResponse.IsSuccessStatusCode &&
+                         IsEventStreamContentType(attemptResponse.Content.Headers.ContentType?.MediaType) &&
+                         (!context.Request.HasEntityBody || replayableBody != null))
+                {
+                    var candidateSseStream = await attemptResponse.Content.ReadAsStreamAsync(
+                        requestCancellationToken);
+                    CompatibleSsePreludePeekResult preludePeek;
+                    try
+                    {
+                        preludePeek = await PeekCompatibleSsePreludeAsync(
+                            candidateSseStream,
+                            CompatibleSsePreludePeekTimeout,
+                            requestCancellationToken);
+                    }
+                    catch
+                    {
+                        await candidateSseStream.DisposeAsync();
+                        throw;
+                    }
+
+                    if (preludePeek.CanRetryPreOutput &&
+                        compatiblePreOutputRetryCount < CompatiblePreOutputMaxRetries &&
+                        !requestCancellationToken.IsCancellationRequested)
+                    {
+                        var preOutputDelay = SelectCompatiblePreOutputRetryDelay(compatiblePreOutputRetryCount);
+                        compatiblePreOutputRetryCount++;
+                        ManagerLifecycleDiagnostics.Write(
+                            "pat-gateway-compatible-sse-preoutput-retry",
+                            $"reason={preludePeek.FailureReason}; attempt={compatiblePreOutputRetryCount + 1}; " +
+                            $"delay_ms={(int)preOutputDelay.TotalMilliseconds}; " +
+                            $"error={SanitizeNetworkError(preludePeek.ErrorMessage ?? "")}; downstream_bytes=0");
+                        await candidateSseStream.DisposeAsync();
+                        attemptResponse.Dispose();
+                        if (TryCpaBeforeModelFailure(out var nextPreOutputCandidate))
+                        {
+                            credential = nextPreOutputCandidate!;
+                        }
+                        await Task.Delay(preOutputDelay, requestCancellationToken);
+                        continue;
+                    }
+
+                    peekedUpstreamStream = candidateSseStream;
+                    peekedPreludeBytes = preludePeek.BufferedBytes;
+                    peekedUpstreamReachedEof = preludePeek.UpstreamReachedEof;
                 }
 
                 finalUpstreamResponse = attemptResponse;
@@ -4263,13 +4362,18 @@ internal sealed partial class LocalPatGatewayHost
                 }
                 else
                 {
+                    var openedStreamForCopy = peekedUpstreamStream;
+                    peekedUpstreamStream = null;
                     responseIdObservation = await CopyUpstreamResponseAsync(
                         upstreamResponse,
                         response,
                         observeResponseId: isModelRequest &&
                                            !isIndependentAccountProbe &&
                                            upstreamResponse.IsSuccessStatusCode,
-                        cancellationToken: requestCancellationToken);
+                        cancellationToken: requestCancellationToken,
+                        openedUpstreamStream: openedStreamForCopy,
+                        prefetchedBytes: peekedPreludeBytes ?? ReadOnlyMemory<byte>.Empty,
+                        openedStreamReachedEof: peekedUpstreamReachedEof);
                 }
 
                 // The manager uses this successful, completed account marker to keep its
@@ -4437,6 +4541,16 @@ internal sealed partial class LocalPatGatewayHost
         finally
         {
             await StopCompactionKeepAliveAsync();
+            if (peekedUpstreamStream != null)
+            {
+                try
+                {
+                    await peekedUpstreamStream.DisposeAsync();
+                }
+                catch
+                {
+                }
+            }
             // This is intentionally unconditional. Confirmed leases no longer have a
             // provisional owner, so ReleaseFailed is a no-op for successful requests;
             // failed or superseded attempts restore their last durable binding. Keeping
@@ -7714,7 +7828,10 @@ internal sealed partial class LocalPatGatewayHost
         HttpResponseMessage upstream,
         HttpListenerResponse downstream,
         bool observeResponseId = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Stream? openedUpstreamStream = null,
+        ReadOnlyMemory<byte> prefetchedBytes = default,
+        bool openedStreamReachedEof = false)
     {
         downstream.StatusCode = (int)upstream.StatusCode;
         // Content-Type is a restricted HttpListener response header. Set the typed
@@ -7741,10 +7858,30 @@ internal sealed partial class LocalPatGatewayHost
         var isEventStream = IsEventStreamContentType(contentType);
         var sseProgressTracker = isEventStream ? new SseSubstantiveProgressTracker() : null;
         var sawSseStall = false;
-        await using var upstreamStream = await upstream.Content.ReadAsStreamAsync(
-            cancellationToken);
+        await using var upstreamStream = openedUpstreamStream ??
+                                         await upstream.Content.ReadAsStreamAsync(cancellationToken);
+        if (!prefetchedBytes.IsEmpty)
+        {
+            sseProgressTracker?.Observe(prefetchedBytes.Span);
+            if (observer != null)
+            {
+                try
+                {
+                    observer.Observe(prefetchedBytes.Span);
+                }
+                catch
+                {
+                    observer = null;
+                }
+            }
+            await downstream.OutputStream.WriteAsync(prefetchedBytes, cancellationToken);
+            if (isEventStream)
+            {
+                await downstream.OutputStream.FlushAsync(cancellationToken);
+            }
+        }
         var buffer = new byte[64 * 1024];
-        while (true)
+        while (!openedStreamReachedEof)
         {
             int read;
             if (sseProgressTracker != null)
