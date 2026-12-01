@@ -1,0 +1,849 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+
+namespace CodexAccountManager;
+
+internal sealed partial class LocalPatGatewayHost
+{
+    private const int CompactionSseBufferMaxBytes = 16 * 1024 * 1024;
+    private const int CompactionV2MaxRetries = 1;
+    private static readonly TimeSpan CompactionSseKeepAliveInterval = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan CompactionSseIdleTimeout = TimeSpan.FromSeconds(180);
+    private static readonly TimeSpan CompactionSseAttemptTimeout = TimeSpan.FromSeconds(300);
+    private static readonly TimeSpan GeneralSseStallTimeout = TimeSpan.FromSeconds(360);
+    private static readonly byte[] CompactionTriggerMarkerBytes =
+        Encoding.UTF8.GetBytes("compaction_trigger");
+    private static readonly byte[] CompactionKeepAliveCommentBytes =
+        Encoding.UTF8.GetBytes(": gateway-compacting\n\n");
+
+    private static bool IsCompatibleSearchRequest(Uri? incoming) =>
+        incoming?.AbsolutePath.Equals(
+            "/backend-api/codex/alpha/search",
+            StringComparison.OrdinalIgnoreCase) == true;
+
+    private static bool IsEventStreamContentType(string? contentType) =>
+        !string.IsNullOrWhiteSpace(contentType) &&
+        contentType.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsRemoteCompactionV2Request(Uri? incoming, byte[]? bodyBytes)
+    {
+        if (incoming == null ||
+            !incoming.AbsolutePath.Equals(
+                "/backend-api/codex/responses",
+                StringComparison.OrdinalIgnoreCase) ||
+            bodyBytes is not { Length: > 0 } ||
+            bodyBytes.AsSpan().IndexOf(CompactionTriggerMarkerBytes) < 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(bodyBytes, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = false,
+                CommentHandling = JsonCommentHandling.Disallow,
+                MaxDepth = 256
+            });
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+            if (root.TryGetProperty("stream", out var streamElement) &&
+                streamElement.ValueKind == JsonValueKind.False)
+            {
+                return false;
+            }
+            if (!root.TryGetProperty("input", out var inputElement) ||
+                inputElement.ValueKind != JsonValueKind.Array)
+            {
+                return false;
+            }
+
+            JsonElement? lastItem = null;
+            foreach (var item in inputElement.EnumerateArray())
+            {
+                lastItem = item;
+            }
+
+            return lastItem is { ValueKind: JsonValueKind.Object } itemObj &&
+                   itemObj.TryGetProperty("type", out var typeElement) &&
+                   typeElement.ValueKind == JsonValueKind.String &&
+                   string.Equals(
+                       typeElement.GetString(),
+                       "compaction_trigger",
+                       StringComparison.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static byte[] RewriteCompatibleApiSearchRequestBody(
+        ReadOnlySpan<byte> body,
+        string defaultModel,
+        IReadOnlySet<string>? allowedModels = null)
+    {
+        if (body.IsEmpty ||
+            string.IsNullOrWhiteSpace(defaultModel) ||
+            CodexCliService.GetCompatibleApiModelIdValidationError(defaultModel) != null)
+        {
+            return body.ToArray();
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body.ToArray(), new JsonDocumentOptions
+            {
+                AllowTrailingCommas = false,
+                CommentHandling = JsonCommentHandling.Disallow,
+                MaxDepth = 256
+            });
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return body.ToArray();
+            }
+
+            var fallbackModel = defaultModel.Trim();
+            using var output = new MemoryStream(body.Length + Math.Min(fallbackModel.Length + 32, 256));
+            using (var writer = new Utf8JsonWriter(output))
+            {
+                writer.WriteStartObject();
+                var wroteModel = false;
+                foreach (var property in document.RootElement.EnumerateObject())
+                {
+                    if (property.NameEquals("model"))
+                    {
+                        if (wroteModel)
+                        {
+                            continue;
+                        }
+                        wroteModel = true;
+                        var candidate = property.Value.ValueKind == JsonValueKind.String
+                            ? property.Value.GetString()?.Trim()
+                            : null;
+                        var useIncoming = !string.IsNullOrWhiteSpace(candidate) &&
+                            CodexCliService.GetCompatibleApiModelIdValidationError(candidate) == null &&
+                            (allowedModels == null || allowedModels.Contains(candidate));
+                        writer.WriteString("model", useIncoming ? candidate! : fallbackModel);
+                        continue;
+                    }
+                    property.WriteTo(writer);
+                }
+                if (!wroteModel)
+                {
+                    writer.WriteString("model", fallbackModel);
+                }
+                writer.WriteEndObject();
+            }
+            return output.ToArray();
+        }
+        catch (JsonException)
+        {
+            return body.ToArray();
+        }
+    }
+
+    private static bool IsCompatibleSearchUnsupportedResponse(
+        HttpResponseMessage response,
+        ReadOnlySpan<byte> body)
+    {
+        if (response.StatusCode is HttpStatusCode.NotFound or
+            HttpStatusCode.MethodNotAllowed or
+            HttpStatusCode.NotImplemented)
+        {
+            return true;
+        }
+
+        if (response.StatusCode != HttpStatusCode.BadRequest || body.IsEmpty)
+        {
+            return false;
+        }
+
+        var text = Encoding.UTF8.GetString(body);
+        if (text.Contains("missing_required_parameter", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("unknown_parameter", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return text.Contains("not_supported", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("unsupported endpoint", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("unknown path", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("unknown endpoint", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("invalid url", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("cannot post", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static GatewayCredential? TryResolveSharedOfficialOAuthForSearchFallback()
+    {
+        var sharedAuthPath = Path.Combine(
+            CodexCliService.GetDefaultCodexHome(),
+            "auth.json");
+        return TryReadOfficialOAuthRotationCredential(
+            sharedAuthPath,
+            accountKey: "",
+            displayName: "共享官方 OAuth");
+    }
+
+    private static byte[] BuildGatewaySseFailureFrame(string code, string message)
+    {
+        var payload = JsonSerializer.Serialize(new
+        {
+            type = "response.failed",
+            response = new
+            {
+                status = "failed",
+                error = new
+                {
+                    code,
+                    message
+                }
+            }
+        });
+        return Encoding.UTF8.GetBytes("event: response.failed\ndata: " + payload + "\n\n");
+    }
+
+    internal static bool IsKeepAliveSseFrame(ReadOnlySpan<byte> frame)
+    {
+        var hasEventOrData = false;
+        var sawKeepAliveEventName = false;
+        var sawNonKeepAlivePayload = false;
+        var sawKeepAlivePayload = false;
+
+        var remaining = frame;
+        while (!remaining.IsEmpty)
+        {
+            var nl = remaining.IndexOf((byte)'\n');
+            ReadOnlySpan<byte> line;
+            if (nl >= 0)
+            {
+                line = remaining[..nl];
+                remaining = remaining[(nl + 1)..];
+            }
+            else
+            {
+                line = remaining;
+                remaining = ReadOnlySpan<byte>.Empty;
+            }
+            if (!line.IsEmpty && line[^1] == (byte)'\r')
+            {
+                line = line[..^1];
+            }
+            if (line.IsEmpty || line[0] == (byte)':')
+            {
+                continue;
+            }
+
+            if (line.StartsWith("event:"u8))
+            {
+                hasEventOrData = true;
+                var eventName = Encoding.UTF8.GetString(line["event:".Length..]).Trim();
+                if (eventName.Equals("keepalive", StringComparison.OrdinalIgnoreCase) ||
+                    eventName.Equals("keep-alive", StringComparison.OrdinalIgnoreCase) ||
+                    eventName.Equals("ping", StringComparison.OrdinalIgnoreCase))
+                {
+                    sawKeepAliveEventName = true;
+                }
+                else if (eventName.Length > 0)
+                {
+                    sawNonKeepAlivePayload = true;
+                }
+                continue;
+            }
+
+            if (line.StartsWith("data:"u8))
+            {
+                hasEventOrData = true;
+                var raw = line["data:".Length..];
+                while (!raw.IsEmpty && raw[0] == (byte)' ')
+                {
+                    raw = raw[1..];
+                }
+                if (raw.IsEmpty)
+                {
+                    continue;
+                }
+                if (TryGetSseJsonEventType(raw, out var jsonType) &&
+                    (jsonType.Equals("keepalive", StringComparison.OrdinalIgnoreCase) ||
+                     jsonType.Equals("keep-alive", StringComparison.OrdinalIgnoreCase) ||
+                     jsonType.Equals("ping", StringComparison.OrdinalIgnoreCase)))
+                {
+                    sawKeepAlivePayload = true;
+                }
+                else
+                {
+                    sawNonKeepAlivePayload = true;
+                }
+            }
+        }
+
+        if (!hasEventOrData)
+        {
+            return true;
+        }
+        return !sawNonKeepAlivePayload && (sawKeepAliveEventName || sawKeepAlivePayload);
+    }
+
+    private static bool TryGetSseJsonEventType(ReadOnlySpan<byte> jsonBytes, out string eventType)
+    {
+        eventType = string.Empty;
+        try
+        {
+            using var document = JsonDocument.Parse(jsonBytes.ToArray());
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("type", out var typeProp) &&
+                typeProp.ValueKind == JsonValueKind.String)
+            {
+                eventType = typeProp.GetString() ?? string.Empty;
+                return eventType.Length > 0;
+            }
+        }
+        catch (JsonException)
+        {
+        }
+        return false;
+    }
+
+    private static bool FrameHasSubstantiveProgress(ReadOnlySpan<byte> frame) =>
+        !IsKeepAliveSseFrame(frame);
+
+    internal sealed record CompactionSseAttemptResult(
+        bool IsCompleteCompaction,
+        bool CanRetry,
+        string FailureReason,
+        byte[] FilteredStreamBytes,
+        bool SawTerminalFailure,
+        string? TerminalErrorMessage);
+
+    internal static async Task<CompactionSseAttemptResult> BufferAndValidateCompactionSseAsync(
+        Stream upstreamStream,
+        TimeSpan idleTimeout,
+        TimeSpan attemptTimeout,
+        CancellationToken cancellationToken)
+    {
+        using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        attemptCts.CancelAfter(attemptTimeout);
+
+        var filteredOutput = new MemoryStream(64 * 1024);
+        var pending = new List<byte>(8192);
+        var buffer = new byte[64 * 1024];
+        var sawCompleted = false;
+        var hasCompactionOutput = false;
+        var sawTerminalFailure = false;
+        var retryableStreamError = false;
+        string? terminalErrorMessage = null;
+        var lastProgressTick = Environment.TickCount64;
+        var overflowed = false;
+
+        void ProcessFrame(ReadOnlySpan<byte> rawFrame)
+        {
+            if (rawFrame.IsEmpty || IsKeepAliveSseFrame(rawFrame))
+            {
+                return;
+            }
+
+            Volatile.Write(ref lastProgressTick, Environment.TickCount64);
+            if (filteredOutput.Length + rawFrame.Length > CompactionSseBufferMaxBytes)
+            {
+                overflowed = true;
+                return;
+            }
+            filteredOutput.Write(rawFrame);
+
+            var remaining = rawFrame;
+            while (!remaining.IsEmpty)
+            {
+                var nl = remaining.IndexOf((byte)'\n');
+                ReadOnlySpan<byte> line;
+                if (nl >= 0)
+                {
+                    line = remaining[..nl];
+                    remaining = remaining[(nl + 1)..];
+                }
+                else
+                {
+                    line = remaining;
+                    remaining = ReadOnlySpan<byte>.Empty;
+                }
+                if (!line.IsEmpty && line[^1] == (byte)'\r')
+                {
+                    line = line[..^1];
+                }
+                if (!line.StartsWith("data:"u8))
+                {
+                    continue;
+                }
+
+                var dataSpan = line["data:".Length..];
+                while (!dataSpan.IsEmpty && dataSpan[0] == (byte)' ')
+                {
+                    dataSpan = dataSpan[1..];
+                }
+                if (dataSpan.IsEmpty || dataSpan.SequenceEqual("[DONE]"u8))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    using var doc = JsonDocument.Parse(dataSpan.ToArray());
+                    var root = doc.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+                    var type = root.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String
+                        ? t.GetString()
+                        : null;
+                    if (string.Equals(type, "response.output_item.done", StringComparison.Ordinal) ||
+                        string.Equals(type, "response.output_item.added", StringComparison.Ordinal))
+                    {
+                        if (root.TryGetProperty("item", out var item) &&
+                            item.ValueKind == JsonValueKind.Object &&
+                            item.TryGetProperty("type", out var itemType) &&
+                            itemType.ValueKind == JsonValueKind.String &&
+                            string.Equals(itemType.GetString(), "compaction", StringComparison.Ordinal) &&
+                            item.TryGetProperty("encrypted_content", out var enc) &&
+                            enc.ValueKind == JsonValueKind.String &&
+                            !string.IsNullOrEmpty(enc.GetString()))
+                        {
+                            hasCompactionOutput = true;
+                        }
+                    }
+                    else if (string.Equals(type, "response.completed", StringComparison.Ordinal))
+                    {
+                        sawCompleted = true;
+                        if (root.TryGetProperty("response", out var resp) &&
+                            resp.ValueKind == JsonValueKind.Object &&
+                            resp.TryGetProperty("output", out var outputArr) &&
+                            outputArr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var outItem in outputArr.EnumerateArray())
+                            {
+                                if (outItem.ValueKind == JsonValueKind.Object &&
+                                    outItem.TryGetProperty("type", out var outType) &&
+                                    outType.ValueKind == JsonValueKind.String &&
+                                    string.Equals(outType.GetString(), "compaction", StringComparison.Ordinal))
+                                {
+                                    hasCompactionOutput = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    else if (string.Equals(type, "response.failed", StringComparison.Ordinal) ||
+                             string.Equals(type, "error", StringComparison.Ordinal) ||
+                             string.Equals(type, "response.incomplete", StringComparison.Ordinal))
+                    {
+                        sawTerminalFailure = true;
+                        var errObj = root.TryGetProperty("error", out var directErr) &&
+                                     directErr.ValueKind == JsonValueKind.Object
+                            ? directErr
+                            : root.TryGetProperty("response", out var failedResp) &&
+                              failedResp.ValueKind == JsonValueKind.Object &&
+                              failedResp.TryGetProperty("error", out var nestedErr) &&
+                              nestedErr.ValueKind == JsonValueKind.Object
+                                ? nestedErr
+                                : default;
+                        var errCode = errObj.ValueKind == JsonValueKind.Object &&
+                                      errObj.TryGetProperty("code", out var c) &&
+                                      c.ValueKind == JsonValueKind.String
+                            ? c.GetString() ?? ""
+                            : "";
+                        var errMsg = errObj.ValueKind == JsonValueKind.Object &&
+                                     errObj.TryGetProperty("message", out var m) &&
+                                     m.ValueKind == JsonValueKind.String
+                            ? m.GetString()
+                            : null;
+                        terminalErrorMessage = string.IsNullOrWhiteSpace(errMsg) ? type : errMsg;
+                        if (errCode is "incomplete_stream" or "pool_unavailable" or
+                            "server_is_overloaded" or "overloaded_error" or
+                            "service_unavailable_error" or "upstream_error" or "auth_unavailable")
+                        {
+                            retryableStreamError = true;
+                        }
+                    }
+                }
+                catch (JsonException)
+                {
+                }
+            }
+        }
+
+        try
+        {
+            while (true)
+            {
+                var elapsedIdleMs = Environment.TickCount64 - Volatile.Read(ref lastProgressTick);
+                var remainingIdleMs = (long)idleTimeout.TotalMilliseconds - elapsedIdleMs;
+                if (remainingIdleMs <= 0)
+                {
+                    return new CompactionSseAttemptResult(
+                        IsCompleteCompaction: false,
+                        CanRetry: true,
+                        FailureReason: "stalled_idle",
+                        FilteredStreamBytes: Array.Empty<byte>(),
+                        SawTerminalFailure: false,
+                        TerminalErrorMessage: "上游远程压缩长时间无实质进展，网关已自动中止。");
+                }
+
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(attemptCts.Token);
+                readCts.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(50, remainingIdleMs)));
+
+                int read;
+                try
+                {
+                    read = await upstreamStream.ReadAsync(buffer, readCts.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    var reason = attemptCts.IsCancellationRequested ? "attempt_timeout" : "stalled_idle";
+                    return new CompactionSseAttemptResult(
+                        IsCompleteCompaction: false,
+                        CanRetry: true,
+                        FailureReason: reason,
+                        FilteredStreamBytes: Array.Empty<byte>(),
+                        SawTerminalFailure: false,
+                        TerminalErrorMessage: reason == "attempt_timeout"
+                            ? "上游远程压缩超过等待上限，网关已自动中止。"
+                            : "上游远程压缩长时间无实质进展，网关已自动中止。");
+                }
+
+                if (read == 0)
+                {
+                    break;
+                }
+
+                for (var i = 0; i < read; i++)
+                {
+                    var b = buffer[i];
+                    if (b == (byte)'\r')
+                    {
+                        continue;
+                    }
+                    pending.Add(b);
+                    if (pending.Count >= 2 &&
+                        pending[^1] == (byte)'\n' &&
+                        pending[^2] == (byte)'\n')
+                    {
+                        ProcessFrame(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(pending));
+                        pending.Clear();
+                        if (overflowed)
+                        {
+                            return new CompactionSseAttemptResult(
+                                IsCompleteCompaction: false,
+                                CanRetry: false,
+                                FailureReason: "buffer_overflow",
+                                FilteredStreamBytes: Array.Empty<byte>(),
+                                SawTerminalFailure: true,
+                                TerminalErrorMessage: "远程压缩响应体积超出安全缓冲上限。");
+                        }
+                    }
+                }
+
+                if (pending.Count > CompactionSseBufferMaxBytes)
+                {
+                    return new CompactionSseAttemptResult(
+                        IsCompleteCompaction: false,
+                        CanRetry: false,
+                        FailureReason: "buffer_overflow",
+                        FilteredStreamBytes: Array.Empty<byte>(),
+                        SawTerminalFailure: true,
+                        TerminalErrorMessage: "远程压缩响应体积超出安全缓冲上限。");
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or HttpRequestException)
+        {
+            return new CompactionSseAttemptResult(
+                IsCompleteCompaction: false,
+                CanRetry: true,
+                FailureReason: "transport_disconnected",
+                FilteredStreamBytes: Array.Empty<byte>(),
+                SawTerminalFailure: false,
+                TerminalErrorMessage: "上游远程压缩连接意外中断：" + SanitizeNetworkError(ex.Message));
+        }
+
+        if (pending.Count > 0)
+        {
+            ProcessFrame(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(pending));
+            pending.Clear();
+        }
+
+        if (sawCompleted && hasCompactionOutput && !sawTerminalFailure)
+        {
+            return new CompactionSseAttemptResult(
+                IsCompleteCompaction: true,
+                CanRetry: false,
+                FailureReason: "",
+                FilteredStreamBytes: filteredOutput.ToArray(),
+                SawTerminalFailure: false,
+                TerminalErrorMessage: null);
+        }
+
+        if (sawTerminalFailure)
+        {
+            return new CompactionSseAttemptResult(
+                IsCompleteCompaction: false,
+                CanRetry: retryableStreamError,
+                FailureReason: retryableStreamError ? "retryable_stream_error" : "terminal_stream_error",
+                FilteredStreamBytes: filteredOutput.ToArray(),
+                SawTerminalFailure: true,
+                TerminalErrorMessage: terminalErrorMessage);
+        }
+
+        if (!sawCompleted)
+        {
+            return new CompactionSseAttemptResult(
+                IsCompleteCompaction: false,
+                CanRetry: true,
+                FailureReason: "incomplete_stream",
+                FilteredStreamBytes: Array.Empty<byte>(),
+                SawTerminalFailure: false,
+                TerminalErrorMessage: "上游远程压缩流在 response.completed 之前意外断开。");
+        }
+
+        return new CompactionSseAttemptResult(
+            IsCompleteCompaction: false,
+            CanRetry: true,
+            FailureReason: "missing_compaction_output",
+            FilteredStreamBytes: filteredOutput.ToArray(),
+            SawTerminalFailure: false,
+            TerminalErrorMessage: "上游返回了 response.completed，但缺少 compaction 压缩输出项。");
+    }
+
+    private sealed class SseSubstantiveProgressTracker
+    {
+        private readonly List<byte> _frame = new(1024);
+        private long _lastProgressTick = Environment.TickCount64;
+
+        internal long LastProgressTick => Volatile.Read(ref _lastProgressTick);
+
+        internal void Observe(ReadOnlySpan<byte> chunk)
+        {
+            for (var i = 0; i < chunk.Length; i++)
+            {
+                var b = chunk[i];
+                if (b == (byte)'\r')
+                {
+                    continue;
+                }
+                if (_frame.Count < 64 * 1024)
+                {
+                    _frame.Add(b);
+                }
+                if (_frame.Count >= 2 &&
+                    _frame[^1] == (byte)'\n' &&
+                    _frame[^2] == (byte)'\n')
+                {
+                    if (FrameHasSubstantiveProgress(
+                            System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_frame)))
+                    {
+                        Volatile.Write(ref _lastProgressTick, Environment.TickCount64);
+                    }
+                    _frame.Clear();
+                }
+                else if (_frame.Count >= 64 * 1024)
+                {
+                    // A 64 KiB single SSE frame is guaranteed to be a substantive payload
+                    // (e.g. an encrypted compaction item or large delta), not a keepalive.
+                    Volatile.Write(ref _lastProgressTick, Environment.TickCount64);
+                    _frame.Clear();
+                }
+            }
+        }
+    }
+
+    private static void ValidateCompactionAndSearchSelfTest()
+    {
+        // 1. Compatible API URI allowlist must admit /alpha/search while still rejecting extra paths & traversal.
+        var searchUriOk = TryBuildCompatibleApiUpstreamUri(
+            new Uri("https://api.example.invalid/v1"),
+            new Uri(LocalPatGateway.ListenerPrefix + "backend-api/codex/alpha/search"),
+            out var searchUpstream);
+        var searchExtraRejected = !TryBuildCompatibleApiUpstreamUri(
+            new Uri("https://api.example.invalid/v1"),
+            new Uri(LocalPatGateway.ListenerPrefix + "backend-api/codex/alpha/search/extra"),
+            out _);
+        if (!searchUriOk ||
+            searchUpstream.AbsoluteUri != "https://api.example.invalid/v1/alpha/search" ||
+            !searchExtraRejected ||
+            !IsCompatibleSearchRequest(new Uri(LocalPatGateway.ListenerPrefix + "backend-api/codex/alpha/search")) ||
+            IsCompatibleSearchRequest(new Uri(LocalPatGateway.ListenerPrefix + "backend-api/codex/responses")))
+        {
+            throw new InvalidOperationException(
+                "Compatible API gateway URI allowlist failed /alpha/search validation.");
+        }
+
+        // 2. Search body rewrite preserves non-model fields and normalizes missing/disallowed models safely.
+        var allowed = new HashSet<string>(StringComparer.Ordinal) { "gpt-6.2-astra", "gpt-6.1-sol" };
+        var searchWithMissingModel = RewriteCompatibleApiSearchRequestBody(
+            Encoding.UTF8.GetBytes("{\"id\":\"s1\",\"queries\":[\"codex\"]}"),
+            "gpt-6.2-astra",
+            allowed);
+        using var searchDoc1 = JsonDocument.Parse(searchWithMissingModel);
+        var searchWithUnknownModel = RewriteCompatibleApiSearchRequestBody(
+            Encoding.UTF8.GetBytes("{\"id\":\"s2\",\"model\":\"gpt-unknown\",\"queries\":[\"codex\"]}"),
+            "gpt-6.2-astra",
+            allowed);
+        using var searchDoc2 = JsonDocument.Parse(searchWithUnknownModel);
+        var searchWithAllowedModel = RewriteCompatibleApiSearchRequestBody(
+            Encoding.UTF8.GetBytes("{\"id\":\"s3\",\"model\":\"gpt-6.1-sol\",\"queries\":[\"codex\"]}"),
+            "gpt-6.2-astra",
+            allowed);
+        using var searchDoc3 = JsonDocument.Parse(searchWithAllowedModel);
+        if (searchDoc1.RootElement.GetProperty("model").GetString() != "gpt-6.2-astra" ||
+            searchDoc1.RootElement.GetProperty("id").GetString() != "s1" ||
+            searchDoc2.RootElement.GetProperty("model").GetString() != "gpt-6.2-astra" ||
+            searchDoc3.RootElement.GetProperty("model").GetString() != "gpt-6.1-sol")
+        {
+            throw new InvalidOperationException(
+                "Compatible API /alpha/search request body rewrite failed.");
+        }
+
+        // 3. Search unsupported detection: 404/405/501 fallback, but OpenAI param-validation 400 must NOT fallback.
+        using var search404 = new HttpResponseMessage(HttpStatusCode.NotFound);
+        using var search400Param = new HttpResponseMessage(HttpStatusCode.BadRequest);
+        using var search400Unsupported = new HttpResponseMessage(HttpStatusCode.BadRequest);
+        if (!IsCompatibleSearchUnsupportedResponse(search404, "{\"detail\":\"Not Found\"}"u8) ||
+            IsCompatibleSearchUnsupportedResponse(
+                search400Param,
+                "{\"error\":{\"code\":\"missing_required_parameter\",\"param\":\"id\"}}"u8) ||
+            !IsCompatibleSearchUnsupportedResponse(
+                search400Unsupported,
+                "{\"error\":{\"message\":\"unsupported endpoint\"}}"u8))
+        {
+            throw new InvalidOperationException(
+                "Compatible API /alpha/search unsupported-response classifier failed.");
+        }
+
+        // 4. Remote compaction v2 detector: recognizes trailing compaction_trigger stream=true, ignores normal turns.
+        var responsesUri = new Uri(LocalPatGateway.ListenerPrefix + "backend-api/codex/responses");
+        var compactBody = Encoding.UTF8.GetBytes(
+            "{\"model\":\"gpt-6-astra\",\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":\"hi\"},{\"type\":\"compaction_trigger\"}]}");
+        var normalBody = Encoding.UTF8.GetBytes(
+            "{\"model\":\"gpt-6-astra\",\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":\"mention compaction_trigger in text\"}]}");
+        var nonStreamCompactBody = Encoding.UTF8.GetBytes(
+            "{\"model\":\"gpt-6-astra\",\"stream\":false,\"input\":[{\"type\":\"compaction_trigger\"}]}");
+        if (!IsRemoteCompactionV2Request(responsesUri, compactBody) ||
+            IsRemoteCompactionV2Request(responsesUri, normalBody) ||
+            IsRemoteCompactionV2Request(responsesUri, nonStreamCompactBody))
+        {
+            throw new InvalidOperationException(
+                "Remote compaction v2 detector misclassified request payload.");
+        }
+
+        // 5. Keepalive frame classification and compaction SSE buffer/filter validation.
+        if (!IsKeepAliveSseFrame(": pool keep-alive\n\n"u8) ||
+            !IsKeepAliveSseFrame("event: keepalive\ndata: {\"type\":\"keepalive\"}\n\n"u8) ||
+            IsKeepAliveSseFrame("event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n"u8))
+        {
+            throw new InvalidOperationException("SSE keepalive frame classifier failed.");
+        }
+
+        var validSse =
+            ": pool keep-alive\n\n" +
+            "event: keepalive\ndata: {\"type\":\"keepalive\"}\n\n" +
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_cmp_1\"}}\n\n" +
+            "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"compaction\",\"encrypted_content\":\"enc_abc\"}}\n\n" +
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_cmp_1\",\"output\":[{\"type\":\"compaction\",\"encrypted_content\":\"enc_abc\"}]}}\n\n";
+        using var validStream = new MemoryStream(Encoding.UTF8.GetBytes(validSse));
+        var okResult = BufferAndValidateCompactionSseAsync(
+            validStream,
+            TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(10),
+            CancellationToken.None).GetAwaiter().GetResult();
+        var filteredText = Encoding.UTF8.GetString(okResult.FilteredStreamBytes);
+        if (!okResult.IsCompleteCompaction ||
+            okResult.CanRetry ||
+            filteredText.Contains("keepalive", StringComparison.OrdinalIgnoreCase) ||
+            filteredText.Contains("pool keep-alive", StringComparison.OrdinalIgnoreCase) ||
+            !filteredText.Contains("response.completed", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "Compaction SSE buffer failed to accept valid compaction or strip keepalive noise.");
+        }
+
+        var truncatedSse =
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_cmp_2\"}}\n\n" +
+            "event: keepalive\ndata: {\"type\":\"keepalive\"}\n\n";
+        using var truncatedStream = new MemoryStream(Encoding.UTF8.GetBytes(truncatedSse));
+        var truncatedResult = BufferAndValidateCompactionSseAsync(
+            truncatedStream,
+            TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(10),
+            CancellationToken.None).GetAwaiter().GetResult();
+        if (truncatedResult.IsCompleteCompaction ||
+            !truncatedResult.CanRetry ||
+            truncatedResult.FailureReason != "incomplete_stream")
+        {
+            throw new InvalidOperationException(
+                "Truncated compaction stream must be marked retryable incomplete_stream.");
+        }
+
+        // 6. Large compatible API payload (>= 1 MiB) auto-compresses to gzip.
+        var largeCompatiblePayload = Encoding.UTF8.GetBytes(
+            "{\"model\":\"gpt-test\",\"input\":\"" + new string('z', CompatibleApiAutoCompressMinBytes + 1024) + "\"}");
+        var largeCompatibleAutoGzip = SelectOutboundRequestBody(
+            largeCompatiblePayload,
+            new ReplayableModelRequestBody(largeCompatiblePayload),
+            isModelRequest: true,
+            isCompatibleApi: true,
+            bodyContentModified: true,
+            encodingOverride: null);
+        if (largeCompatibleAutoGzip.ContentEncoding != "gzip" ||
+            !largeCompatibleAutoGzip.WasAutoCompressed ||
+            largeCompatibleAutoGzip.Body == null ||
+            largeCompatibleAutoGzip.Body.Length >= largeCompatiblePayload.Length)
+        {
+            throw new InvalidOperationException(
+                "Large compatible API payload (>= 1 MiB) must auto-compress to gzip.");
+        }
+
+        // 7. Continuous keepalive-only SSE stream must trigger stalled_idle instead of hanging forever.
+        using var stalledStream = new EndlessKeepAliveTestStream();
+        var stalledResult = BufferAndValidateCompactionSseAsync(
+            stalledStream,
+            idleTimeout: TimeSpan.FromMilliseconds(180),
+            attemptTimeout: TimeSpan.FromSeconds(5),
+            CancellationToken.None).GetAwaiter().GetResult();
+        if (stalledResult.IsCompleteCompaction ||
+            !stalledResult.CanRetry ||
+            stalledResult.FailureReason != "stalled_idle")
+        {
+            throw new InvalidOperationException(
+                "Keepalive-only compaction stream must abort as retryable stalled_idle.");
+        }
+    }
+
+    private sealed class EndlessKeepAliveTestStream : Stream
+    {
+        private static readonly byte[] Frame =
+            Encoding.UTF8.GetBytes("event: keepalive\ndata: {\"type\":\"keepalive\"}\n\n");
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(40, cancellationToken);
+            var n = Math.Min(buffer.Length, Frame.Length);
+            Frame.AsMemory(0, n).CopyTo(buffer);
+            return n;
+        }
+    }
+}

@@ -1226,10 +1226,10 @@ internal sealed partial class LocalPatGatewayHost
     // payloads) prevents spurious HTTP 413 Payload Too Large rejections.
     private const int OfficialAutoCompressMinBytes = 256 * 1024;
     // Compatible API relays vary in Content-Encoding support, so smaller requests default
-    // to identity JSON and only compress on HTTP 413 fallback; very large payloads (>= 32 MiB)
-    // proactively try gzip first (rolling back cleanly to identity on 400/415) so they do not
-    // waste upload bandwidth slamming into Cloudflare/Caddy size caps.
-    private const int CompatibleApiAutoCompressMinBytes = 32 * 1024 * 1024;
+    // to identity JSON and only compress on HTTP 413 fallback; large payloads (>= 1 MiB,
+    // such as long-context turns and remote compaction v2) proactively try gzip first and
+    // roll back cleanly to identity on 400/415 (remembering identity-only accounts).
+    private const int CompatibleApiAutoCompressMinBytes = 1 * 1024 * 1024;
     private const int SessionAffinityInspectableBodyMaxBytes = 4 * 1024 * 1024;
     private const int SessionAffinityMetadataMaxCharacters = 64 * 1024;
     private const int SessionAffinityIdentifierMaxCharacters = 512;
@@ -1384,6 +1384,7 @@ internal sealed partial class LocalPatGatewayHost
     private readonly SemaphoreSlim _rotationActivationGate = new(1, 1);
     private readonly ConcurrentDictionary<string, CachedUpstreamClient> _clients = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, IdentityCacheEntry> _identityCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _compatibleApiIdentityOnlyAccounts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<long, Task> _inFlightRequests = new();
     private long _nextRequestSequence;
     private long _lastCachePruneUtcTicks;
@@ -2337,6 +2338,8 @@ internal sealed partial class LocalPatGatewayHost
             throw new InvalidOperationException(
                 "Other PAT 403 diagnostics must stay uncertain and generic.");
         }
+
+        ValidateCompactionAndSearchSelfTest();
     }
 
     internal int Run()
@@ -2475,6 +2478,51 @@ internal sealed partial class LocalPatGatewayHost
         HttpResponseMessage? lastQuotaResponse = null;
         HttpResponseMessage? saved413Response = null;
         string? saved413AccountKey = null;
+        var compactionDownstreamStarted = false;
+        using var compactionDownstreamWriteGate = new SemaphoreSlim(1, 1);
+        CancellationTokenSource? compactionKeepAliveCts = null;
+        Task? compactionKeepAliveTask = null;
+
+        async Task StopCompactionKeepAliveAsync()
+        {
+            var cts = compactionKeepAliveCts;
+            var keepAlive = compactionKeepAliveTask;
+            compactionKeepAliveCts = null;
+            compactionKeepAliveTask = null;
+            if (cts != null)
+            {
+                try { cts.Cancel(); } catch { }
+            }
+            if (keepAlive != null)
+            {
+                try { await keepAlive; } catch { }
+            }
+            cts?.Dispose();
+        }
+
+        async Task WriteCompactionSseFailureAsync(string code, string message)
+        {
+            await StopCompactionKeepAliveAsync();
+            if (!response.OutputStream.CanWrite)
+            {
+                return;
+            }
+            await compactionDownstreamWriteGate.WaitAsync();
+            try
+            {
+                var frame = BuildGatewaySseFailureFrame(code, message);
+                await response.OutputStream.WriteAsync(frame);
+                await response.OutputStream.FlushAsync();
+            }
+            catch
+            {
+            }
+            finally
+            {
+                compactionDownstreamWriteGate.Release();
+            }
+        }
+
         response.Headers[_markerHeader] = _markerValue;
         try
         {
@@ -2554,6 +2602,7 @@ internal sealed partial class LocalPatGatewayHost
             credential = BindConfiguredAccountKey(credential);
 
             var isModelRequest = IsModelRequest(context.Request, upstreamUri);
+            var isCompatibleSearchRequest = IsCompatibleSearchRequest(context.Request.Url);
             var isIndependentAccountProbe = IsIndependentAccountProbe(context.Request);
             var authenticatedAccountProbe = isIndependentAccountProbe &&
                 !string.IsNullOrWhiteSpace(credential.AccountKey) &&
@@ -2577,7 +2626,8 @@ internal sealed partial class LocalPatGatewayHost
                 IsCpaRoutingTransport(credential);
             var chatGptUpstreamUri = upstreamUri;
             ReplayableModelRequestBody? replayableBody = null;
-            if (isModelRequest && context.Request.HasEntityBody)
+            if ((isModelRequest || (credential.IsCompatibleApi && isCompatibleSearchRequest)) &&
+                context.Request.HasEntityBody)
             {
                 try
                 {
@@ -2604,6 +2654,9 @@ internal sealed partial class LocalPatGatewayHost
                     return;
                 }
             }
+            var isRemoteCompactionV2 = isModelRequest &&
+                !isIndependentAccountProbe &&
+                IsRemoteCompactionV2Request(context.Request.Url, replayableBody?.Bytes);
             if (replayableBody != null &&
                 upstreamUri.AbsolutePath.EndsWith("/responses", StringComparison.OrdinalIgnoreCase))
             {
@@ -2844,6 +2897,9 @@ internal sealed partial class LocalPatGatewayHost
             var rotatedForQuotaReserve = false;
             var transient429CandidateFailoverCount = 0;
             var preserveAffinityBindingOnSuccess = false;
+            var attemptedOfficialSearchFallback = false;
+            var compactionV2RetryCount = 0;
+            CompactionSseAttemptResult? completedCompactionResult = null;
             string? successfulProxyNodeId = null;
             var successfulRequestUsedGlobalProxy = false;
 
@@ -3147,7 +3203,7 @@ internal sealed partial class LocalPatGatewayHost
                 // bytes without inflation, while modified bodies are re-compressed cleanly.
                 var bodyContentModified = replayableBody?.WasCompanionNormalized == true;
                 var fingerprintPlan = ResolveCodexFingerprintPlan(credential, context.Request);
-                if (credential.IsCompatibleApi)
+                if (credential.IsCompatibleApi && isModelRequest)
                 {
                     try
                     {
@@ -3212,6 +3268,14 @@ internal sealed partial class LocalPatGatewayHost
                             "兼容 API 请求无法安全转换：" + SanitizeNetworkError(ex.Message));
                         return;
                     }
+                }
+                else if (credential.IsCompatibleApi && isCompatibleSearchRequest && replayableBody != null)
+                {
+                    requestBody = RewriteCompatibleApiSearchRequestBody(
+                        replayableBody.Bytes,
+                        credential.CompatibleApiModel!,
+                        credential.CompatibleApiModels);
+                    bodyContentModified = true;
                 }
                 if (fingerprintPlan.HasConvergedIdentifiers && requestBody != null)
                 {
@@ -3330,6 +3394,10 @@ internal sealed partial class LocalPatGatewayHost
                     (credential.IsCompatibleApi
                         ? "compat:" + upstreamUri.GetLeftPart(UriPartial.Authority)
                         : "official");
+                var rememberedIdentityEncoding = credential.IsCompatibleApi &&
+                    _compatibleApiIdentityOnlyAccounts.ContainsKey(attemptCompressionKey)
+                    ? "identity"
+                    : null;
                 var outboundPayload = accountEncodingOverrides.TryGetValue(
                     attemptCompressionKey,
                     out var cachedOverridePayload)
@@ -3340,7 +3408,7 @@ internal sealed partial class LocalPatGatewayHost
                         isModelRequest,
                         credential.IsCompatibleApi,
                         bodyContentModified,
-                        encodingOverride: null);
+                        encodingOverride: rememberedIdentityEncoding);
                 if (!triedEncodingsByAccount.TryGetValue(attemptCompressionKey, out var triedEncodings))
                 {
                     triedEncodings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -3362,6 +3430,10 @@ internal sealed partial class LocalPatGatewayHost
                 {
                     using var attemptDeadline = CancellationTokenSource.CreateLinkedTokenSource(
                         requestCancellationToken);
+                    if (credential.IsCompatibleApi && isRemoteCompactionV2)
+                    {
+                        attemptDeadline.CancelAfter(CompactionSseIdleTimeout);
+                    }
                     attemptResponse = await client.SendAsync(
                         upstreamRequest,
                         HttpCompletionOption.ResponseHeadersRead,
@@ -3378,7 +3450,22 @@ internal sealed partial class LocalPatGatewayHost
                         ex,
                         $"account={NormalizeOptionalAccountKey(credential.AccountKey) ?? "unbound"}; " +
                         $"request_canceled={requestWasCanceled}; " +
-                        "header_timeout_ms=0");
+                        $"header_timeout_ms={(credential.IsCompatibleApi && isRemoteCompactionV2 ? (int)CompactionSseIdleTimeout.TotalMilliseconds : 0)}");
+                    if (!requestWasCanceled &&
+                        credential.IsCompatibleApi &&
+                        isRemoteCompactionV2 &&
+                        compactionV2RetryCount < CompactionV2MaxRetries)
+                    {
+                        compactionV2RetryCount++;
+                        ManagerLifecycleDiagnostics.Write(
+                            "pat-gateway-compact-v2-retry",
+                            $"reason=send_failed; attempt={compactionV2RetryCount + 1}");
+                        if (TryCpaBeforeModelFailure(out var compactSendRetryCandidate))
+                        {
+                            credential = compactSendRetryCandidate!;
+                        }
+                        continue;
+                    }
                     if (!requestCancellationToken.IsCancellationRequested &&
                         TryActivateRuntimeGlobalProxyFallback(
                             credential,
@@ -3397,18 +3484,30 @@ internal sealed partial class LocalPatGatewayHost
                         // let the client decide whether to retry.
                         lastQuotaResponse.Dispose();
                         lastQuotaResponse = null;
-                        await WriteErrorAsync(
-                            response,
-                            HttpStatusCode.BadGateway,
+                        var quotaMsg =
                             "轮换账号的上游请求状态不确定，网关未继续换号；请由客户端决定是否重试。" +
-                            SanitizeNetworkError(ex.Message));
+                            SanitizeNetworkError(ex.Message);
+                        if (compactionDownstreamStarted)
+                        {
+                            await WriteCompactionSseFailureAsync("compaction_upstream_failed", quotaMsg);
+                        }
+                        else
+                        {
+                            await WriteErrorAsync(response, HttpStatusCode.BadGateway, quotaMsg);
+                        }
                         return;
                     }
-                    await WriteErrorAsync(
-                        response,
-                        HttpStatusCode.BadGateway,
+                    var sendErrMsg =
                         "通过本地代理请求 ChatGPT Codex 上游失败：" +
-                        SanitizeNetworkError(ex.Message));
+                        SanitizeNetworkError(ex.Message);
+                    if (compactionDownstreamStarted)
+                    {
+                        await WriteCompactionSseFailureAsync("compaction_upstream_failed", sendErrMsg);
+                    }
+                    else
+                    {
+                        await WriteErrorAsync(response, HttpStatusCode.BadGateway, sendErrMsg);
+                    }
                     return;
                 }
 
@@ -3488,6 +3587,10 @@ internal sealed partial class LocalPatGatewayHost
                     {
                         var rejectedStatus = (int)attemptResponse.StatusCode;
                         attemptResponse.Dispose();
+                        if (credential.IsCompatibleApi)
+                        {
+                            _compatibleApiIdentityOnlyAccounts[attemptCompressionKey] = 0;
+                        }
                         accountEncodingOverrides[attemptCompressionKey] = new OutboundRequestBody(
                             requestBody,
                             ContentEncoding: null,
@@ -3548,6 +3651,28 @@ internal sealed partial class LocalPatGatewayHost
                             $"兼容上游已接收 /responses/compact，但返回 HTTP {upstreamStatus}，" +
                             "当前上游的 compact 能力不可用。这不是账号额度耗尽，且请求没有回退到 ChatGPT OAuth。");
                         return;
+                    }
+                }
+
+                if (credential.IsCompatibleApi &&
+                    isCompatibleSearchRequest &&
+                    !attemptedOfficialSearchFallback &&
+                    !attemptResponse.IsSuccessStatusCode)
+                {
+                    var searchErrorBody = await BufferUpstreamErrorResponseAsync(
+                        attemptResponse,
+                        requestCancellationToken);
+                    if (IsCompatibleSearchUnsupportedResponse(attemptResponse, searchErrorBody) &&
+                        TryResolveSharedOfficialOAuthForSearchFallback() is { } sharedOAuth)
+                    {
+                        var unsupportedStatus = (int)attemptResponse.StatusCode;
+                        attemptResponse.Dispose();
+                        attemptedOfficialSearchFallback = true;
+                        credential = sharedOAuth;
+                        ManagerLifecycleDiagnostics.Write(
+                            "pat-gateway-compatible-search-oauth-fallback",
+                            $"upstream_status={unsupportedStatus}; path=/backend-api/codex/alpha/search");
+                        continue;
                     }
                 }
 
@@ -3948,6 +4073,89 @@ internal sealed partial class LocalPatGatewayHost
                     break;
                 }
 
+                if (credential.IsCompatibleApi &&
+                    isRemoteCompactionV2 &&
+                    attemptResponse.IsSuccessStatusCode &&
+                    IsEventStreamContentType(attemptResponse.Content.Headers.ContentType?.MediaType))
+                {
+                    if (!compactionDownstreamStarted)
+                    {
+                        response.StatusCode = (int)HttpStatusCode.OK;
+                        response.ContentType = "text/event-stream";
+                        CopyResponseHeaders(attemptResponse.Headers, response);
+                        CopyResponseHeaders(attemptResponse.Content.Headers, response);
+                        response.SendChunked = true;
+                        compactionDownstreamStarted = true;
+                        compactionKeepAliveCts = CancellationTokenSource.CreateLinkedTokenSource(
+                            requestCancellationToken);
+                        var keepAliveToken = compactionKeepAliveCts.Token;
+                        compactionKeepAliveTask = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                while (!keepAliveToken.IsCancellationRequested)
+                                {
+                                    await Task.Delay(CompactionSseKeepAliveInterval, keepAliveToken);
+                                    await compactionDownstreamWriteGate.WaitAsync(keepAliveToken);
+                                    try
+                                    {
+                                        if (keepAliveToken.IsCancellationRequested ||
+                                            !response.OutputStream.CanWrite)
+                                        {
+                                            break;
+                                        }
+                                        await response.OutputStream.WriteAsync(
+                                            CompactionKeepAliveCommentBytes,
+                                            keepAliveToken);
+                                        await response.OutputStream.FlushAsync(keepAliveToken);
+                                    }
+                                    finally
+                                    {
+                                        compactionDownstreamWriteGate.Release();
+                                    }
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        });
+                    }
+
+                    await using var compactUpstreamStream = await attemptResponse.Content.ReadAsStreamAsync(
+                        requestCancellationToken);
+                    var compactAttempt = await BufferAndValidateCompactionSseAsync(
+                        compactUpstreamStream,
+                        CompactionSseIdleTimeout,
+                        CompactionSseAttemptTimeout,
+                        requestCancellationToken);
+                    if (compactAttempt.IsCompleteCompaction)
+                    {
+                        completedCompactionResult = compactAttempt;
+                    }
+                    else if (compactAttempt.CanRetry &&
+                             compactionV2RetryCount < CompactionV2MaxRetries &&
+                             !requestCancellationToken.IsCancellationRequested)
+                    {
+                        compactionV2RetryCount++;
+                        ManagerLifecycleDiagnostics.Write(
+                            "pat-gateway-compact-v2-retry",
+                            $"reason={compactAttempt.FailureReason}; attempt={compactionV2RetryCount + 1}");
+                        attemptResponse.Dispose();
+                        if (TryCpaBeforeModelFailure(out var nextCompactCandidate))
+                        {
+                            credential = nextCompactCandidate!;
+                        }
+                        continue;
+                    }
+                    else
+                    {
+                        ManagerLifecycleDiagnostics.Write(
+                            "pat-gateway-compact-v2-failed",
+                            $"reason={compactAttempt.FailureReason}; retries={compactionV2RetryCount}");
+                        completedCompactionResult = compactAttempt;
+                    }
+                }
+
                 finalUpstreamResponse = attemptResponse;
                 if (lastTransient429Response != null)
                 {
@@ -3988,13 +4196,81 @@ internal sealed partial class LocalPatGatewayHost
                         return;
                     }
                 }
-                var responseIdObservation = await CopyUpstreamResponseAsync(
-                    upstreamResponse,
-                    response,
-                    observeResponseId: isModelRequest &&
-                                       !isIndependentAccountProbe &&
-                                       upstreamResponse.IsSuccessStatusCode,
-                    cancellationToken: requestCancellationToken);
+                OpenAIResponseIdObservation? responseIdObservation;
+                if (completedCompactionResult != null)
+                {
+                    await StopCompactionKeepAliveAsync();
+                    var observer = isModelRequest && !isIndependentAccountProbe
+                        ? new OpenAIResponseIdObserver("text/event-stream")
+                        : null;
+                    byte[] payloadToWrite;
+                    if (completedCompactionResult.IsCompleteCompaction ||
+                        (completedCompactionResult.SawTerminalFailure &&
+                         completedCompactionResult.FilteredStreamBytes.Length > 0))
+                    {
+                        payloadToWrite = completedCompactionResult.FilteredStreamBytes;
+                    }
+                    else
+                    {
+                        payloadToWrite = BuildGatewaySseFailureFrame(
+                            "compaction_upstream_" + completedCompactionResult.FailureReason,
+                            completedCompactionResult.TerminalErrorMessage ??
+                            "上游远程压缩未能在规定时间内完成，网关已主动中止；请重试。");
+                    }
+
+                    if (observer != null && payloadToWrite.Length > 0)
+                    {
+                        try { observer.Observe(payloadToWrite); } catch { observer = null; }
+                    }
+                    await compactionDownstreamWriteGate.WaitAsync(requestCancellationToken);
+                    try
+                    {
+                        if (payloadToWrite.Length > 0 && response.OutputStream.CanWrite)
+                        {
+                            await response.OutputStream.WriteAsync(payloadToWrite, requestCancellationToken);
+                            await response.OutputStream.FlushAsync(requestCancellationToken);
+                        }
+                    }
+                    finally
+                    {
+                        compactionDownstreamWriteGate.Release();
+                    }
+                    responseIdObservation = observer?.Complete();
+                    if (!completedCompactionResult.IsCompleteCompaction && responseIdObservation != null)
+                    {
+                        responseIdObservation = responseIdObservation with { SawTerminalFailure = true };
+                    }
+                }
+                else if (compactionDownstreamStarted)
+                {
+                    var retryErrorBody = await ReadUpstreamErrorBodyAsync(
+                        upstreamResponse,
+                        requestCancellationToken);
+                    var retryMessage =
+                        $"上游远程压缩重试失败（HTTP {(int)upstreamResponse.StatusCode}）" +
+                        (string.IsNullOrWhiteSpace(retryErrorBody)
+                            ? "。"
+                            : "：" + SanitizeNetworkError(retryErrorBody));
+                    await WriteCompactionSseFailureAsync("compaction_upstream_http_error", retryMessage);
+                    responseIdObservation = new OpenAIResponseIdObservation(
+                        ResponseId: null,
+                        SawTerminalSuccess: false,
+                        SawTerminalFailure: true,
+                        IsAmbiguous: false,
+                        IsComplete: false,
+                        CanConfirm: false,
+                        CanConfirmSession: false);
+                }
+                else
+                {
+                    responseIdObservation = await CopyUpstreamResponseAsync(
+                        upstreamResponse,
+                        response,
+                        observeResponseId: isModelRequest &&
+                                           !isIndependentAccountProbe &&
+                                           upstreamResponse.IsSuccessStatusCode,
+                        cancellationToken: requestCancellationToken);
+                }
 
                 // The manager uses this successful, completed account marker to keep its
                 // current-account label and official quota refresh aligned with the
@@ -4140,10 +4416,18 @@ internal sealed partial class LocalPatGatewayHost
             }
             try
             {
-                await WriteErrorAsync(
-                    response,
-                    HttpStatusCode.BadGateway,
-                    "本地 PAT 网关处理请求失败：" + SanitizeNetworkError(ex.Message));
+                var failureMessage = "本地 PAT 网关处理请求失败：" + SanitizeNetworkError(ex.Message);
+                if (compactionDownstreamStarted)
+                {
+                    await WriteCompactionSseFailureAsync("gateway_stream_error", failureMessage);
+                }
+                else
+                {
+                    await WriteErrorAsync(
+                        response,
+                        HttpStatusCode.BadGateway,
+                        failureMessage);
+                }
             }
             catch
             {
@@ -4152,6 +4436,7 @@ internal sealed partial class LocalPatGatewayHost
         }
         finally
         {
+            await StopCompactionKeepAliveAsync();
             // This is intentionally unconditional. Confirmed leases no longer have a
             // provisional owner, so ReleaseFailed is a no-op for successful requests;
             // failed or superseded attempts restore their last durable binding. Keeping
@@ -7453,17 +7738,47 @@ internal sealed partial class LocalPatGatewayHost
         OpenAIResponseIdObserver? observer = observeResponseId
             ? new OpenAIResponseIdObserver(contentType)
             : null;
+        var isEventStream = IsEventStreamContentType(contentType);
+        var sseProgressTracker = isEventStream ? new SseSubstantiveProgressTracker() : null;
+        var sawSseStall = false;
         await using var upstreamStream = await upstream.Content.ReadAsStreamAsync(
             cancellationToken);
         var buffer = new byte[64 * 1024];
         while (true)
         {
-            var read = await upstreamStream.ReadAsync(buffer, cancellationToken);
+            int read;
+            if (sseProgressTracker != null)
+            {
+                var idleElapsedMs = Environment.TickCount64 - sseProgressTracker.LastProgressTick;
+                var remainingMs = (long)GeneralSseStallTimeout.TotalMilliseconds - idleElapsedMs;
+                if (remainingMs <= 0)
+                {
+                    sawSseStall = true;
+                    break;
+                }
+                using var stallCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                stallCts.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(50, remainingMs)));
+                try
+                {
+                    read = await upstreamStream.ReadAsync(buffer, stallCts.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    sawSseStall = true;
+                    break;
+                }
+            }
+            else
+            {
+                read = await upstreamStream.ReadAsync(buffer, cancellationToken);
+            }
+
             if (read == 0)
             {
                 break;
             }
 
+            sseProgressTracker?.Observe(buffer.AsSpan(0, read));
             if (observer != null)
             {
                 try
@@ -7480,16 +7795,45 @@ internal sealed partial class LocalPatGatewayHost
             await downstream.OutputStream.WriteAsync(
                 buffer.AsMemory(0, read),
                 cancellationToken);
+            if (isEventStream)
+            {
+                await downstream.OutputStream.FlushAsync(cancellationToken);
+            }
+        }
+        if (sawSseStall)
+        {
+            ManagerLifecycleDiagnostics.Write(
+                "pat-gateway-upstream-sse-stalled",
+                $"stall_timeout_sec={(int)GeneralSseStallTimeout.TotalSeconds}");
+            if (downstream.OutputStream.CanWrite)
+            {
+                var stallFrame = BuildGatewaySseFailureFrame(
+                    "upstream_sse_stalled",
+                    "上游响应流连续 6 分钟无实质输出（仅保活或静默），网关已主动中止以便重试。");
+                await downstream.OutputStream.WriteAsync(stallFrame, cancellationToken);
+            }
         }
         await downstream.OutputStream.FlushAsync(cancellationToken);
 
         if (observer == null)
         {
-            return null;
+            return sawSseStall
+                ? new OpenAIResponseIdObservation(
+                    ResponseId: null,
+                    SawTerminalSuccess: false,
+                    SawTerminalFailure: true,
+                    IsAmbiguous: false,
+                    IsComplete: false,
+                    CanConfirm: false,
+                    CanConfirmSession: false)
+                : null;
         }
         try
         {
-            return observer.Complete();
+            var observed = observer.Complete();
+            return sawSseStall && observed != null
+                ? observed with { SawTerminalFailure = true }
+                : observed;
         }
         catch
         {
@@ -7954,7 +8298,8 @@ internal sealed partial class LocalPatGatewayHost
         }
         var suffix = incoming.AbsolutePath[modelGatewayPrefix.Length..];
         if (!suffix.Equals("/responses", StringComparison.OrdinalIgnoreCase) &&
-            !suffix.Equals("/responses/compact", StringComparison.OrdinalIgnoreCase))
+            !suffix.Equals("/responses/compact", StringComparison.OrdinalIgnoreCase) &&
+            !suffix.Equals("/alpha/search", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
