@@ -1,3 +1,5 @@
+param([string]$OutputDirectory)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -25,6 +27,13 @@ else {
     $env:CAM_VERSION.Trim()
 }
 $out = Join-Path $root ("dist\CodexAccountManager-" + $buildVersion)
+if (-not [string]::IsNullOrWhiteSpace($OutputDirectory)) {
+    $out = [IO.Path]::GetFullPath((Join-Path $root $OutputDirectory))
+    $distBoundary = [IO.Path]::GetFullPath((Join-Path $root 'dist')) + [IO.Path]::DirectorySeparatorChar
+    if (-not $out.StartsWith($distBoundary, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Build output must stay within this repository dist directory.'
+    }
+}
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("codex-account-manager-build-" + [guid]::NewGuid().ToString('N'))
 $oldAccountManagerHome = $env:CODEX_ACCOUNT_MANAGER_HOME
 $oldDotnetRoot = $env:DOTNET_ROOT

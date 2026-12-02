@@ -186,6 +186,25 @@ static class Program
             try { Console.WriteLine("Native compaction configs updated: " + new CodexCliService().SyncManagedCompactionSettings()); return 0; }
             catch { Console.Error.WriteLine("Compaction configuration migration failed; credentials were not changed."); return 1; }
         }
+        if (args.Contains("--arm-native-fast-without-reload", StringComparer.OrdinalIgnoreCase))
+        {
+            var attached = CodexCliService.TryArmNativeFastBridgeWithoutReload();
+            Console.WriteLine(attached ? "Native Fast bridge attached without reloading; applies on the next renderer load."
+                : "No eligible existing Codex endpoint was attached.");
+            return attached ? 0 : 1;
+        }
+        if (args.Contains("--native-fast-self-test", StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                CodexNativeFastBridge.ValidatePatchContract();
+                var fixtures = Array.IndexOf(args, "--renderer-fixtures");
+                if (fixtures >= 0) CodexNativeFastBridge.ValidateChunkContracts(args[fixtures + 1]);
+                Console.WriteLine("Native Fast contracts passed.");
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
+        }
         if (args.Contains("--proxy-stdio", StringComparer.OrdinalIgnoreCase)) return ProxyStdioHost.Run(import: false);
         if (args.Contains("--proxy-import-stdio", StringComparer.OrdinalIgnoreCase)) return ProxyStdioHost.Run(import: true);
         if (args.Contains(LocalPatGateway.ProcessArgument, StringComparer.OrdinalIgnoreCase))

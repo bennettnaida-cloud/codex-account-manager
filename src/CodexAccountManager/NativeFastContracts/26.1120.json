@@ -1,0 +1,244 @@
+[
+  {
+    "url": "app://-/assets/async/209295.0d5d4181ef.js",
+    "sourceSha256": "8EC04BE4D387D4DB6E193D65CD9CC9F569A52703D11DCE2494EF86A252CC8CF4",
+    "patchedSha256": "218FB7FA61BF88CFCB6710FC58AC1F65EC923F61BDE2BDB643512F6625AEFBC4",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,t,n){var r=n(\"QosV\"),i=n(\"Q840\"),l=n(\"eWgO\"),a=n(\"tl5a\"),o=n(\"h6fL\"),s=n(\"B81s\");n.d(t,{},{U:function(e){let t,n,u,d=(0,r.c)(10),c=(0,i.Ul)(a.Dc),p=e?.hostId??c,g=(0,o.tn)(p),f=g?.authMethod===\"chatgpt\"||g?.authMethod===\"personalAccessToken\"||g?.authMethod===\"amazonBedrock\",m=g?.authMethod??null;d[0]!==p||d[1]!==m?(t={authMethod:m,hostId:p},d[0]=p,d[1]=m,d[2]=t):t=d[2];let{data:v,isPending:h}=(0,i._U)(s.b9,t),w=!!g?.isLoading||f&&h;d[3]!==v||d[4]!==w||d[5]!==f?(n=f&&!w&&null!=v?(0,l.W6)(v):null,d[3]=v,d[4]=w,d[5]=f,d[6]=n):n=d[6];let b=n;return d[7]!==w||d[8]!==b?(u={serviceTierAccess:b,isLoading:w},d[7]=w,d[8]=b,d[9]=u):u=d[9],u}})}",
+        "patched": "ipV4(e,t,n){var r=n(\"QosV\"),i=n(\"Q840\"),l=n(\"eWgO\"),a=n(\"tl5a\"),o=n(\"h6fL\"),s=n(\"B81s\");n.d(t,{},{U:function(e){let t,n,u,d=(0,r.c)(10),c=(0,i.Ul)(a.Dc),p=e?.hostId??c,g=(0,o.tn)(p),f=g?.authMethod===\"chatgpt\"||g?.authMethod===\"personalAccessToken\"||g?.authMethod===\"amazonBedrock\"||g?.authMethod===\"apikey\",m=g?.authMethod??null;d[0]!==p||d[1]!==m?(t={authMethod:m,hostId:p},d[0]=p,d[1]=m,d[2]=t):t=d[2];let{data:v,isPending:h}=(0,i._U)(s.b9,t),w=!!g?.isLoading||f&&h&&g?.authMethod!==\"apikey\";d[3]!==v||d[4]!==w||d[5]!==f?(n=g?.authMethod===\"apikey\"&&!w?{fast:!0,ultrafast:!1}:f&&!w&&null!=v?(0,l.W6)(v):null,d[3]=v,d[4]=w,d[5]=f,d[6]=n):n=d[6];let b=n;return d[7]!==w||d[8]!==b?(u={serviceTierAccess:b,isLoading:w},d[7]=w,d[8]=b,d[9]=u):u=d[9],u}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,_.bs)(X?.models,t.model)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,_.bs)(X?.models,t.model),en?.authMethod)"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,_.bs)(X?.models,t??e)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,_.bs)(X?.models,t??e),en?.authMethod)"
+      }
+    ]
+  },
+  {
+    "url": "app://-/assets/async/209592.2f558565f3.js",
+    "sourceSha256": "05C1A7E200B00811B62BC8A72BA26DAA570366D1A42154B9A523B9054A1C1B9D",
+    "patchedSha256": "320FB968EB0FE1214B48DE84AAD5E9071B859E7730A2E5C8F3D0876472D8DB7B",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,t,n){var i=n(\"QosV\"),a=n(\"Q840\"),l=n(\"eWgO\"),o=n(\"tl5a\"),s=n(\"h6fL\"),r=n(\"B81s\");n.d(t,{},{U:function(e){let t,n,c,d=(0,i.c)(10),u=(0,a.Ul)(o.Dc),p=e?.hostId??u,m=(0,s.tn)(p),g=m?.authMethod===\"chatgpt\"||m?.authMethod===\"personalAccessToken\"||m?.authMethod===\"amazonBedrock\",f=m?.authMethod??null;d[0]!==p||d[1]!==f?(t={authMethod:f,hostId:p},d[0]=p,d[1]=f,d[2]=t):t=d[2];let{data:h,isPending:b}=(0,a._U)(r.b9,t),x=!!m?.isLoading||g&&b;d[3]!==h||d[4]!==x||d[5]!==g?(n=g&&!x&&null!=h?(0,l.W6)(h):null,d[3]=h,d[4]=x,d[5]=g,d[6]=n):n=d[6];let v=n;return d[7]!==x||d[8]!==v?(c={serviceTierAccess:v,isLoading:x},d[7]=x,d[8]=v,d[9]=c):c=d[9],c}})}",
+        "patched": "ipV4(e,t,n){var i=n(\"QosV\"),a=n(\"Q840\"),l=n(\"eWgO\"),o=n(\"tl5a\"),s=n(\"h6fL\"),r=n(\"B81s\");n.d(t,{},{U:function(e){let t,n,c,d=(0,i.c)(10),u=(0,a.Ul)(o.Dc),p=e?.hostId??u,m=(0,s.tn)(p),g=m?.authMethod===\"chatgpt\"||m?.authMethod===\"personalAccessToken\"||m?.authMethod===\"amazonBedrock\"||m?.authMethod===\"apikey\",f=m?.authMethod??null;d[0]!==p||d[1]!==f?(t={authMethod:f,hostId:p},d[0]=p,d[1]=f,d[2]=t):t=d[2];let{data:h,isPending:b}=(0,a._U)(r.b9,t),x=!!m?.isLoading||g&&b&&m?.authMethod!==\"apikey\";d[3]!==h||d[4]!==x||d[5]!==g?(n=m?.authMethod===\"apikey\"&&!x?{fast:!0,ultrafast:!1}:g&&!x&&null!=h?(0,l.W6)(h):null,d[3]=h,d[4]=x,d[5]=g,d[6]=n):n=d[6];let v=n;return d[7]!==x||d[8]!==v?(c={serviceTierAccess:v,isLoading:x},d[7]=x,d[8]=v,d[9]=c):c=d[9],c}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,S.bs)(Y?.models,t.model)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,S.bs)(Y?.models,t.model),en?.authMethod)"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,S.bs)(Y?.models,t??e)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,S.bs)(Y?.models,t??e),en?.authMethod)"
+      }
+    ]
+  },
+  {
+    "url": "app://-/assets/async/25051.1c498ad26b.js",
+    "sourceSha256": "4D4645C0A565DE74AE365767E467A15785DA39FC11F7CDC9DD6044785C7CBF3A",
+    "patchedSha256": "2B716A85DA63E4D08EF10E87550F8B8747823351A6A8B3087DE0DAD28BEC8B43",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,t,a){var n=a(\"QosV\"),s=a(\"Q840\"),r=a(\"eWgO\"),l=a(\"tl5a\"),i=a(\"h6fL\"),o=a(\"B81s\");a.d(t,{},{U:function(e){let t,a,c,d=(0,n.c)(10),u=(0,s.Ul)(l.Dc),g=e?.hostId??u,h=(0,i.tn)(g),p=h?.authMethod===\"chatgpt\"||h?.authMethod===\"personalAccessToken\"||h?.authMethod===\"amazonBedrock\",m=h?.authMethod??null;d[0]!==g||d[1]!==m?(t={authMethod:m,hostId:g},d[0]=g,d[1]=m,d[2]=t):t=d[2];let{data:f,isPending:x}=(0,s._U)(o.b9,t),y=!!h?.isLoading||p&&x;d[3]!==f||d[4]!==y||d[5]!==p?(a=p&&!y&&null!=f?(0,r.W6)(f):null,d[3]=f,d[4]=y,d[5]=p,d[6]=a):a=d[6];let v=a;return d[7]!==y||d[8]!==v?(c={serviceTierAccess:v,isLoading:y},d[7]=y,d[8]=v,d[9]=c):c=d[9],c}})}",
+        "patched": "ipV4(e,t,a){var n=a(\"QosV\"),s=a(\"Q840\"),r=a(\"eWgO\"),l=a(\"tl5a\"),i=a(\"h6fL\"),o=a(\"B81s\");a.d(t,{},{U:function(e){let t,a,c,d=(0,n.c)(10),u=(0,s.Ul)(l.Dc),g=e?.hostId??u,h=(0,i.tn)(g),p=h?.authMethod===\"chatgpt\"||h?.authMethod===\"personalAccessToken\"||h?.authMethod===\"amazonBedrock\"||h?.authMethod===\"apikey\",m=h?.authMethod??null;d[0]!==g||d[1]!==m?(t={authMethod:m,hostId:g},d[0]=g,d[1]=m,d[2]=t):t=d[2];let{data:f,isPending:x}=(0,s._U)(o.b9,t),y=!!h?.isLoading||p&&x&&h?.authMethod!==\"apikey\";d[3]!==f||d[4]!==y||d[5]!==p?(a=h?.authMethod===\"apikey\"&&!y?{fast:!0,ultrafast:!1}:p&&!y&&null!=f?(0,r.W6)(f):null,d[3]=f,d[4]=y,d[5]=p,d[6]=a):a=d[6];let v=a;return d[7]!==y||d[8]!==v?(c={serviceTierAccess:v,isLoading:y},d[7]=y,d[8]=v,d[9]=c):c=d[9],c}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,_.bs)($?.models,t.model)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,_.bs)($?.models,t.model),ea?.authMethod)"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,_.bs)($?.models,t??e)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,_.bs)($?.models,t??e),ea?.authMethod)"
+      }
+    ]
+  },
+  {
+    "url": "app://-/assets/async/268134.7ec32865a9.js",
+    "sourceSha256": "56060667485F3064D87FF72D60F08197B00CC2EFB0C73F0423BC45F3E2F63A02",
+    "patchedSha256": "C934DE1E547D50C6B3E1B4AB1D6BB6E2CFCFFA7335F6FE7C87CBC2480117B90B",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,t,a){var i=a(\"QosV\"),n=a(\"Q840\"),l=a(\"eWgO\"),o=a(\"tl5a\"),r=a(\"h6fL\"),s=a(\"B81s\");a.d(t,{},{U:function(e){let t,a,c,u=(0,i.c)(10),d=(0,n.Ul)(o.Dc),p=e?.hostId??d,m=(0,r.tn)(p),f=m?.authMethod===\"chatgpt\"||m?.authMethod===\"personalAccessToken\"||m?.authMethod===\"amazonBedrock\",h=m?.authMethod??null;u[0]!==p||u[1]!==h?(t={authMethod:h,hostId:p},u[0]=p,u[1]=h,u[2]=t):t=u[2];let{data:g,isPending:v}=(0,n._U)(s.b9,t),y=!!m?.isLoading||f&&v;u[3]!==g||u[4]!==y||u[5]!==f?(a=f&&!y&&null!=g?(0,l.W6)(g):null,u[3]=g,u[4]=y,u[5]=f,u[6]=a):a=u[6];let w=a;return u[7]!==y||u[8]!==w?(c={serviceTierAccess:w,isLoading:y},u[7]=y,u[8]=w,u[9]=c):c=u[9],c}})}",
+        "patched": "ipV4(e,t,a){var i=a(\"QosV\"),n=a(\"Q840\"),l=a(\"eWgO\"),o=a(\"tl5a\"),r=a(\"h6fL\"),s=a(\"B81s\");a.d(t,{},{U:function(e){let t,a,c,u=(0,i.c)(10),d=(0,n.Ul)(o.Dc),p=e?.hostId??d,m=(0,r.tn)(p),f=m?.authMethod===\"chatgpt\"||m?.authMethod===\"personalAccessToken\"||m?.authMethod===\"amazonBedrock\"||m?.authMethod===\"apikey\",h=m?.authMethod??null;u[0]!==p||u[1]!==h?(t={authMethod:h,hostId:p},u[0]=p,u[1]=h,u[2]=t):t=u[2];let{data:g,isPending:v}=(0,n._U)(s.b9,t),y=!!m?.isLoading||f&&v&&m?.authMethod!==\"apikey\";u[3]!==g||u[4]!==y||u[5]!==f?(a=m?.authMethod===\"apikey\"&&!y?{fast:!0,ultrafast:!1}:f&&!y&&null!=g?(0,l.W6)(g):null,u[3]=g,u[4]=y,u[5]=f,u[6]=a):a=u[6];let w=a;return u[7]!==y||u[8]!==w?(c={serviceTierAccess:w,isLoading:y},u[7]=y,u[8]=w,u[9]=c):c=u[9],c}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,A.bs)(G?.models,t.model)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,A.bs)(G?.models,t.model),ea?.authMethod)"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,A.bs)(G?.models,t??e)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,A.bs)(G?.models,t??e),ea?.authMethod)"
+      }
+    ]
+  },
+  {
+    "url": "app://-/assets/async/274339.987fe942bb.js",
+    "sourceSha256": "20F6E084E8084E4D11A5401D6B27104243C166A8D1D0BD5DD7D9A55F95F69EE9",
+    "patchedSha256": "DD30567BA147E8F5A6E95E28DEE0EF124A99E103C84055A68F542CBA5D6E3F7B",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,t,n){var r=n(\"QosV\"),i=n(\"Q840\"),l=n(\"eWgO\"),a=n(\"tl5a\"),s=n(\"h6fL\"),o=n(\"B81s\");n.d(t,{},{U:function(e){let t,n,u,c=(0,r.c)(10),d=(0,i.Ul)(a.Dc),_=e?.hostId??d,T=(0,s.tn)(_),E=T?.authMethod===\"chatgpt\"||T?.authMethod===\"personalAccessToken\"||T?.authMethod===\"amazonBedrock\",C=T?.authMethod??null;c[0]!==_||c[1]!==C?(t={authMethod:C,hostId:_},c[0]=_,c[1]=C,c[2]=t):t=c[2];let{data:I,isPending:p}=(0,i._U)(o.b9,t),f=!!T?.isLoading||E&&p;c[3]!==I||c[4]!==f||c[5]!==E?(n=E&&!f&&null!=I?(0,l.W6)(I):null,c[3]=I,c[4]=f,c[5]=E,c[6]=n):n=c[6];let A=n;return c[7]!==f||c[8]!==A?(u={serviceTierAccess:A,isLoading:f},c[7]=f,c[8]=A,c[9]=u):u=c[9],u}})}",
+        "patched": "ipV4(e,t,n){var r=n(\"QosV\"),i=n(\"Q840\"),l=n(\"eWgO\"),a=n(\"tl5a\"),s=n(\"h6fL\"),o=n(\"B81s\");n.d(t,{},{U:function(e){let t,n,u,c=(0,r.c)(10),d=(0,i.Ul)(a.Dc),_=e?.hostId??d,T=(0,s.tn)(_),E=T?.authMethod===\"chatgpt\"||T?.authMethod===\"personalAccessToken\"||T?.authMethod===\"amazonBedrock\"||T?.authMethod===\"apikey\",C=T?.authMethod??null;c[0]!==_||c[1]!==C?(t={authMethod:C,hostId:_},c[0]=_,c[1]=C,c[2]=t):t=c[2];let{data:I,isPending:p}=(0,i._U)(o.b9,t),f=!!T?.isLoading||E&&p&&T?.authMethod!==\"apikey\";c[3]!==I||c[4]!==f||c[5]!==E?(n=T?.authMethod===\"apikey\"&&!f?{fast:!0,ultrafast:!1}:E&&!f&&null!=I?(0,l.W6)(I):null,c[3]=I,c[4]=f,c[5]=E,c[6]=n):n=c[6];let A=n;return c[7]!==f||c[8]!==A?(u={serviceTierAccess:A,isLoading:f},c[7]=f,c[8]=A,c[9]=u):u=c[9],u}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,h.bs)($?.models,t.model)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,h.bs)($?.models,t.model),en?.authMethod)"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,h.bs)($?.models,t??e)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,h.bs)($?.models,t??e),en?.authMethod)"
+      }
+    ]
+  },
+  {
+    "url": "app://-/assets/async/29761.7576f54133.js",
+    "sourceSha256": "36764BDCD23607680E097A812822060C131430954E816E06F29E806F4B457500",
+    "patchedSha256": "E6F719AF705D3A08CB2741AA6C0509CC52144293BD54B620C53FA7F1F2F715CB",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,t,s){var a=s(\"QosV\"),n=s(\"Q840\"),o=s(\"eWgO\"),i=s(\"tl5a\"),l=s(\"h6fL\"),r=s(\"B81s\");s.d(t,{},{U:function(e){let t,s,u,c=(0,a.c)(10),d=(0,n.Ul)(i.Dc),g=e?.hostId??d,p=(0,l.tn)(g),m=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\",f=p?.authMethod??null;c[0]!==g||c[1]!==f?(t={authMethod:f,hostId:g},c[0]=g,c[1]=f,c[2]=t):t=c[2];let{data:h,isPending:v}=(0,n._U)(r.b9,t),w=!!p?.isLoading||m&&v;c[3]!==h||c[4]!==w||c[5]!==m?(s=m&&!w&&null!=h?(0,o.W6)(h):null,c[3]=h,c[4]=w,c[5]=m,c[6]=s):s=c[6];let x=s;return c[7]!==w||c[8]!==x?(u={serviceTierAccess:x,isLoading:w},c[7]=w,c[8]=x,c[9]=u):u=c[9],u}})}",
+        "patched": "ipV4(e,t,s){var a=s(\"QosV\"),n=s(\"Q840\"),o=s(\"eWgO\"),i=s(\"tl5a\"),l=s(\"h6fL\"),r=s(\"B81s\");s.d(t,{},{U:function(e){let t,s,u,c=(0,a.c)(10),d=(0,n.Ul)(i.Dc),g=e?.hostId??d,p=(0,l.tn)(g),m=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\"||p?.authMethod===\"apikey\",f=p?.authMethod??null;c[0]!==g||c[1]!==f?(t={authMethod:f,hostId:g},c[0]=g,c[1]=f,c[2]=t):t=c[2];let{data:h,isPending:v}=(0,n._U)(r.b9,t),w=!!p?.isLoading||m&&v&&p?.authMethod!==\"apikey\";c[3]!==h||c[4]!==w||c[5]!==m?(s=p?.authMethod===\"apikey\"&&!w?{fast:!0,ultrafast:!1}:m&&!w&&null!=h?(0,o.W6)(h):null,c[3]=h,c[4]=w,c[5]=m,c[6]=s):s=c[6];let x=s;return c[7]!==w||c[8]!==x?(u={serviceTierAccess:x,isLoading:w},c[7]=w,c[8]=x,c[9]=u):u=c[9],u}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,A.bs)($?.models,t.model)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,A.bs)($?.models,t.model),es?.authMethod)"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,A.bs)($?.models,t??e)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,A.bs)($?.models,t??e),es?.authMethod)"
+      }
+    ]
+  },
+  {
+    "url": "app://-/assets/async/510437.774f99d12d.js",
+    "sourceSha256": "3E80D0AD4B9509A65F98B04666EC02D3D0ABB25545E012520B41EC59E41F13A7",
+    "patchedSha256": "55B941DC39A817B268E930411C5C224E6D2326CD8FA671C0E6F9F83911B7BD8A",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,l,t){var r=t(\"QosV\"),i=t(\"Q840\"),n=t(\"eWgO\"),a=t(\"tl5a\"),o=t(\"h6fL\"),s=t(\"B81s\");t.d(l,{},{U:function(e){let l,t,u,d=(0,r.c)(10),c=(0,i.Ul)(a.Dc),f=e?.hostId??c,p=(0,o.tn)(f),v=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\",m=p?.authMethod??null;d[0]!==f||d[1]!==m?(l={authMethod:m,hostId:f},d[0]=f,d[1]=m,d[2]=l):l=d[2];let{data:g,isPending:h}=(0,i._U)(s.b9,l),y=!!p?.isLoading||v&&h;d[3]!==g||d[4]!==y||d[5]!==v?(t=v&&!y&&null!=g?(0,n.W6)(g):null,d[3]=g,d[4]=y,d[5]=v,d[6]=t):t=d[6];let w=t;return d[7]!==y||d[8]!==w?(u={serviceTierAccess:w,isLoading:y},d[7]=y,d[8]=w,d[9]=u):u=d[9],u}})}",
+        "patched": "ipV4(e,l,t){var r=t(\"QosV\"),i=t(\"Q840\"),n=t(\"eWgO\"),a=t(\"tl5a\"),o=t(\"h6fL\"),s=t(\"B81s\");t.d(l,{},{U:function(e){let l,t,u,d=(0,r.c)(10),c=(0,i.Ul)(a.Dc),f=e?.hostId??c,p=(0,o.tn)(f),v=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\"||p?.authMethod===\"apikey\",m=p?.authMethod??null;d[0]!==f||d[1]!==m?(l={authMethod:m,hostId:f},d[0]=f,d[1]=m,d[2]=l):l=d[2];let{data:g,isPending:h}=(0,i._U)(s.b9,l),y=!!p?.isLoading||v&&h&&p?.authMethod!==\"apikey\";d[3]!==g||d[4]!==y||d[5]!==v?(t=p?.authMethod===\"apikey\"&&!y?{fast:!0,ultrafast:!1}:v&&!y&&null!=g?(0,n.W6)(g):null,d[3]=g,d[4]=y,d[5]=v,d[6]=t):t=d[6];let w=t;return d[7]!==y||d[8]!==w?(u={serviceTierAccess:w,isLoading:y},d[7]=y,d[8]=w,d[9]=u):u=d[9],u}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,x.bs)(Z?.models,l.model)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,x.bs)(Z?.models,l.model),et?.authMethod)"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,x.bs)(Z?.models,l??e)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,x.bs)(Z?.models,l??e),et?.authMethod)"
+      }
+    ]
+  },
+  {
+    "url": "app://-/assets/async/634554.f9bae82dc1.js",
+    "sourceSha256": "2CB33A3EE9B3A43120FA08582C80DA14E5241F78BBAA258731CD6DA674FD9F24",
+    "patchedSha256": "4C872BA451B920F49D23692D0EE16E3016B733805422890E1EED134DD51DE28D",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,l,i){var n=i(\"QosV\"),r=i(\"Q840\"),a=i(\"eWgO\"),s=i(\"tl5a\"),u=i(\"h6fL\"),o=i(\"B81s\");i.d(l,{},{U:function(e){let l,i,t,d=(0,n.c)(10),c=(0,r.Ul)(s.Dc),v=e?.hostId??c,p=(0,u.tn)(v),g=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\",f=p?.authMethod??null;d[0]!==v||d[1]!==f?(l={authMethod:f,hostId:v},d[0]=v,d[1]=f,d[2]=l):l=d[2];let{data:m,isPending:w}=(0,r._U)(o.b9,l),P=!!p?.isLoading||g&&w;d[3]!==m||d[4]!==P||d[5]!==g?(i=g&&!P&&null!=m?(0,a.W6)(m):null,d[3]=m,d[4]=P,d[5]=g,d[6]=i):i=d[6];let h=i;return d[7]!==P||d[8]!==h?(t={serviceTierAccess:h,isLoading:P},d[7]=P,d[8]=h,d[9]=t):t=d[9],t}})}",
+        "patched": "ipV4(e,l,i){var n=i(\"QosV\"),r=i(\"Q840\"),a=i(\"eWgO\"),s=i(\"tl5a\"),u=i(\"h6fL\"),o=i(\"B81s\");i.d(l,{},{U:function(e){let l,i,t,d=(0,n.c)(10),c=(0,r.Ul)(s.Dc),v=e?.hostId??c,p=(0,u.tn)(v),g=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\"||p?.authMethod===\"apikey\",f=p?.authMethod??null;d[0]!==v||d[1]!==f?(l={authMethod:f,hostId:v},d[0]=v,d[1]=f,d[2]=l):l=d[2];let{data:m,isPending:w}=(0,r._U)(o.b9,l),P=!!p?.isLoading||g&&w&&p?.authMethod!==\"apikey\";d[3]!==m||d[4]!==P||d[5]!==g?(i=p?.authMethod===\"apikey\"&&!P?{fast:!0,ultrafast:!1}:g&&!P&&null!=m?(0,a.W6)(m):null,d[3]=m,d[4]=P,d[5]=g,d[6]=i):i=d[6];let h=i;return d[7]!==P||d[8]!==h?(t={serviceTierAccess:h,isLoading:P},d[7]=P,d[8]=h,d[9]=t):t=d[9],t}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,b.bs)(j?.models,l.model)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,b.bs)(j?.models,l.model),ei?.authMethod)"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,b.bs)(j?.models,l??e)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,b.bs)(j?.models,l??e),ei?.authMethod)"
+      }
+    ]
+  },
+  {
+    "url": "app://-/assets/async/662827.f0e915b961.js",
+    "sourceSha256": "C27B552A4CF8C7608D5A569DA552ED39B9C99D25B6C4A4F26A17459EE70DF566",
+    "patchedSha256": "AA54253807C5BACDE75C623A1C8CE1223A75D8E907447B0AA48747AEC0A10D88",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,l,t){var n=t(\"QosV\"),a=t(\"Q840\"),r=t(\"eWgO\"),i=t(\"tl5a\"),s=t(\"h6fL\"),o=t(\"B81s\");t.d(l,{},{U:function(e){let l,t,u,d=(0,n.c)(10),c=(0,a.Ul)(i.Dc),p=e?.hostId??c,v=(0,s.tn)(p),m=v?.authMethod===\"chatgpt\"||v?.authMethod===\"personalAccessToken\"||v?.authMethod===\"amazonBedrock\",f=v?.authMethod??null;d[0]!==p||d[1]!==f?(l={authMethod:f,hostId:p},d[0]=p,d[1]=f,d[2]=l):l=d[2];let{data:g,isPending:h}=(0,a._U)(o.b9,l),w=!!v?.isLoading||m&&h;d[3]!==g||d[4]!==w||d[5]!==m?(t=m&&!w&&null!=g?(0,r.W6)(g):null,d[3]=g,d[4]=w,d[5]=m,d[6]=t):t=d[6];let P=t;return d[7]!==w||d[8]!==P?(u={serviceTierAccess:P,isLoading:w},d[7]=w,d[8]=P,d[9]=u):u=d[9],u}})}",
+        "patched": "ipV4(e,l,t){var n=t(\"QosV\"),a=t(\"Q840\"),r=t(\"eWgO\"),i=t(\"tl5a\"),s=t(\"h6fL\"),o=t(\"B81s\");t.d(l,{},{U:function(e){let l,t,u,d=(0,n.c)(10),c=(0,a.Ul)(i.Dc),p=e?.hostId??c,v=(0,s.tn)(p),m=v?.authMethod===\"chatgpt\"||v?.authMethod===\"personalAccessToken\"||v?.authMethod===\"amazonBedrock\"||v?.authMethod===\"apikey\",f=v?.authMethod??null;d[0]!==p||d[1]!==f?(l={authMethod:f,hostId:p},d[0]=p,d[1]=f,d[2]=l):l=d[2];let{data:g,isPending:h}=(0,a._U)(o.b9,l),w=!!v?.isLoading||m&&h&&v?.authMethod!==\"apikey\";d[3]!==g||d[4]!==w||d[5]!==m?(t=v?.authMethod===\"apikey\"&&!w?{fast:!0,ultrafast:!1}:m&&!w&&null!=g?(0,r.W6)(g):null,d[3]=g,d[4]=w,d[5]=m,d[6]=t):t=d[6];let P=t;return d[7]!==w||d[8]!==P?(u={serviceTierAccess:P,isLoading:w},d[7]=w,d[8]=P,d[9]=u):u=d[9],u}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,M.bs)(J?.models,l.model)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,M.bs)(J?.models,l.model),et?.authMethod)"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,M.bs)(J?.models,l??e)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,M.bs)(J?.models,l??e),et?.authMethod)"
+      }
+    ]
+  },
+  {
+    "url": "app://-/assets/async/887074.1b23f2c72c.js",
+    "sourceSha256": "BB535FE076E708F825DAC5DE229C3A57AC7E62A0823A8D1272881461BB9CDBA0",
+    "patchedSha256": "800562EB3BB70679D4289838840B571AC6607E056F4430AE553901CBFC036B54",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,l,n){var r=n(\"QosV\"),t=n(\"Q840\"),i=n(\"eWgO\"),o=n(\"tl5a\"),a=n(\"h6fL\"),u=n(\"B81s\");n.d(l,{},{U:function(e){let l,n,s,d=(0,r.c)(10),c=(0,t.Ul)(o.Dc),v=e?.hostId??c,p=(0,a.tn)(v),f=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\",g=p?.authMethod??null;d[0]!==v||d[1]!==g?(l={authMethod:g,hostId:v},d[0]=v,d[1]=g,d[2]=l):l=d[2];let{data:m,isPending:h}=(0,t._U)(u.b9,l),w=!!p?.isLoading||f&&h;d[3]!==m||d[4]!==w||d[5]!==f?(n=f&&!w&&null!=m?(0,i.W6)(m):null,d[3]=m,d[4]=w,d[5]=f,d[6]=n):n=d[6];let P=n;return d[7]!==w||d[8]!==P?(s={serviceTierAccess:P,isLoading:w},d[7]=w,d[8]=P,d[9]=s):s=d[9],s}})}",
+        "patched": "ipV4(e,l,n){var r=n(\"QosV\"),t=n(\"Q840\"),i=n(\"eWgO\"),o=n(\"tl5a\"),a=n(\"h6fL\"),u=n(\"B81s\");n.d(l,{},{U:function(e){let l,n,s,d=(0,r.c)(10),c=(0,t.Ul)(o.Dc),v=e?.hostId??c,p=(0,a.tn)(v),f=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\"||p?.authMethod===\"apikey\",g=p?.authMethod??null;d[0]!==v||d[1]!==g?(l={authMethod:g,hostId:v},d[0]=v,d[1]=g,d[2]=l):l=d[2];let{data:m,isPending:h}=(0,t._U)(u.b9,l),w=!!p?.isLoading||f&&h&&p?.authMethod!==\"apikey\";d[3]!==m||d[4]!==w||d[5]!==f?(n=p?.authMethod===\"apikey\"&&!w?{fast:!0,ultrafast:!1}:f&&!w&&null!=m?(0,i.W6)(m):null,d[3]=m,d[4]=w,d[5]=f,d[6]=n):n=d[6];let P=n;return d[7]!==w||d[8]!==P?(s={serviceTierAccess:P,isLoading:w},d[7]=w,d[8]=P,d[9]=s):s=d[9],s}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,_.bs)(J?.models,l.model)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,_.bs)(J?.models,l.model),en?.authMethod)"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,_.bs)(J?.models,l??e)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,_.bs)(J?.models,l??e),en?.authMethod)"
+      }
+    ]
+  },
+  {
+    "url": "app://-/assets/async/904989.f9f45e137d.js",
+    "sourceSha256": "6C7E2E5FD7A2737C1CE40EDE7E251DDF45E669B37CA26C087D6CE958C0D4C4E4",
+    "patchedSha256": "AA9AEE107DAE1F5225AD800DA6E02F96976414DF3942B187C0FC9777EFC9CF05",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,l,i){var a=i(\"QosV\"),n=i(\"Q840\"),r=i(\"eWgO\"),s=i(\"tl5a\"),t=i(\"h6fL\"),o=i(\"B81s\");i.d(l,{},{U:function(e){let l,i,u,d=(0,a.c)(10),c=(0,n.Ul)(s.Dc),v=e?.hostId??c,p=(0,t.tn)(v),g=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\",f=p?.authMethod??null;d[0]!==v||d[1]!==f?(l={authMethod:f,hostId:v},d[0]=v,d[1]=f,d[2]=l):l=d[2];let{data:m,isPending:h}=(0,n._U)(o.b9,l),w=!!p?.isLoading||g&&h;d[3]!==m||d[4]!==w||d[5]!==g?(i=g&&!w&&null!=m?(0,r.W6)(m):null,d[3]=m,d[4]=w,d[5]=g,d[6]=i):i=d[6];let b=i;return d[7]!==w||d[8]!==b?(u={serviceTierAccess:b,isLoading:w},d[7]=w,d[8]=b,d[9]=u):u=d[9],u}})}",
+        "patched": "ipV4(e,l,i){var a=i(\"QosV\"),n=i(\"Q840\"),r=i(\"eWgO\"),s=i(\"tl5a\"),t=i(\"h6fL\"),o=i(\"B81s\");i.d(l,{},{U:function(e){let l,i,u,d=(0,a.c)(10),c=(0,n.Ul)(s.Dc),v=e?.hostId??c,p=(0,t.tn)(v),g=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\"||p?.authMethod===\"apikey\",f=p?.authMethod??null;d[0]!==v||d[1]!==f?(l={authMethod:f,hostId:v},d[0]=v,d[1]=f,d[2]=l):l=d[2];let{data:m,isPending:h}=(0,n._U)(o.b9,l),w=!!p?.isLoading||g&&h&&p?.authMethod!==\"apikey\";d[3]!==m||d[4]!==w||d[5]!==g?(i=p?.authMethod===\"apikey\"&&!w?{fast:!0,ultrafast:!1}:g&&!w&&null!=m?(0,r.W6)(m):null,d[3]=m,d[4]=w,d[5]=g,d[6]=i):i=d[6];let b=i;return d[7]!==w||d[8]!==b?(u={serviceTierAccess:b,isLoading:w},d[7]=w,d[8]=b,d[9]=u):u=d[9],u}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,_.bs)(X?.models,l.model)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,_.bs)(X?.models,l.model),ei?.authMethod)"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,_.bs)(X?.models,l??e)",
+        "patched": "((m,a)=>a===\"apikey\"&&m!=null?{...m,serviceTiers:m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?m.serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"API fast tier; availability and pricing depend on upstream\"}]}:m)((0,_.bs)(X?.models,l??e),ei?.authMethod)"
+      }
+    ]
+  }
+]

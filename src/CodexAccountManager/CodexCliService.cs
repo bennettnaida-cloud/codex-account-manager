@@ -2874,12 +2874,14 @@ public sealed partial class CodexCliService
         AccountRecord? chatGptFeatureAccount)
     {
         ArgumentNullException.ThrowIfNull(modelAccount);
-        // The ordinary "Codex 启动" path must remain a clean official-client launch.
-        // The reviewed Fast picker patch is needed only by the explicit PAT/API +
-        // ChatGPT dual-login entry exposed as "语音 / 手机" in the manager.
-        return accessTokenMode == AccessTokenSharedProfileMode.ChatGptDesktop &&
-               chatGptFeatureAccount?.IsOfficialOAuth == true &&
-               (modelAccount.IsAccessToken || modelAccount.IsCompatibleApi);
+        // Pure API uses the same native picker. Arming the reviewed response patch
+        // does not authorize a renderer reload or a change of login identity.
+        return (modelAccount.IsCompatibleApi &&
+                accessTokenMode == AccessTokenSharedProfileMode.ApiCompatible &&
+                chatGptFeatureAccount == null) ||
+               (accessTokenMode == AccessTokenSharedProfileMode.ChatGptDesktop &&
+                chatGptFeatureAccount?.IsOfficialOAuth == true &&
+                (modelAccount.IsAccessToken || modelAccount.IsCompatibleApi));
     }
 
     private static bool IsExplicitChatGptFeatureSwitch(
@@ -6228,6 +6230,12 @@ public sealed partial class CodexCliService
     }
 
     internal static bool TryRefreshNativeFastBridgeAfterUpdate()
+        => TryRefreshNativeFastBridgeAfterUpdate(requireReady: true);
+
+    internal static bool TryArmNativeFastBridgeWithoutReload()
+        => TryRefreshNativeFastBridgeAfterUpdate(requireReady: false);
+
+    private static bool TryRefreshNativeFastBridgeAfterUpdate(bool requireReady)
     {
         using var switchMutex = new Mutex(false, WindowsClientSwitchMutexName);
         var mutexAcquired = false;
@@ -6257,7 +6265,7 @@ public sealed partial class CodexCliService
                        OfficialNativeFastCdpPortCandidates(),
                        out var rendererReady,
                        allowRendererReload: false) &&
-                   rendererReady;
+                   (!requireReady || rendererReady);
         }
         catch (Exception ex)
         {
@@ -6347,12 +6355,13 @@ public sealed partial class CodexCliService
     private static bool TryCaptureOfficialNativeFastEndpoint(
         int port,
         out string browserId,
-        out WindowsClientActivationIdentity listenerIdentity)
+        out WindowsClientActivationIdentity listenerIdentity,
+        bool requireRenderer = true)
     {
         browserId = "";
         listenerIdentity = null!;
         if (!TryGetOfficialCodexLoopbackListenerIdentity(port, out var before) ||
-            !TryReadOfficialCodexCdpIdentity(port, expectedBrowserId: null, out browserId) ||
+            !TryReadOfficialCodexCdpIdentity(port, expectedBrowserId: null, out browserId, requireRenderer) ||
             !TryGetOfficialCodexLoopbackListenerIdentity(port, out var after) ||
             before.ProcessId != after.ProcessId ||
             before.StartTimeUtcTicks != after.StartTimeUtcTicks)
@@ -6467,7 +6476,8 @@ public sealed partial class CodexCliService
     private static bool TryReadOfficialCodexCdpIdentity(
         int port,
         string? expectedBrowserId,
-        out string browserId)
+        out string browserId,
+        bool requireRenderer = true)
     {
         browserId = "";
         try
@@ -6499,6 +6509,10 @@ public sealed partial class CodexCliService
                 return false;
             }
 
+            // Cold-start interception must attach before a renderer exists. The
+            // loopback listener's immutable official-process identity is checked
+            // on both sides of this browser endpoint read by the caller.
+            if (!requireRenderer) return true;
             using var targets = ReadOfficialCodexCdpJson(client, port, "/json/list");
             if (targets.RootElement.ValueKind != JsonValueKind.Array)
             {
@@ -6840,7 +6854,7 @@ public sealed partial class CodexCliService
                 patAccount,
                 AccessTokenSharedProfileMode.ApiCompatible,
                 chatGptFeatureAccount: null) ||
-            ShouldApplyOfficialRendererPatch(
+            !ShouldApplyOfficialRendererPatch(
                 apiAccount,
                 AccessTokenSharedProfileMode.ApiCompatible,
                 chatGptFeatureAccount: null) ||
@@ -6858,8 +6872,8 @@ public sealed partial class CodexCliService
                 chatGptFeatureAccount: null))
         {
             throw new InvalidOperationException(
-                "Ordinary Codex and official OAuth launches must preserve the primary renderer, " +
-                "while only explicit PAT/API + ChatGPT dual-login may request the Fast patch.");
+                "Pure API and explicit dual-login launches must arm the optional Fast patch; " +
+                "official OAuth and ordinary PAT launches retain their existing policy.");
         }
         if (!ShouldPreserveExistingOfficialWindow(
                 switchRequired: false,

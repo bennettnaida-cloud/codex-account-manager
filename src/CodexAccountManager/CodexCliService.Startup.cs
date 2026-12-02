@@ -315,6 +315,8 @@ public sealed partial class CodexCliService
             $"pid={identity.ProcessId}; start_ticks={identity.StartTimeUtcTicks}; " +
             "project_navigation=queued-once-with-activation; reload=false");
         CurrentLaunch.Value?.StartPageObservation();
+        if (allowRendererPatch && port.HasValue)
+            StartOptionalFastWithoutReload(port.Value, identity, launchGeneration);
         ObserveOfficialStartupInBackground(baseline, identity, launchStartedUtc,
             launchGeneration, port, allowRendererPatch);
         return true;
@@ -375,8 +377,6 @@ public sealed partial class CodexCliService
                         LaunchPhase("official-main-page-interactive", "Codex 主页面已就绪",
                             $"pid={identity.ProcessId}; start_ticks={identity.StartTimeUtcTicks}; evidence=routes-and-ready; reload=false; " +
                             $"app_server_utc={probe.AppServerConnectedAtUtc:O}; routes_utc={probe.RoutesMountedAtUtc:O}; ready_utc={probe.ReadyAtUtc:O}");
-                        if (optionalFast && nativeFastPort.HasValue)
-                            StartOptionalFastWithoutReload(nativeFastPort.Value, identity, generation);
                         trace?.FinishPageObservation("Codex 主页面已就绪。");
                         return;
                     }
@@ -421,19 +421,32 @@ public sealed partial class CodexCliService
 
     private static void StartOptionalFastWithoutReload(int port, WindowsClientActivationIdentity identity, long generation)
     {
-        // Optional work never delays completion and never navigates or focuses a window.
+        // Start at activation, not at page-ready: by page-ready the composer has
+        // already executed. Capture the browser endpoint before its first page.
+        // Optional work never reloads, navigates, or focuses the user's window.
         _ = Task.Run(() =>
         {
             try
             {
-                if (!IsCurrentWindowsClientLaunchGeneration(generation) ||
-                    !IsVerifiedOfficialNativeFastEndpointOwner(port, identity) ||
-                    !TryReadOfficialCodexCdpIdentity(port, expectedBrowserId: null, out var browserId)) return;
-                using var helper = CodexNativeFastBridge.StartDetached(port, browserId,
-                    identity.ProcessId, identity.StartTimeUtcTicks ?? 0,
-                    GetCodexWindowsClientAppDirectory()!, allowRendererReload: false);
-                WriteWindowsClientLaunchDiagnostic("official-optional-fast-passive",
-                    $"pid={identity.ProcessId}; reload_permitted=false; startup_wait=false");
+                var deadline = Stopwatch.StartNew();
+                while (deadline.Elapsed < OfficialCodexPrimaryPageReadyTimeout &&
+                       IsCurrentWindowsClientLaunchGeneration(generation))
+                {
+                    if (ObserveStartupIdentity(identity) == StartupProcessState.Exited) return;
+                    if (TryCaptureOfficialNativeFastEndpoint(port, out var browserId,
+                            out var listener, requireRenderer: false) &&
+                        listener.ProcessId == identity.ProcessId &&
+                        listener.StartTimeUtcTicks == identity.StartTimeUtcTicks)
+                    {
+                        using var helper = CodexNativeFastBridge.StartDetached(port, browserId,
+                            identity.ProcessId, identity.StartTimeUtcTicks ?? 0,
+                            GetCodexWindowsClientAppDirectory()!, allowRendererReload: false);
+                        WriteWindowsClientLaunchDiagnostic("official-optional-fast-early",
+                            $"pid={identity.ProcessId}; reload_permitted=false; startup_wait=false");
+                        return;
+                    }
+                    Thread.Sleep(50);
+                }
             }
             catch (Exception ex)
             {

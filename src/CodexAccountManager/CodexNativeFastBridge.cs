@@ -29,7 +29,7 @@ internal enum NativeFastPatchWaitOutcome
 /// the built-in Standard/Fast picker is available for PAT and API-key authentication.
 /// The signed MSIX/ASAR files are never modified.
 /// </summary>
-internal static class CodexNativeFastBridge
+internal static partial class CodexNativeFastBridge
 {
     internal static bool HasSplitServiceTierContract(string source) =>
         Regex.IsMatch(source, @"\./app-shared-[A-Za-z0-9_-]{6,80}\.js", RegexOptions.CultureInvariant) &&
@@ -931,6 +931,9 @@ internal static class CodexNativeFastBridge
             cancellationToken);
         expectedBrowserId = version.BrowserId;
 
+        await using var startupGate = await RendererStartupGate.TryConnectAsync(
+            version.WebSocketUrl, port, cancellationToken);
+
         Log("bridge_attached", $"port={port}; browser={expectedBrowserId}");
         var workers = new Dictionary<string, RendererWorker>(StringComparer.Ordinal);
         var reloadGates = new Dictionary<string, ControlledReloadGate>(StringComparer.Ordinal);
@@ -973,6 +976,9 @@ internal static class CodexNativeFastBridge
                     continue;
                 }
 
+                var earlyTargets = startupGate?.TakePending() ?? [];
+                targets = targets.Concat(earlyTargets.Where(t => t.Target != null).Select(t => t.Target!))
+                    .DistinctBy(t => t.Id).ToArray();
                 var activeTargetIds = targets.Select(target => target.Id).ToHashSet(StringComparer.Ordinal);
                 readiness.Suspend();
                 readiness.SynchronizeTargets(activeTargetIds);
@@ -1005,12 +1011,17 @@ internal static class CodexNativeFastBridge
                     RendererWorker? worker = null;
                     try
                     {
+                        using var attachDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        var early = IsReviewedModernCodexPageUrl(target.PageUrl);
+                        if (early) attachDeadline.CancelAfter(TimeSpan.FromSeconds(5));
                         worker = await RendererWorker.ConnectAsync(
                             target,
                             port,
                             () => readiness.MarkPending(target.Id, generation),
                             () => readiness.MarkReady(target.Id, generation),
-                            cancellationToken);
+                            attachDeadline.Token,
+                            earlyChunks: early,
+                            attachedConnection: startupGate?.CreateConnectionFor(target.Id, earlyTargets));
                         workers.Add(target.Id, worker);
                         worker.ActivateReadiness();
                         if (!reloadGates.TryGetValue(target.Id, out var reloadGate))
@@ -1029,6 +1040,16 @@ internal static class CodexNativeFastBridge
                         }
                         Log("target_attach_failed", $"target={target.Id}; error={ex.Message}");
                     }
+                }
+
+                // Resume every new target even if validation/attachment failed.
+                // Only the first cold-start page is gated; an existing page is
+                // never paused, refreshed, or navigated by this path.
+                if (startupGate != null)
+                {
+                    await startupGate.ResumeAsync(earlyTargets);
+                    if (targets.Any(t => t.PageUrl == "app://-/index.html"))
+                        await startupGate.DisarmAsync();
                 }
 
                 // Arm every current page before any controlled reload. This prevents one
@@ -1554,7 +1575,8 @@ internal static class CodexNativeFastBridge
             .Select(patch => new
             {
                 patch.Name,
-                Original = CountOccurrences(source, patch.Original),
+                Original = CountOccurrences(IsReviewedChunkUrl(profile.BundleUrl)
+                    ? source.Replace(patch.Patched, string.Empty, StringComparison.Ordinal) : source, patch.Original),
                 Patched = CountOccurrences(source, patch.Patched)
             })
             .ToArray();
@@ -1590,7 +1612,9 @@ internal static class CodexNativeFastBridge
         }
         var verifiedPatchedSource = patchedSource;
         if (profile.PatchContract.Any(patch =>
-                CountOccurrences(verifiedPatchedSource, patch.Original) != 0 ||
+                CountOccurrences(IsReviewedChunkUrl(profile.BundleUrl)
+                    ? verifiedPatchedSource.Replace(patch.Patched, string.Empty, StringComparison.Ordinal)
+                    : verifiedPatchedSource, patch.Original) != 0 ||
                 CountOccurrences(verifiedPatchedSource, patch.Patched) != 1))
         {
             patchedSource = source;
@@ -2945,7 +2969,7 @@ internal static class CodexNativeFastBridge
         return value != null &&
                (RendererPatchProfiles.Any(profile =>
                     string.Equals(value, profile.BundleUrl, StringComparison.Ordinal)) ||
-                ModernRendererBundlePattern.IsMatch(value));
+                ModernRendererBundlePattern.IsMatch(value) || IsReviewedChunkUrl(value));
     }
 
     private static bool IsRendererBundleUrlForPage(string? pageUrl, string? bundleUrl)
@@ -2956,7 +2980,7 @@ internal static class CodexNativeFastBridge
         }
         return IsReviewedModernCodexPageUrl(pageUrl) &&
                bundleUrl != null &&
-               ModernRendererBundlePattern.IsMatch(bundleUrl);
+               (ModernRendererBundlePattern.IsMatch(bundleUrl) || IsReviewedChunkUrl(bundleUrl));
     }
 
     private static IReadOnlyList<RendererPatchProfile> ReviewedRendererProfilesForPage(
@@ -3490,6 +3514,7 @@ internal static class CodexNativeFastBridge
 
     internal static void ValidatePatchContract()
     {
+        ValidateChunkContracts();
         if (RendererPatchProfiles.Length != 5 ||
             RendererPatchProfiles.Select(profile => profile.BundleUrl).Distinct(StringComparer.Ordinal).Count() !=
             RendererPatchProfiles.Length)
@@ -4000,6 +4025,13 @@ internal static class CodexNativeFastBridge
             throw new InvalidOperationException(
                 "Native Fast bridge did not publish buffered same-loader evidence after attachment.");
         }
+        if (!bufferedWorkerReadiness.TryBeginFetch("buffered-frame", testPageUrl,
+                out var lazyFetch, preserveDocumentLoad: true) || bufferedWorkerReadiness.IsReady)
+            throw new InvalidOperationException("Lazy chunk did not suspend readiness during validation.");
+        bufferedWorkerReadiness.MarkFulfilled(lazyFetch);
+        bufferedWorkerReadiness.MarkScriptVerified(lazyFetch.Epoch, lazyFetch.LoaderId);
+        if (!bufferedWorkerReadiness.IsReady)
+            throw new InvalidOperationException("Lazy chunks must retain the already observed document load.");
 
         var guardedWorkerReadiness = new RendererWorkerReadinessState();
         guardedWorkerReadiness.Arm("guarded-frame", "guarded-loader", testPageUrl);
@@ -4425,12 +4457,15 @@ internal static class CodexNativeFastBridge
         private readonly IReadOnlyDictionary<string, RendererPatchProfile> _reviewedProfiles;
         private readonly TaskCompletionSource<ObservedRendererScript> _preflightScript = new(
             TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> _transportReady = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ConcurrentDictionary<string, byte> _seenScripts = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, byte> _seenFetchRequests = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, PausedFetchResolutionState> _pausedFetchRequests =
             new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, FulfilledRendererResponse> _fulfilledResponses =
             new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, string> _verifiedChunkRequests = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<long, long> _executionContextEpochs = new();
         private readonly SemaphoreSlim _responsePatchLock = new(1, 1);
         private readonly object _stateSync = new();
@@ -4440,6 +4475,14 @@ internal static class CodexNativeFastBridge
         private volatile bool _disposed;
         private volatile bool _requiresReconnect;
         private RendererPatchProfile? _selectedProfile;
+        private bool _earlyChunks;
+        private readonly HashSet<long> _missedChunkEpochs = new();
+
+        private IEnumerable<RendererPatchProfile> ActiveFetchProfiles() =>
+            _selectedProfile == null ? Array.Empty<RendererPatchProfile>() :
+            IsReviewedChunkUrl(_selectedProfile.BundleUrl) ? ChunkRendererProfiles : [_selectedProfile];
+
+        private bool IsActiveFetchUrl(string? url) => ActiveFetchProfiles().Any(p => p.BundleUrl == url);
 
         private RendererWorker(
             CdpConnection connection,
@@ -4451,7 +4494,8 @@ internal static class CodexNativeFastBridge
             _connection = connection;
             _targetId = target.Id;
             _pageUrl = target.PageUrl;
-            _reviewedProfiles = reviewedProfiles.ToDictionary(
+            _reviewedProfiles = reviewedProfiles.Concat(IsReviewedModernCodexPageUrl(target.PageUrl)
+                    ? ChunkRendererProfiles : Array.Empty<RendererPatchProfile>()).ToDictionary(
                 profile => profile.BundleUrl,
                 StringComparer.Ordinal);
             _notifyRendererPending = notifyRendererPending;
@@ -4484,7 +4528,7 @@ internal static class CodexNativeFastBridge
             CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(notifyReloadAttempted);
-            if (!allowRendererReload || !_preflightAllowed || !reloadGate.TryConsume())
+            if (_earlyChunks || !allowRendererReload || !_preflightAllowed || !reloadGate.TryConsume())
             {
                 return;
             }
@@ -4547,6 +4591,10 @@ internal static class CodexNativeFastBridge
             var pageUrl = frame.TryGetProperty("url", out var urlValue)
                 ? urlValue.GetString()
                 : null;
+            // A new renderer may still be waiting at about:blank. Fetch is armed
+            // before it is resumed; only its reviewed main-frame navigation may
+            // subsequently establish an epoch eligible for patching.
+            if (_earlyChunks && (string.IsNullOrEmpty(pageUrl) || pageUrl == "about:blank")) return;
             if (string.IsNullOrWhiteSpace(frameId) ||
                 string.IsNullOrWhiteSpace(loaderId) ||
                 !string.Equals(pageUrl, _pageUrl, StringComparison.Ordinal) ||
@@ -4557,7 +4605,9 @@ internal static class CodexNativeFastBridge
 
             lock (_stateSync)
             {
+                if (_readinessState.IsArmed) return;
                 _readinessState.Arm(frameId, loaderId, pageUrl!);
+                if (_earlyChunks) _readinessState.MarkPreflightVerified(false);
                 PublishReadiness();
             }
         }
@@ -4717,7 +4767,9 @@ internal static class CodexNativeFastBridge
             int port,
             Action notifyRendererPending,
             Action notifyRendererReady,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool earlyChunks = false,
+            CdpConnection? attachedConnection = null)
         {
             _ = ValidateWebSocketUrl(target.WebSocketUrl.AbsoluteUri, port, "page", target.Id);
             var reviewedProfiles = ReviewedRendererProfilesForPage(target.PageUrl);
@@ -4726,7 +4778,8 @@ internal static class CodexNativeFastBridge
                 throw new InvalidOperationException(
                     "The Codex renderer page does not map to a reviewed bundle profile.");
             }
-            var connection = await CdpConnection.ConnectAsync(target.WebSocketUrl, cancellationToken);
+            var connection = attachedConnection ??
+                             await CdpConnection.ConnectAsync(target.WebSocketUrl, cancellationToken);
             var worker = new RendererWorker(
                 connection,
                 target,
@@ -4735,14 +4788,27 @@ internal static class CodexNativeFastBridge
                 notifyRendererReady);
             try
             {
+                worker._earlyChunks = earlyChunks && IsReviewedModernCodexPageUrl(target.PageUrl);
+                if (worker._earlyChunks)
+                {
+                    // Exact response hashes, not an already-executed script, are
+                    // the preflight for modern chunks. No response is replaced
+                    // unless HandleFetchRequestPausedAsync verifies the contract.
+                    worker._selectedProfile = ChunkRendererProfiles[0];
+                    worker._preflightAllowed = worker._preflightFinished = true;
+                }
+                if (worker._earlyChunks && attachedConnection != null)
+                {
+                    // Fetch is browser-side and can be installed while Electron
+                    // is still constructing its first renderer. Page.enable
+                    // cannot complete until that construction is resumed.
+                    await worker.EnableFetchAsync(cancellationToken);
+                    await connection.SendAsync("Runtime.runIfWaitingForDebugger", new { },
+                        CommandTimeout, cancellationToken);
+                }
                 await connection.SendAsync(
                     "Page.enable",
                     new { },
-                    CommandTimeout,
-                    cancellationToken);
-                await connection.SendAsync(
-                    "Page.setLifecycleEventsEnabled",
-                    new { enabled = true },
                     CommandTimeout,
                     cancellationToken);
                 var frameTree = await connection.SendAsync(
@@ -4751,6 +4817,16 @@ internal static class CodexNativeFastBridge
                     CommandTimeout,
                     cancellationToken);
                 worker.ArmFromFrameTree(frameTree);
+                // Enabling lifecycle reporting replays the current loader's
+                // events. Establish the frame first so an already-fired load
+                // event is not discarded during initial attachment.
+                await connection.SendAsync(
+                    "Page.setLifecycleEventsEnabled",
+                    new { enabled = true },
+                    CommandTimeout,
+                    cancellationToken);
+                if (worker._earlyChunks)
+                    await worker.EnableFetchAsync(cancellationToken);
                 await connection.SendAsync(
                     "Runtime.enable",
                     new { },
@@ -4761,38 +4837,45 @@ internal static class CodexNativeFastBridge
                     new { maxScriptsCacheSize = MaximumRendererSourceBytes * 2L },
                     CommandTimeout,
                     cancellationToken);
+                if (worker._earlyChunks)
+                {
+                    worker._transportReady.TrySetResult(true);
+                    Log("renderer_early_fetch_armed", $"target={target.Id}; reload=false; ready=false");
+                    return worker;
+                }
                 await worker.CompletePreflightAsync(cancellationToken);
                 if (!worker._preflightAllowed)
                 {
                     return worker;
                 }
-                var selectedProfile = worker._selectedProfile ??
-                                      throw new InvalidOperationException(
-                                          "Renderer preflight did not select a reviewed profile.");
-                await connection.SendAsync(
-                    "Fetch.enable",
-                    new
-                    {
-                        patterns = new[]
-                        {
-                            new
-                            {
-                                urlPattern = selectedProfile.BundleUrl,
-                                resourceType = "Script",
-                                requestStage = "Response"
-                            }
-                        },
-                        handleAuthRequests = false
-                    },
-                    CommandTimeout,
-                    cancellationToken);
+                await worker.EnableFetchAsync(cancellationToken);
+                worker._transportReady.TrySetResult(true);
                 return worker;
             }
             catch
             {
+                worker._transportReady.TrySetResult(false);
                 await worker.DisposeAsync();
                 throw;
             }
+        }
+
+        private async Task EnableFetchAsync(CancellationToken cancellationToken)
+        {
+                await _connection.SendAsync(
+                    "Fetch.enable",
+                    new
+                    {
+                        patterns = ActiveFetchProfiles().Select(profile => new
+                            {
+                                urlPattern = profile.BundleUrl,
+                                resourceType = "Script",
+                                requestStage = "Response"
+                            }).ToArray(),
+                        handleAuthRequests = false
+                    },
+                    CommandTimeout,
+                    cancellationToken);
         }
 
         private void OnEventReceived(string method, JsonElement parameters)
@@ -4892,13 +4975,20 @@ internal static class CodexNativeFastBridge
                 return;
             }
             if (!_preflightAllowed ||
-                !string.Equals(
-                    url,
-                    _selectedProfile?.BundleUrl,
-                    StringComparison.Ordinal) ||
+                !IsActiveFetchUrl(url) ||
                 !_fulfilledResponses.TryGetValue(url!, out var fulfilled) ||
                 fulfilled.Epoch != contextEpoch)
             {
+                if (_earlyChunks && IsReviewedChunkUrl(url))
+                {
+                    lock (_stateSync)
+                    {
+                        if (_missedChunkEpochs.Add(contextEpoch))
+                            Log("renderer_fast_waiting_for_next_load",
+                                $"target={_targetId}; already_executed=true; reload=false; ready=false");
+                        PublishReadiness();
+                    }
+                }
                 return;
             }
 
@@ -4922,6 +5012,16 @@ internal static class CodexNativeFastBridge
                 : null;
             lock (_stateSync)
             {
+                if (!_disposed && _earlyChunks && !_readinessState.IsArmed &&
+                    !frame.TryGetProperty("parentId", out _) &&
+                    string.Equals(pageUrl, _pageUrl, StringComparison.Ordinal) &&
+                    !string.IsNullOrEmpty(frameId) && !string.IsNullOrEmpty(loaderId))
+                {
+                    _readinessState.Arm(frameId, loaderId, pageUrl!);
+                    _readinessState.MarkPreflightVerified(false);
+                    PublishReadiness();
+                    return;
+                }
                 if (!_disposed && _readinessState.FrameNavigated(
                         frameId,
                         loaderId,
@@ -5000,13 +5100,12 @@ internal static class CodexNativeFastBridge
             await _responsePatchLock.WaitAsync();
             try
             {
+                if (_earlyChunks && !await _transportReady.Task.WaitAsync(TimeSpan.FromSeconds(5)))
+                    throw new InvalidOperationException("Renderer initialization did not complete.");
                 if (_disposed || _connection.IsClosed || !_preflightAllowed)
                 {
                     throw new InvalidOperationException("Renderer response patching is not armed.");
                 }
-                var profile = _selectedProfile ??
-                              throw new InvalidOperationException(
-                                  "Renderer response patching has no selected profile.");
                 if (!parameters.TryGetProperty("request", out var request) ||
                     request.ValueKind != JsonValueKind.Object)
                 {
@@ -5015,6 +5114,8 @@ internal static class CodexNativeFastBridge
                 requestUrl = request.TryGetProperty("url", out var requestUrlValue)
                     ? requestUrlValue.GetString()
                     : null;
+                var profile = ActiveFetchProfiles().SingleOrDefault(p => p.BundleUrl == requestUrl) ??
+                    throw new InvalidOperationException("Renderer response has no reviewed profile.");
                 var method = request.TryGetProperty("method", out var methodValue)
                     ? methodValue.GetString()
                     : null;
@@ -5047,7 +5148,8 @@ internal static class CodexNativeFastBridge
                 lock (_stateSync)
                 {
                     if (_disposed ||
-                        !_readinessState.TryBeginFetch(frameId, _pageUrl, out snapshot))
+                        !_readinessState.TryBeginFetch(frameId, _pageUrl, out snapshot,
+                            preserveDocumentLoad: IsReviewedChunkUrl(profile.BundleUrl)))
                     {
                         throw new InvalidOperationException(
                             "The renderer response did not belong to the current main-frame loader.");
@@ -5229,7 +5331,7 @@ internal static class CodexNativeFastBridge
                     throw new InvalidOperationException("Codex did not return a bounded patched renderer source.");
                 }
                 var fingerprint = SourceFingerprint(source);
-                var profile = _selectedProfile ??
+                var profile = ActiveFetchProfiles().SingleOrDefault(p => p.BundleUrl == url) ??
                               throw new InvalidOperationException(
                                   "Renderer read-back verification has no selected profile.");
                 if (!fingerprint.Equals(fulfilled.PatchedSha256, StringComparison.Ordinal) ||
@@ -5242,13 +5344,12 @@ internal static class CodexNativeFastBridge
 
                 lock (_stateSync)
                 {
-                    if (_disposed ||
-                        !_readinessState.MarkScriptVerified(
-                            fulfilled.Epoch,
-                            fulfilled.LoaderId))
+                    if (_disposed || !_readinessState.IsCurrentEpoch(fulfilled.Epoch))
                     {
                         return;
                     }
+                    _readinessState.MarkScriptVerified(fulfilled.Epoch, fulfilled.LoaderId);
+                    if (IsReviewedChunkUrl(url)) _verifiedChunkRequests[url] = fulfilled.RequestId;
                     PublishReadiness();
                 }
                 Log(
@@ -5289,7 +5390,11 @@ internal static class CodexNativeFastBridge
 
         private void PublishReadiness()
         {
-            if (_readinessState.IsReady)
+            if (_readinessState.IsReady &&
+                !_missedChunkEpochs.Any(_readinessState.IsCurrentEpoch) &&
+                (!IsReviewedChunkUrl(_selectedProfile?.BundleUrl) ||
+                 _fulfilledResponses.Where(p => _readinessState.IsCurrentEpoch(p.Value.Epoch)).All(p =>
+                     _verifiedChunkRequests.TryGetValue(p.Key, out var id) && id == p.Value.RequestId)))
             {
                 _notifyRendererReady();
             }
@@ -5390,6 +5495,8 @@ internal static class CodexNativeFastBridge
         private string? _mainFrameId;
         private string? _loaderId;
         private string? _pageUrl;
+
+        internal bool IsArmed => _armed;
 
         internal bool IsReady =>
             _activated &&
@@ -5584,7 +5691,8 @@ internal static class CodexNativeFastBridge
         internal bool TryBeginFetch(
             string? frameId,
             string? pageUrl,
-            out RendererNavigationSnapshot snapshot)
+            out RendererNavigationSnapshot snapshot,
+            bool preserveDocumentLoad = false)
         {
             snapshot = default;
             if (!CanUseCurrentDocument() ||
@@ -5600,7 +5708,9 @@ internal static class CodexNativeFastBridge
             }
 
             _fetchPending = true;
+            var loadedEpoch = _loadedEpoch;
             ResetDocumentEvidence();
+            if (preserveDocumentLoad) _loadedEpoch = loadedEpoch;
             snapshot = new RendererNavigationSnapshot(
                 _epoch,
                 _mainFrameId,
@@ -5711,7 +5821,9 @@ internal static class CodexNativeFastBridge
 
     private sealed class CdpConnection : IAsyncDisposable
     {
-        private readonly ClientWebSocket _socket;
+        private readonly ClientWebSocket _socket = null!;
+        private readonly CdpConnection? _sessionParent;
+        private readonly string? _sessionId;
         private readonly CancellationTokenSource _lifetime = new();
         private readonly SemaphoreSlim _sendLock = new(1, 1);
         private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonElement>> _pending = new();
@@ -5727,14 +5839,40 @@ internal static class CodexNativeFastBridge
             _receiveLoop = Task.Run(ReceiveLoopAsync);
         }
 
+        internal CdpConnection(CdpConnection parent, string sessionId)
+        {
+            _sessionParent = parent;
+            _sessionId = sessionId;
+            _receiveLoop = Task.CompletedTask;
+            parent.SessionEventReceived += OnSessionEvent;
+            parent.Closed += PublishClosed;
+        }
+
+        private void OnSessionEvent(string sessionId, string method, JsonElement parameters)
+        {
+            if (sessionId == _sessionId) EventReceived?.Invoke(method, parameters);
+        }
+
+        private async Task DetachSessionAsync()
+        {
+            if (_sessionParent == null) return;
+            try
+            {
+                await _sessionParent.SendAsync("Target.detachFromTarget", new { sessionId = _sessionId },
+                    ShutdownCommandTimeout, CancellationToken.None);
+            }
+            catch { /* Parent/target closure also releases pending Fetch requests. */ }
+        }
+
         internal event Action<string, JsonElement>? EventReceived;
+        private event Action<string, string, JsonElement>? SessionEventReceived;
         internal event Action? Closed;
 
         internal bool IsClosed =>
             Volatile.Read(ref _disposed) != 0 ||
             _lifetime.IsCancellationRequested ||
             _receiveLoopStopped ||
-            _socket.State != WebSocketState.Open;
+            (_sessionParent?.IsClosed ?? (_socket.State != WebSocketState.Open));
 
         internal static async Task<CdpConnection> ConnectAsync(Uri uri, CancellationToken cancellationToken)
         {
@@ -5755,6 +5893,13 @@ internal static class CodexNativeFastBridge
 
         internal void Abort()
         {
+            if (_sessionParent != null)
+            {
+                _lifetime.Cancel();
+                _ = DetachSessionAsync();
+                PublishClosed();
+                return;
+            }
             try
             {
                 _lifetime.Cancel();
@@ -5769,12 +5914,15 @@ internal static class CodexNativeFastBridge
             string method,
             object? parameters,
             TimeSpan timeout,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            string? sessionId = null)
         {
             if (IsClosed)
             {
                 throw new IOException("CDP connection is closed.");
             }
+            if (_sessionParent != null)
+                return await _sessionParent.SendAsync(method, parameters, timeout, cancellationToken, _sessionId);
             using var commandTimeout = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
                 _lifetime.Token);
@@ -5793,12 +5941,10 @@ internal static class CodexNativeFastBridge
                 {
                     throw new IOException("CDP connection closed before the command was sent.");
                 }
-                var payload = JsonSerializer.SerializeToUtf8Bytes(new
-                {
-                    id,
-                    method,
-                    @params = parameters ?? new { }
-                });
+                var command = new Dictionary<string, object?>
+                { ["id"] = id, ["method"] = method, ["params"] = parameters ?? new { } };
+                if (sessionId != null) command["sessionId"] = sessionId;
+                var payload = JsonSerializer.SerializeToUtf8Bytes(command);
                 await _sendLock.WaitAsync(commandToken);
                 try
                 {
@@ -5884,7 +6030,11 @@ internal static class CodexNativeFastBridge
                     var parameters = root.TryGetProperty("params", out var paramsValue)
                         ? paramsValue.Clone()
                         : JsonDocument.Parse("{}").RootElement.Clone();
-                    EventReceived?.Invoke(method, parameters);
+                    if (root.TryGetProperty("sessionId", out var sessionValue) &&
+                        sessionValue.GetString() is { } session)
+                        SessionEventReceived?.Invoke(session, method, parameters);
+                    else
+                        EventReceived?.Invoke(method, parameters);
                 }
             }
             catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
@@ -5943,6 +6093,15 @@ internal static class CodexNativeFastBridge
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
             {
+                return;
+            }
+            if (_sessionParent != null)
+            {
+                _sessionParent.SessionEventReceived -= OnSessionEvent;
+                _sessionParent.Closed -= PublishClosed;
+                _lifetime.Cancel();
+                await DetachSessionAsync();
+                PublishClosed();
                 return;
             }
             _lifetime.Cancel();

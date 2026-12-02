@@ -1621,7 +1621,7 @@ internal sealed partial class LocalPatGatewayHost
             ResolveFixture,
             () => { });
         var rewritten = RewriteCompatibleApiRequestBody(
-            Encoding.UTF8.GetBytes("{\"model\":\"old\",\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":\"keep\"},{\"type\":\"compaction_trigger\"}]}"),
+            Encoding.UTF8.GetBytes("{\"model\":\"old\",\"stream\":true,\"service_tier\":\"priority\",\"input\":[{\"role\":\"user\",\"content\":\"keep\"},{\"type\":\"compaction_trigger\"}]}"),
             "gpt-api-test");
         using var rewrittenDocument = JsonDocument.Parse(rewritten);
         var allowedCompatibleModels = new HashSet<string>(
@@ -1686,6 +1686,7 @@ internal sealed partial class LocalPatGatewayHost
             !compatibleExtraPathRejected ||
             !compatibleTraversalRejected ||
             rewrittenDocument.RootElement.GetProperty("model").GetString() != "gpt-api-test" ||
+            rewrittenDocument.RootElement.GetProperty("service_tier").GetString() != "priority" ||
             selectedModelDocument.RootElement.GetProperty("model").GetString() != "gpt-api-secondary" ||
             defaultModelDocument.RootElement.GetProperty("model").GetString() != "gpt-api-test" ||
             !unavailableModelRejected ||
