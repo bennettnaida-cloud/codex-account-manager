@@ -29,16 +29,18 @@ public sealed partial class CodexCliService
         internal long ElapsedSeconds => _clock.ElapsedMilliseconds / 1000;
         internal long ElapsedMilliseconds => _clock.ElapsedMilliseconds;
         internal TaskCompletionSource<string>? PageObservation { get; private set; }
+        internal CancellationToken Cancellation { get; }
         internal void StartPageObservation() => PageObservation ??=
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal void FinishPageObservation(string message) => PageObservation?.TrySetResult(message);
-        internal LaunchDiagnostics(LaunchDiagnostics? previous) => _previous = previous;
+        internal LaunchDiagnostics(LaunchDiagnostics? previous, CancellationToken cancellation = default)
+        { _previous = previous; Cancellation = cancellation; }
         public void Dispose() => CurrentLaunch.Value = _previous;
     }
 
-    internal static LaunchDiagnostics BeginLaunchDiagnostics(string entry)
+    internal static LaunchDiagnostics BeginLaunchDiagnostics(string entry, CancellationToken cancellationToken = default)
     {
-        var trace = new LaunchDiagnostics(CurrentLaunch.Value);
+        var trace = new LaunchDiagnostics(CurrentLaunch.Value, cancellationToken);
         CurrentLaunch.Value = trace;
         WriteWindowsClientLaunchDiagnostic("launch-click", $"entry={entry}");
         return trace;
@@ -51,6 +53,8 @@ public sealed partial class CodexCliService
     }
 
     internal static void ReportLaunchProgress(string phase, string progress) => LaunchPhase(phase, progress);
+    internal static CancellationToken CurrentLaunchCancellation => CurrentLaunch.Value?.Cancellation ?? default;
+    internal static void ThrowIfLaunchSuperseded() => CurrentLaunchCancellation.ThrowIfCancellationRequested();
 
     private sealed class DesktopLaunchLease : IDisposable
     {
@@ -337,6 +341,7 @@ public sealed partial class CodexCliService
                 var visibleRecorded = false;
                 var runtimeRecorded = false;
                 while (clock.Elapsed < OfficialCodexPrimaryPageReadyTimeout &&
+                       trace?.Cancellation.IsCancellationRequested != true &&
                        IsCurrentWindowsClientLaunchGeneration(generation))
                 {
                     var state = ObserveStartupIdentity(identity);
@@ -396,7 +401,7 @@ public sealed partial class CodexCliService
                     }
                     Thread.Sleep(200); // Sampling, not a mandatory startup delay.
                 }
-                if (IsCurrentWindowsClientLaunchGeneration(generation))
+                if (trace?.Cancellation.IsCancellationRequested != true && IsCurrentWindowsClientLaunchGeneration(generation))
                     LaunchPhase("official-readiness-observation-ended", "Codex 已启动，页面就绪尚未确认",
                         $"pid={identity.ProcessId}; visible={visibleRecorded}; runtime={runtimeRecorded}; " +
                         $"log_probe_available={probe.IsAvailable}; process_state={ObserveStartupIdentity(identity)}; " +

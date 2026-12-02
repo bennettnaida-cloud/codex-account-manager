@@ -54,7 +54,7 @@ internal sealed partial class LocalPatGatewayHost
             quotas.Save(pausedFive, new UsageLimitResetInfo(null, [], null,
                 new UsageRateLimitWindow(90, 300, DateTimeOffset.UtcNow.AddHours(1)), null, null, null), DateTimeOffset.UtcNow);
             quotas.Save(pausedWeek, new UsageLimitResetInfo(null, [], null,
-                new UsageRateLimitWindow(97, 10080, DateTimeOffset.UtcNow.AddDays(1)), null, null, null), DateTimeOffset.UtcNow);
+                new UsageRateLimitWindow(100, 10080, DateTimeOffset.UtcNow.AddDays(1)), null, null, null), DateTimeOffset.UtcNow);
             host = new LocalPatGatewayHost("X-Cpa-Fixture", "1", new Uri(gateway.Prefixes.Single()).Port);
 
             pump = Task.Run(async () =>

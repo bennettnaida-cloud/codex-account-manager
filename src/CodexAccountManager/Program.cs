@@ -31,6 +31,22 @@ static class Program
             }
         }
 
+        if (args.Contains("--switch-update-self-test", StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                LatestLaunchQueueTests.Validate();
+                AppUpdateService.ValidateArtifactCleanup();
+                AppUpdateService.ValidateUpdateHelperScript();
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        }
+        if (args.Contains("--cleanup-update-artifacts", StringComparer.OrdinalIgnoreCase))
+        {
+            AppUpdateService.CleanupSuccessfulUpdate();
+            return 0;
+        }
         if (args.Contains("--oauth-callback-self-test", StringComparer.OrdinalIgnoreCase))
         {
             try
@@ -299,6 +315,7 @@ static class Program
             CodexCliService.ValidateOfficialOAuthProfileProjection();
             PatAutoRotationPolicy.Validate();
             LocalPatGatewayHost.ValidateRoutingAndCredentialClassification();
+            LocalPatGatewayHost.ValidateFiveHourOnlyReserve();
             LocalPatGatewayHost.ValidateCompatibleQuotaErrors();
             AccountRotationConfiguration.Validate();
             LocalPatGatewayHost.ValidateCompatibleQuotaFailoverAsync().GetAwaiter().GetResult();
@@ -322,7 +339,7 @@ static class Program
         {
             ApplicationConfiguration.Initialize();
             Form1.ValidateAccountRotationRowLayout();
-            Console.WriteLine("Rotation rows: quota/reset text and refresh layout passed at 100/150/200% fonts.");
+            Console.WriteLine("Rotation UI: quota/reset text, switches, CPA labels and high-DPI boundaries passed.");
             return 0;
         }
         if (args.Contains("--companion-compatibility-self-test", StringComparer.OrdinalIgnoreCase))
@@ -427,6 +444,7 @@ static class Program
             StringComparer.OrdinalIgnoreCase);
         ApplicationConfiguration.Initialize();
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        _ = Task.Run(AppUpdateService.CleanupSuccessfulUpdate);
         Application.ThreadException += OnApplicationThreadException;
         AppDomain.CurrentDomain.UnhandledException += OnCurrentDomainUnhandledException;
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
@@ -789,10 +807,14 @@ static class Program
             Form1.ValidateTokenRowGeometry();
             Form1.ValidateStableWorkspaceGutter();
             Form1.ValidateResponsiveAccountCardLayouts();
+            Form1.ValidateAccountRotationRowLayout();
+            LocalPatGatewayHost.ValidateFiveHourOnlyReserve();
             Form1.ValidateCodexAppearanceLayouts();
             Form1.ValidateModelPricingGridLayout();
             AppUpdateService.ValidateUpdateHelperScript();
             AppUpdateService.ValidateResumableDownload();
+            AppUpdateService.ValidateArtifactCleanup();
+            LatestLaunchQueueTests.Validate();
             ModelCatalogService.ValidatePersistenceAndProxy();
             var officialCatalogProxy = Environment.GetEnvironmentVariable(
                 "CODEX_ACCOUNT_MANAGER_SELF_TEST_MODEL_CATALOG_PROXY");

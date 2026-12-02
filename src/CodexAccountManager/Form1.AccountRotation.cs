@@ -58,8 +58,10 @@ public partial class Form1
             quotaUsage);
     }
 
-    private Control CreateAccountRotationSummary(int width)
+    private Control CreateAccountRotationSummary(int width, float? layoutScale = null)
     {
+        var dpiScale = layoutScale ?? Math.Max(1F, DeviceDpi / 96F);
+        int Scale(int pixels) => Math.Max(1, (int)Math.Round(pixels * dpiScale));
         width = Math.Max(240, width);
         var enabled = AccountRotationConfiguration.IsEnabled(_appSettings);
         var primaryCount = _accounts.Count(account =>
@@ -68,7 +70,8 @@ public partial class Form1
             AccountRotationConfiguration.GetPool(_appSettings, account) == AccountRotationPool.Backup);
         var noneCount = Math.Max(0, _accounts.Count - primaryCount - backupCount);
         var accent = enabled ? _palette.SuccessColor : _palette.MutedTextColor;
-        const int toggleWidth = 56;
+        var toggleWidth = Scale(56);
+        var toggleHeight = Scale(34);
         const int leftPadding = 24;
         const int rightPadding = 24;
         const int labelToggleGap = 12;
@@ -133,11 +136,11 @@ public partial class Form1
             cursorSummaryMeasurementFont,
             summaryTextWidth,
             26);
-        var switchTop = horizontal ? 25 : cursorSummaryTop + cursorSummaryHeight + 10;
-        var affinityTop = switchTop + 38;
+        var switchTop = horizontal ? Scale(20) : cursorSummaryTop + cursorSummaryHeight + Scale(10);
+        var affinityTop = switchTop + toggleHeight + Scale(8);
         var panelHeight = horizontal
-            ? Math.Max(122, Math.Max(cursorSummaryTop + cursorSummaryHeight + 18, affinityTop + 42))
-            : affinityTop + 42;
+            ? Math.Max(122, Math.Max(cursorSummaryTop + cursorSummaryHeight + 18, affinityTop + toggleHeight + 16))
+            : affinityTop + toggleHeight + 16;
         var panel = new RoundedPanel
         {
             Width = width,
@@ -213,8 +216,8 @@ public partial class Form1
                 : rightLabelLeft,
             Top = switchTop,
             Width = effectiveStateWidth,
-            Height = 34,
-            MinimumSize = new Size(effectiveStateWidth, 34),
+            Height = toggleHeight,
+            MinimumSize = new Size(effectiveStateWidth, toggleHeight),
             Font = UiFontCache.Get(Font.FontFamily, 9F, FontStyle.Bold),
             TextAlign = horizontal ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft,
             AutoEllipsis = false,
@@ -229,7 +232,7 @@ public partial class Form1
             Left = switchLeft,
             Top = switchTop,
             Width = toggleWidth,
-            Height = 34,
+            Height = toggleHeight,
             Text = string.Empty,
             Checked = enabled,
             OnTrackColor = _palette.SuccessColor,
@@ -237,7 +240,7 @@ public partial class Form1
             KnobColor = _palette.CardColor,
             TextColor = _palette.TextColor,
             BorderColor = UiDesign.Blend(_palette.BorderColor, accent, 0.30F),
-            BackColor = panel.BackColor,
+            BackColor = Color.Transparent,
             AccessibleName = "开启账号轮换"
         };
         _toolTip.SetToolTip(toggle, enabled ? "关闭账号轮换" : "开启账号轮换");
@@ -253,9 +256,10 @@ public partial class Form1
                 Left = rightLabelLeft,
                 Top = affinityTop,
                 Width = Math.Min(rightColumnWidth, Math.Max(120, width - rightLabelLeft - rightPadding)),
-                Height = 34,
+                Height = toggleHeight,
                 Font = UiFontCache.Get(Font.FontFamily, 8.7F, FontStyle.Bold),
                 TextAlign = horizontal ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft,
+                UseCompatibleTextRendering = true,
                 UseMnemonic = false
             };
             ThemeStyler.ApplyLabel(mode, _palette);
@@ -276,8 +280,8 @@ public partial class Form1
                 : rightLabelLeft,
             Top = affinityTop,
             Width = effectiveAffinityWidth,
-            Height = 34,
-            MinimumSize = new Size(effectiveAffinityWidth, 34),
+            Height = toggleHeight,
+            MinimumSize = new Size(effectiveAffinityWidth, toggleHeight),
             Font = UiFontCache.Get(Font.FontFamily, 8.7F, FontStyle.Bold),
             TextAlign = horizontal ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft,
             AutoEllipsis = false,
@@ -292,7 +296,7 @@ public partial class Form1
             Left = switchLeft,
             Top = affinityTop,
             Width = toggleWidth,
-            Height = 34,
+            Height = toggleHeight,
             Text = string.Empty,
             Checked = affinityEnabled,
             OnTrackColor = _palette.PrimaryColor,
@@ -300,7 +304,7 @@ public partial class Form1
             KnobColor = _palette.CardColor,
             TextColor = _palette.TextColor,
             BorderColor = UiDesign.Blend(_palette.BorderColor, _palette.PrimaryColor, 0.30F),
-            BackColor = panel.BackColor,
+            BackColor = Color.Transparent,
             AccessibleName = "开启会话账号粘性"
         };
         _toolTip.SetToolTip(
@@ -347,7 +351,7 @@ public partial class Form1
         var modeText = AccountRotationConfiguration.UsesCpaRouting(_appSettings)
             ? (AccountRotationConfiguration.UsesCpaRoundRobin(_appSettings) ? "CPA：逐请求轮询" : "CPA：优先同一可用账号") +
               " · 主池优先 · 故障冷却\r\n" : "";
-        return modeText + $"暂停并换号：5h 剩余 ≤10% / 仅周额度剩余 ≤3%\r\n使用轮换池：{primary}\r\n备用轮换池：{backup}";
+        return modeText + $"保留线：5h 剩余 ≤10%；周额度用尽后换号\r\n使用轮换池：{primary}\r\n备用轮换池：{backup}";
     }
 
     private string ResolveAccountRotationCursorName(string? accountKey)
@@ -785,7 +789,7 @@ public partial class Form1
         var monthly = quotaUsage?.GetQuotaWindow(AccountQuotaWindowKind.Monthly);
 
         AppendRotationQuotaWindow(summary, resets, fiveHour, "5h", PatAutoRotationPolicy.FiveHourRemainingReserve);
-        AppendRotationQuotaWindow(summary, resets, weekly, "周", fiveHour == null ? PatAutoRotationPolicy.WeeklyOnlyRemainingReserve : null);
+        AppendRotationQuotaWindow(summary, resets, weekly, "周", reserve: null);
         AppendRotationQuotaWindow(summary, resets, monthly, "月", reserve: null);
         if (summary.Count == 1)
         {

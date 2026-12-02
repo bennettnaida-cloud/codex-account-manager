@@ -803,6 +803,28 @@ internal sealed class ModernToggleSwitch : CheckBox
 {
     private bool _hovered;
 
+    internal static (RectangleF Track, RectangleF Knob) CalculateGeometry(
+        Size size, float dpiScale, bool hasText, bool isChecked)
+    {
+        dpiScale = Math.Max(1F, dpiScale);
+        // DPI-scaled minimums cannot exceed an explicitly sized control. Otherwise
+        // a 56px toggle at 175% DPI starts at a negative X and clips the off knob.
+        var padding = Math.Min(6F * dpiScale, Math.Max(1F, size.Width / 10F));
+        var availableWidth = Math.Max(1F, size.Width - 2F * padding);
+        var desiredWidth = Math.Clamp(hasText ? size.Width / 3F : availableWidth,
+            38F * dpiScale, 46F * dpiScale);
+        var width = Math.Min(availableWidth, desiredWidth);
+        var availableHeight = Math.Max(1F, size.Height - 4F);
+        var height = Math.Min(Math.Min(availableHeight, width / 1.8F),
+            Math.Clamp(size.Height - 10F * dpiScale, 20F * dpiScale, 24F * dpiScale));
+        var track = new RectangleF(size.Width - padding - width, (size.Height - height) / 2F, width, height);
+        var inset = Math.Min(height / 4F, 2.5F * dpiScale);
+        var diameter = height - 2F * inset;
+        var knob = new RectangleF(isChecked ? track.Right - inset - diameter : track.Left + inset,
+            track.Top + inset, diameter, diameter);
+        return (track, knob);
+    }
+
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Color OnTrackColor { get; set; } = Color.SeaGreen;
 
@@ -896,19 +918,7 @@ internal sealed class ModernToggleSwitch : CheckBox
         }
 
         var dpiScale = Math.Max(1F, DeviceDpi / 96F);
-        var minTrackWidth = (int)Math.Round(38 * dpiScale);
-        var maxTrackWidth = (int)Math.Round(46 * dpiScale);
-        var candidateTrackWidth = string.IsNullOrEmpty(Text) ? Width - (int)Math.Round(8 * dpiScale) : Width / 3;
-        var trackWidth = Math.Clamp(candidateTrackWidth, minTrackWidth, Math.Max(minTrackWidth, maxTrackWidth));
-        var minTrackHeight = (int)Math.Round(20 * dpiScale);
-        var maxTrackHeight = (int)Math.Round(24 * dpiScale);
-        var trackHeight = Math.Clamp(Height - (int)Math.Round(10 * dpiScale), minTrackHeight, Math.Max(minTrackHeight, maxTrackHeight));
-        var rightPad = Math.Max(4F, 6F * dpiScale);
-        var track = new RectangleF(
-            Width - trackWidth - rightPad,
-            (Height - trackHeight) / 2F,
-            trackWidth,
-            trackHeight);
+        var (track, knob) = CalculateGeometry(ClientSize, dpiScale, !string.IsNullOrEmpty(Text), Checked);
         var textBounds = new Rectangle(
             7,
             0,
@@ -950,14 +960,9 @@ internal sealed class ModernToggleSwitch : CheckBox
             }
         }
 
-        var inset = Math.Max(2.5F, 2.5F * dpiScale);
-        var knobSize = track.Height - inset * 2F;
-        var knobLeft = Checked
-            ? track.Right - inset - knobSize
-            : track.Left + inset;
         using (var knobBrush = new SolidBrush(KnobColor))
         {
-            graphics.FillEllipse(knobBrush, knobLeft, track.Top + inset, knobSize, knobSize);
+            graphics.FillEllipse(knobBrush, knob);
         }
 
         if (Focused && ShowFocusCues)

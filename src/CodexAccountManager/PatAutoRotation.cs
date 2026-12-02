@@ -128,7 +128,6 @@ internal static class PatAutoRotationPolicy
     // Retained only for loading legacy settings. The reserve policy below is authoritative.
     internal const double DefaultUsedPercentThreshold = 98D;
     internal const double FiveHourRemainingReserve = 10D;
-    internal const double WeeklyOnlyRemainingReserve = 3D;
     internal const int RequiredConsecutiveOfficialObservations = 2;
     internal static readonly TimeSpan MinimumOfficialObservationSpacing = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan GatewayQuietPeriod = TimeSpan.FromSeconds(3);
@@ -163,7 +162,8 @@ internal static class PatAutoRotationPolicy
         UsageRateLimitWindow? primary, UsageRateLimitWindow? secondary)
     {
         // Classify by duration, never by primary/secondary position or account plan.
-        // The 3% reserve applies only when there is no five-hour window.
+        // Only five-hour windows have a reserve. Weekly-only windows remain
+        // selectable until exhausted; keep selecting them to observe reset/recovery.
         var windows = new[] { primary, secondary };
         return windows.FirstOrDefault(window =>
                    AccountQuotaLimitType.ClassifyWindow(window?.WindowMinutes) == AccountQuotaWindowKind.FiveHour)
@@ -276,7 +276,6 @@ internal static class PatAutoRotationPolicy
         var margin = AccountQuotaLimitType.ClassifyWindow(window?.WindowMinutes) switch
         {
             AccountQuotaWindowKind.FiveHour => FiveHourRemainingReserve,
-            AccountQuotaWindowKind.Weekly => WeeklyOnlyRemainingReserve,
             _ => 0D
         };
         var remaining = usedPercent.HasValue
@@ -555,7 +554,8 @@ internal static class PatAutoRotationPolicy
 
         foreach (var (minutes, used, paused) in new (long, int?, bool)[]
                  { (300, 89, false), (300, 90, true), (300, 91, true),
-                   (10080, 96, false), (10080, 97, true), (10080, 98, true),
+                   (10080, 96, false), (10080, 97, false), (10080, 98, false),
+                   (10080, 99, false), (10080, 100, true),
                    (300, null, false), (10080, null, false) })
         {
             var window = new UsageRateLimitWindow(used, minutes, now.AddDays(1));
@@ -574,8 +574,12 @@ internal static class PatAutoRotationPolicy
             !IsReservePaused(dualWindow with { Secondary = dualWindow.Secondary with { UsedPercent = 90 } }, now) ||
             !HasLocallyAvailableRotationQuota(localAvailableSnapshot with
                 { Primary = new UsageRateLimitWindow(96, 10080, now.AddDays(1)) }, null, now) ||
+            !HasLocallyAvailableRotationQuota(localAvailableSnapshot with
+                { Primary = new UsageRateLimitWindow(97, 10080, now.AddDays(1)) }, null, now) ||
+            !HasLocallyAvailableRotationQuota(localAvailableSnapshot with
+                { Primary = new UsageRateLimitWindow(99, 10080, now.AddDays(1)) }, null, now) ||
             HasLocallyAvailableRotationQuota(localAvailableSnapshot with
-                { Primary = new UsageRateLimitWindow(97, 10080, now.AddDays(1)) }, null, now))
+                { Primary = new UsageRateLimitWindow(100, 10080, now.AddDays(1)) }, null, now))
             throw new InvalidOperationException("Five-hour precedence or weekly-only recovery failed.");
 
         var tracker = new QuotaSafetyMarginTracker();

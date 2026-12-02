@@ -83,7 +83,9 @@ internal static class LocalPatGateway
     internal const string LegacyV18RotationProtocolValue = "request-boundary-v18";
     // v19 preserves/re-compresses model request Content-Encoding (zstd/gzip/deflate/br)
     // and retries upstream HTTP 413 with bounded compression before returning an error.
-    internal const string RotationProtocolValue = "request-boundary-v19";
+    internal const string LegacyV19RotationProtocolValue = "request-boundary-v19";
+    // v20 removes the weekly-only reserve; retaining v19 would silently enforce 3%.
+    internal const string RotationProtocolValue = "request-boundary-v20";
     private static readonly SemaphoreSlim StartupLock = new(1, 1);
     private static readonly TimeSpan StartupLockTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan DesktopStartupTimeout = TimeSpan.FromSeconds(12);
@@ -171,7 +173,7 @@ internal static class LocalPatGateway
         }
         // Only injected gates/preparation callbacks are used: no real listener, account,
         // proxy or credential is read/changed by these tests.
-        foreach (var legacyProtocol in new[] { LegacyV15RotationProtocolValue, LegacyV16RotationProtocolValue, LegacyV17RotationProtocolValue, LegacyV18RotationProtocolValue })
+        foreach (var legacyProtocol in new[] { LegacyV15RotationProtocolValue, LegacyV16RotationProtocolValue, LegacyV17RotationProtocolValue, LegacyV18RotationProtocolValue, LegacyV19RotationProtocolValue })
         {
             using var legacy = new HttpResponseMessage();
             legacy.Headers.Add(RotationProtocolHeader, legacyProtocol);
@@ -1030,6 +1032,7 @@ internal static class LocalPatGateway
 
     internal static bool IsCompatibleRotationProtocolValue(string? value) =>
         string.Equals(value, RotationProtocolValue, StringComparison.Ordinal) ||
+        string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV17RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV16RotationProtocolValue, StringComparison.Ordinal) ||
@@ -1052,6 +1055,7 @@ internal static class LocalPatGateway
     // new executable waits for a request-boundary listener hand-off.
     internal static bool IsCurrentRotationProtocolValue(string? value) =>
         string.Equals(value, RotationProtocolValue, StringComparison.Ordinal) ||
+        string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV17RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV16RotationProtocolValue, StringComparison.Ordinal) ||
@@ -1064,6 +1068,7 @@ internal static class LocalPatGateway
 
     internal static bool IsTransparentRotationProtocolValue(string? value) =>
         string.Equals(value, RotationProtocolValue, StringComparison.Ordinal) ||
+        string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV17RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV16RotationProtocolValue, StringComparison.Ordinal) ||
@@ -1081,6 +1086,7 @@ internal static class LocalPatGateway
 
     internal static bool IsConfirmedQuotaRotationProtocolValue(string? value) =>
         string.Equals(value, RotationProtocolValue, StringComparison.Ordinal) ||
+        string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV17RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV16RotationProtocolValue, StringComparison.Ordinal) ||
@@ -1124,6 +1130,7 @@ internal static class LocalPatGateway
                         string.Equals(value, "request-boundary-v9", StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV11RotationProtocolValue, StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
+                        string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV17RotationProtocolValue, StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV16RotationProtocolValue, StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV15RotationProtocolValue, StringComparison.Ordinal) ||
@@ -2853,7 +2860,7 @@ internal sealed partial class LocalPatGatewayHost
                     {
                         response.Headers["Retry-After"] = "60";
                         await WriteErrorAsync(response, HttpStatusCode.ServiceUnavailable,
-                            "CPA 调度池暂无可用账号：账号可能已达到 10%/3% 保留线、正在冷却或凭据不可用。请稍后重试。");
+                            "CPA 调度池暂无可用账号：账号可能已达到 5h 10% 保留线、额度耗尽、正在冷却或凭据不可用。请稍后重试。");
                         return;
                     }
                     credential = nextRequestCredential!;
@@ -2941,7 +2948,7 @@ internal sealed partial class LocalPatGatewayHost
                             allowCompatibleApiRetry, out var reserveCandidate, out var reserveOrdinal, out _))
                     {
                         await WriteErrorAsync(response, HttpStatusCode.ServiceUnavailable,
-                            "轮换池暂无可用账号：5h 剩余 ≤10%、仅周额度剩余 ≤3% 的账号已暂停。请等待额度恢复或添加可用账号。");
+                            "轮换池暂无可用账号：达到 5h 10% 保留线或额度已耗尽的账号已暂停。请等待额度恢复或添加可用账号。");
                         return;
                     }
                     globalRouteQuotaSeen |= string.Equals(credential.AccountKey,
@@ -4612,8 +4619,7 @@ internal sealed partial class LocalPatGatewayHost
                 status = proxy == null ? "proxy_required" : "ready",
                 quotaReserve = new
                 {
-                    fiveHourRemainingPercent = PatAutoRotationPolicy.FiveHourRemainingReserve,
-                    weeklyOnlyRemainingPercent = PatAutoRotationPolicy.WeeklyOnlyRemainingReserve
+                    fiveHourRemainingPercent = PatAutoRotationPolicy.FiveHourRemainingReserve
                 },
                 proxyConfigured = proxy != null,
                 listen = $"127.0.0.1:{LocalPatGateway.Port}",
@@ -5278,6 +5284,11 @@ internal sealed partial class LocalPatGatewayHost
             quotaSnapshots = new Dictionary<string, PersistedQuotaSnapshot>(StringComparer.Ordinal);
         }
         var reservePaused = GetQuotaReservePausedAccountKeys(accounts, quotaSnapshots, now);
+        // v19's Manager persisted future resets even for a weekly 3% reserve pause.
+        // Reconcile only this request's settings copy; do not overwrite concurrent UI
+        // edits or discard a newer server-confirmed exhaustion signal.
+        ReleaseObsoleteWeeklyReserveMarkers(settings, quotaSnapshots,
+            key => _quotaSignalStore.ReadLatestForAccount(key, now), now);
         // A gateway quota signal can outlive the official quota response that caused it.
         // When the account's newer official snapshot is back above the reserve line,
         // the old signal must not keep the account locked out until its original reset

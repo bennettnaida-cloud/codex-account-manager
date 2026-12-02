@@ -421,6 +421,10 @@ public partial class Form1 : Form
     private int _chatSectionSyncScheduled;
     private int _chatSectionSyncRequiresClientRestart;
     private int _accountLaunchInProgress;
+    private LatestLaunchQueue<DesktopLaunchRequest>? _desktopLaunchQueue;
+    private string? _pendingDesktopLaunchStatus;
+    private sealed record DesktopLaunchRequest(AccountRecord Account, WindowsClientMode Mode,
+        AccountRecord? FeatureAccount, bool AutomaticRotation);
     private bool _threadSectionOrderNormalizationStarted;
     private bool _patGatewayRuntimeRunning;
     private bool _patGatewayActionRunning;
@@ -1138,6 +1142,7 @@ public partial class Form1 : Form
         {
             ManagerLifecycleDiagnostics.Write("manager-form-closed");
             _formClosed = true;
+            _desktopLaunchQueue?.Stop();
             RemoveMouseWheelFilter();
             _contentPanel?.ReleaseBackdropCache();
             _bulkQuotaTestInProgress = false;
@@ -9199,11 +9204,11 @@ public partial class Form1 : Form
 
         var badgeFont = UiFontCache.Get(Font.FontFamily, 8.4F, FontStyle.Bold);
         var badgeHeight = Math.Max(Scale(30), TextRenderer.MeasureText(
-            "保留 10% / 3%",
+            "5h 保留 10%",
             badgeFont,
             Size.Empty,
             TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Height + Scale(10));
-        var badgeWidth = MeasurePillLabelWidth("保留 10% / 3%", badgeFont, badgeHeight, showDot: true, minimumWidth: Scale(128));
+        var badgeWidth = MeasurePillLabelWidth("5h 保留 10%", badgeFont, badgeHeight, showDot: true, minimumWidth: Scale(128));
         var badgeGap = Scale(10);
         var inlineStatusWidth = actionLeft - badgeGap - badgeWidth - badgeGap - fieldLeft;
         var badgeInline = inlineStatusWidth >= Scale(120);
@@ -9243,14 +9248,14 @@ public partial class Form1 : Form
         _patAutoRotationThresholdBadge.Font = badgeFont;
         _patAutoRotationThresholdBadge.TextAlign = ContentAlignment.MiddleCenter;
         _patAutoRotationThresholdBadge.ShowDot = true;
-        _patAutoRotationThresholdBadge.AccessibleName = "轮换保留线：5h 剩余 10%，仅周额度剩余 3%";
+        _patAutoRotationThresholdBadge.AccessibleName = "轮换保留线：仅 5h 剩余 10%";
         ApplyPatAutoRotationThresholdBadgeStyle();
         panel.Controls.Add(_patAutoRotationThresholdBadge);
         UpdatePatAutoRotationControls();
         y = Math.Max(y + controlHeight, _patAutoRotationThresholdBadge.Bottom) + Scale(8);
 
         const string rotationNoteText =
-            "5h 剩余 ≤10%、仅周额度剩余 ≤3% 时暂停该账号，新请求按使用池、备用池顺序换号。以最新官方额度为准；当前响应继续完成，额度恢复后重新可选。";
+            "仅在 5h 剩余 ≤10% 时保留额度并换号；周额度不设保留线，用尽后换号。新请求按使用池、备用池顺序选择账号，当前响应继续完成，额度恢复后重新可选。";
         var note = new Label
         {
             Text = rotationNoteText,
@@ -9475,6 +9480,7 @@ public partial class Form1 : Form
             modernCodex.Padding = new Padding(Scale(10), 0, Scale(10), 0);
             modernCodex.Font = primaryBtnFont;
         }
+        codex.Name = "DesktopAccountLaunchAction";
         codex.Click += async (_, _) => await LaunchAccountAsync(account, WindowsClientMode.OfficialCodex);
         _toolTip.SetToolTip(
             codex,
@@ -9499,6 +9505,7 @@ public partial class Form1 : Form
                 modernFeature.Padding = new Padding(Scale(10), 0, Scale(10), 0);
                 modernFeature.Font = primaryBtnFont;
             }
+            feature.Name = "DesktopAccountLaunchAction";
             feature.Click += async (_, _) => await LaunchChatGptFeatureAccountAsync(account);
             _toolTip.SetToolTip(
                 feature,
@@ -9871,6 +9878,7 @@ public partial class Form1 : Form
             innerLeft,
             actionTop,
             launchActionWidth);
+        codex.Name = "DesktopAccountLaunchAction";
         codex.Click += async (_, _) => await LaunchAccountAsync(account, WindowsClientMode.OfficialCodex);
         _toolTip.SetToolTip(
             codex,
@@ -9886,6 +9894,7 @@ public partial class Form1 : Form
                 innerLeft + launchActionWidth + actionGap,
                 actionTop,
                 launchActionWidth);
+            feature.Name = "DesktopAccountLaunchAction";
             feature.Click += async (_, _) => await LaunchChatGptFeatureAccountAsync(account);
             _toolTip.SetToolTip(
                 feature,
@@ -16742,26 +16751,38 @@ public partial class Form1 : Form
             : null;
     }
 
-    private async Task<bool> LaunchAccountAsync(
+    private Task<bool> LaunchAccountAsync(
         AccountRecord account,
         WindowsClientMode mode,
         AccountRecord? chatGptFeatureAccount = null,
         bool automaticRotation = false)
     {
-        if (Interlocked.CompareExchange(ref _accountLaunchInProgress, 1, 0) != 0)
-        {
-            return false; // Do not queue a second switch behind the first click.
-        }
+        if (_formClosed || IsDisposed || (_buttonDisableDepth > 0 && _accountLaunchInProgress == 0))
+            return Task.FromResult(false);
+        _desktopLaunchQueue ??= new LatestLaunchQueue<DesktopLaunchRequest>(ExecuteDesktopLaunchAsync);
+        var result = _desktopLaunchQueue.Submit(new(account, mode, chatGptFeatureAccount, automaticRotation),
+            replaceActive: !automaticRotation);
+        if (_desktopLaunchQueue.HasPending && !automaticRotation)
+            _pendingDesktopLaunchStatus = $"已选择 {account.Name}；正在结束上一次启动，关闭旧 Codex 后再启动所选账号…";
+        return result;
+    }
+
+    private async Task<bool> ExecuteDesktopLaunchAsync(DesktopLaunchRequest request, CancellationToken cancellationToken)
+    {
+        var (account, mode, chatGptFeatureAccount, automaticRotation) = request;
+        _pendingDesktopLaunchStatus = null;
+        Interlocked.Exchange(ref _accountLaunchInProgress, 1);
         using var launchTrace = CodexCliService.BeginLaunchDiagnostics(
-            chatGptFeatureAccount == null ? "ordinary" : "voice-mobile");
+            chatGptFeatureAccount == null ? "ordinary" : "voice-mobile", cancellationToken);
         using var launchProgress = new System.Windows.Forms.Timer { Interval = 500 };
         launchProgress.Tick += (_, _) =>
         {
-            _statusBox.Text = $"{launchTrace.ProgressText}（{launchTrace.ElapsedSeconds}s）";
+            if (!_formClosed && !IsDisposed)
+                _statusBox.Text = _pendingDesktopLaunchStatus ?? $"{launchTrace.ProgressText}（{launchTrace.ElapsedSeconds}s）";
         };
         Cursor = Cursors.WaitCursor;
         SetButtonsEnabled(false);
-        _statusBox.Text = "正在准备启动，检查配置与网关；请勿重复点击…";
+        _statusBox.Text = "正在准备启动，检查配置与网关；可点击其他账号改选…";
         _statusBox.Refresh();
         launchProgress.Start();
         try
@@ -16774,16 +16795,23 @@ public partial class Form1 : Form
             if (launched && launchTrace.PageObservation is { } observation)
             {
                 // Activation/window creation does not mean the login/main page is ready.
-                // Keep the click guard and progress alive through the actual observation.
-                var result = await observation.Task;
+                // A newer selection cancels observation immediately, but cannot interrupt
+                // the service's atomic credential projection or overlap another switch.
+                var result = await observation.Task.WaitAsync(cancellationToken);
                 launchProgress.Stop();
-                if (!IsDisposed && !Disposing) _statusBox.Text = result +
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!_formClosed && !IsDisposed && !Disposing) _statusBox.Text = result +
                     (string.IsNullOrEmpty(launchTrace.ModelCatalogWarning) ? "" : " " + launchTrace.ModelCatalogWarning);
             }
             return launched;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
         catch (Exception ex)
         {
+            if (cancellationToken.IsCancellationRequested || _formClosed || IsDisposed) return false;
             // Button Click handlers are async void. Exceptions thrown before RunBusyAsync used
             // to escape through WinFormsSynchronizationContext and could terminate the Manager
             // while the old Codex process had already been closed. Keep the whole launch entry
@@ -16810,7 +16838,7 @@ public partial class Form1 : Form
             launchProgress.Stop();
             Interlocked.Exchange(ref _accountLaunchInProgress, 0);
             SetButtonsEnabled(true);
-            Cursor = Cursors.Default;
+            if (!_formClosed && !IsDisposed) Cursor = Cursors.Default;
         }
     }
 
@@ -16820,6 +16848,7 @@ public partial class Form1 : Form
         AccountRecord? chatGptFeatureAccount = null,
         bool automaticRotation = false)
     {
+        CodexCliService.ThrowIfLaunchSuperseded();
         if (!TryGetProjectPathForLaunch(out var projectPath))
         {
             return false;
@@ -16840,6 +16869,7 @@ public partial class Form1 : Form
                 throw new InvalidOperationException(
                     "未能清除旧的账号轮换路线；为避免界面账号与实际请求账号不一致，本次没有关闭或重启 Codex。");
             }
+            CodexCliService.ThrowIfLaunchSuperseded();
             CodexCliService.ReportLaunchProgress("launch-rotation-cleanup-complete", "轮换路线已清除，正在核对配置…");
             UpdatePatAutoRotationControls();
         }
@@ -16877,6 +16907,7 @@ public partial class Form1 : Form
                 account,
                 chatGptFeatureAccount,
                 routeOfficialOAuthThroughGateway));
+        CodexCliService.ThrowIfLaunchSuperseded();
         _statusBox.Text = profileAlreadySelected
             ? Volatile.Read(ref _chatSectionSyncRequiresClientRestart) != 0 && !automaticRotation
                 ? $"目录同步有实际变更，正在准备重新加载 {clientName}…"
@@ -16926,6 +16957,7 @@ public partial class Form1 : Form
                     GetCodexAppearanceLabelById(_appSettings.CodexAppearancePresetId),
                     forceClientRestart: forceClientRestartForSidebarSync,
                     routeThroughGateway: routeOfficialOAuthThroughGateway);
+            CodexCliService.ThrowIfLaunchSuperseded();
             if (routeOfficialOAuthThroughGateway)
             {
                 _patGatewayRuntimeRunning = true;
@@ -17018,7 +17050,7 @@ public partial class Form1 : Form
             throw new InvalidOperationException(
                 $"账号凭据已经切换并保留为 {account.Name}，不会回滚旧账号；" +
                 $"但 {clientName} 启动失败：{projection.ClientLaunchError ?? "未返回启动结果"}");
-        }, showErrors: !automaticRotation);
+        }, showErrors: !automaticRotation, cancellationToken: CodexCliService.CurrentLaunchCancellation);
         return projection?.ClientLaunchStarted == true;
     }
 
@@ -17663,7 +17695,7 @@ public partial class Form1 : Form
             // The gateway enforces the reserve before the next real model request.
             // Keep in-flight responses running and commit only a successful candidate.
             _statusBox.Text =
-                $"{account.Name} 的剩余额度已达到保留线（5h 10% / 仅周额度 3%）；" +
+                $"{account.Name} 的额度已用尽或达到 5h 10% 保留线；" +
                 "已暂停该账号。下一次模型请求由网关按轮换顺序换号，" +
                 "只有完整成功的候选才会成为当前账号。";
             UpdatePatAutoRotationControls();
@@ -17673,7 +17705,7 @@ public partial class Form1 : Form
         var cancellation = new CancellationTokenSource();
         _patAutoRotationBoundaryCancellation = cancellation;
         _statusBox.Text =
-            $"{account.Name} 的剩余额度已达到保留线；" +
+            $"{account.Name} 的额度已用尽或达到 5h 10% 保留线；" +
             "正在校验下一个轮换账号，当前响应不会被关闭或重放。";
         UpdatePatAutoRotationControls();
         _ = PreparePatAutoRotationAsync(accountKey, now, cancellation);
@@ -19574,7 +19606,8 @@ public partial class Form1 : Form
         };
     }
 
-    private async Task RunBusyAsync(Func<Task> action, bool showErrors = true)
+    private async Task RunBusyAsync(Func<Task> action, bool showErrors = true,
+        CancellationToken cancellationToken = default)
     {
         if (_formClosed || IsDisposed)
         {
@@ -19587,9 +19620,13 @@ public partial class Form1 : Form
             SetButtonsEnabled(false);
             await action();
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            if (_formClosed || IsDisposed)
+            if (_formClosed || IsDisposed || cancellationToken.IsCancellationRequested)
             {
                 return;
             }
@@ -19668,7 +19705,9 @@ public partial class Form1 : Form
             if (!enabled)
             {
                 _buttonStatesBeforeBusy.TryAdd(button, button.Enabled);
-                button.Enabled = false;
+                button.Enabled = _accountLaunchInProgress != 0 &&
+                    button.Name.Equals("DesktopAccountLaunchAction", StringComparison.Ordinal) &&
+                    _buttonStatesBeforeBusy[button];
             }
             else if (button.Name.Equals("UsageResetAction", StringComparison.Ordinal))
             {
@@ -19914,8 +19953,12 @@ public partial class Form1 : Form
                 await DetectLocalPatGatewayProxyAsync(updateStatus: false);
             }
 
+            // Policy changes also require a new gateway binary. Adopt an older listener
+            // until the existing safe-boundary loop can replace it without cutting a stream.
+            var deferGatewayUpgrade = _preserveExistingPatGatewayOnStartup ||
+                                      await LocalPatGateway.RequiresRotationProtocolUpgradeAsync();
             await LocalPatGateway.EnsureRunningAsync(
-                restartOnProxyMismatch: !_preserveExistingPatGatewayOnStartup);
+                restartOnProxyMismatch: !deferGatewayUpgrade);
             _patGatewayRuntimeRunning = true;
             if (_preserveExistingPatGatewayOnStartup)
             {
@@ -20404,7 +20447,7 @@ public partial class Form1 : Form
             else if (!_formClosed && !IsDisposed && !_statusBox.IsDisposed)
             {
                 _statusBox.Text =
-                    "已开启账号轮换；5h 剩余 ≤10%、仅周额度剩余 ≤3% 时暂停并换号，" +
+                    "已开启账号轮换；5h 剩余 ≤10% 时暂停并换号，周额度不设保留线，" +
                     "当前响应继续运行，下一次模型请求按轮换池顺序切换。";
             }
         }
@@ -20429,7 +20472,7 @@ public partial class Form1 : Form
     {
         if (!_patAutoRotationThresholdBadge.IsDisposed)
         {
-            _patAutoRotationThresholdBadge.Text = "保留 10% / 3%";
+            _patAutoRotationThresholdBadge.Text = "5h 保留 10%";
             ApplyPatAutoRotationThresholdBadgeStyle();
         }
         if (!_patAutoRotationToggleButton.IsDisposed)

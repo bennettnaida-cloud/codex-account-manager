@@ -17,7 +17,7 @@ Codex Account Manager 是一个在本机运行的 Codex 多账号管理器。它
 
 也可以打开 [Latest Release](https://github.com/bennettnaida-cloud/codex-account-manager/releases/tag/latest) 查看版本、发布时间和全部文件。
 
-当前发布版本为 **2.4.15**：Windows 纯 API 账号通过“Codex 启动”可使用原生快速模式选项；修正启动入口遗漏及补丁加载过晚的问题，在首次页面加载时应用已审阅的兼容处理，不自动刷新正在运行的窗口。保留 2.4.13 的网关重试、远程压缩、登录、代理及轮换功能。详见 [2.4.15 快速模式更新说明](docs/release-2.4.15.md)。macOS 本次仅同步版本号。
+当前发布版本为 **2.4.16**：Windows 支持启动途中改选账号，先关闭旧客户端再启动最后选择的账号；自动更新成功后清理受管旧程序和下载缓存；轮换仅保留 5h 剩余 10% 的保留线，周额度用尽后换号；修复高 DPI 下轮换开关被裁切的问题。详见 [2.4.16 更新说明](docs/release-2.4.16.md)。macOS 本次仅同步版本号，不包含这些 Windows 改动。
 
 保留旧会话续聊用量统计、轮换、逐账号代理与模型目录，以及升级时同步桌面和任务栏快捷方式。本次快速模式适配 Windows OpenAI.Codex 26.1120.6357.0（ChatGPT.exe），已完成首次加载回归和本机用户确认；未来客户端版本及第三方上游仍需按实际协议验证。
 
@@ -36,12 +36,12 @@ Codex Account Manager 是一个在本机运行的 Codex 多账号管理器。它
 ## 主要功能
 
 - 管理多个 Access Token 或兼容 OpenAI API 的 API Key 账号。
-- 在账号之间切换，并启动官方 Codex 桌面应用或 CLI。
+- 在账号之间切换，并启动官方 Codex 桌面应用或 CLI。Windows 启动过程中可点击其他账号，连续改选仅保留最后一次选择，关闭旧客户端后再启动所选账号。
 - Windows 兼容 API 账号通过“Codex 启动”可使用原生 Standard/Fast 选项并保留所选服务层级，无需额外 ChatGPT 双登录；原生 ChatGPT 和普通 PAT 登录保留原有权限规则。
 - 聊天页先显示本地缓存，再通过当前 Codex app-server 在后台同步共享目录与短标题；支持打开、归档、取消归档和永久删除，Codex 暂不可用时仍可使用缓存。
 - 按账号读取官方额度窗口、重置时间、Credits 和可重置次数。
 - 提供使用池与备用池两级账号轮换；PAT、官方 ChatGPT OAuth 和兼容 API 可自定义参与状态与顺序。默认 CPA fill-first 优先使用池内第一个可用账号，失败账号进入短暂冷却，主池不可用时才使用备用池。普通会话标识不覆盖调度顺序；`previous_response_id` 使用独立的已确认绑定，不能跨账号重放。
-- 5h 剩余 ≤10%、仅周额度剩余 ≤3% 时暂停账号，显示对应重置时间。确认的额度耗尽和临时服务故障分开记录；恢复的账号按池内优先顺序重新参与调度。
+- Windows 仅在 5h 剩余 ≤10% 时保留额度并暂停账号，周额度不设保留线、用尽后换号，保留对应重置时间。确认的额度耗尽和临时服务故障分开记录；恢复的账号按池内优先顺序重新参与调度。
 - 对经本地网关转发的账号，可逐账号选择 `gateway_default / off / device / session / full`：`gateway_default` 沿用旧版客户端元数据过滤，`off` 转发网关允许的指纹字段但不收敛，`device` 只收敛 installation，`session` 还固定账号 session 并按客户端 session 派生 thread，`full` 将 thread/window 收敛到账号 session。可安全重写时，`device / session / full` 对请求头和 JSON 请求体使用同一计划；官方 OAuth 原生直连不受此设置影响。授权、Cookie 以及 ChatGPT/组织/项目/工作区身份头始终不会跨账号透传。
 - 会话与 response 粘性缓存只持久化 HMAC 摘要和账号哈希，不保存原始 session、conversation、prompt-cache 或 response ID。
 - 从本地 JSONL 与 SQLite 日志统计 Token、缓存写入和逐模型 API 等值成本。
@@ -50,6 +50,7 @@ Codex Account Manager 是一个在本机运行的 Codex 多账号管理器。它
 - 通过代理检查官网模型及价格；价格表可手动编辑、恢复内置值，并按最新模型优先显示。
 - 支持浅色、深色、跟随系统以及可选的 Codex 主题。
 - 从 GitHub `latest` Release 检查更新，显示下载进度，校验 SHA-256 后原位升级并自动重启。
+- Windows 更新成功后清理管理器下载缓存和受管旧版本程序；运行中的旧网关、账号、凭据与聊天数据保留，文件被占用时后续启动重试清理。
 
 ## 工作原理
 

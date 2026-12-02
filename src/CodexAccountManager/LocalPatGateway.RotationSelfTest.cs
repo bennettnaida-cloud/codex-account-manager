@@ -22,7 +22,7 @@ internal sealed partial class LocalPatGatewayHost
         await ValidateCaseAsync(402, AccountRotationPool.Primary, true, manual: true);
         await ValidateCaseAsync(402, AccountRotationPool.Primary, true, manual: true, oauthSource: true);
         await ValidateCaseAsync(402, AccountRotationPool.Primary, true, reserveUsed: 90);
-        await ValidateCaseAsync(402, AccountRotationPool.Backup, true, reserveUsed: 97, reserveMinutes: 10080);
+        await ValidateCaseAsync(402, AccountRotationPool.Backup, true, reserveUsed: 100, reserveMinutes: 10080);
         await ValidateCaseAsync(402, AccountRotationPool.None, true, reserveUsed: 90);
         await ValidateCaseAsync(402, AccountRotationPool.Primary, true, reserveUsed: 90, strictContinuation: true);
         await ValidateCaseAsync(402, AccountRotationPool.Primary, true, reserveUsed: 90, targetFailure: true);

@@ -7,9 +7,9 @@ namespace CodexAccountManager;
 /// </summary>
 internal static class ReleaseConfiguration
 {
-    internal const string Version = "2.4.15";
-    // Reserve admission does not change the wire protocol; keep the compatible 2.3.24 listener
-    // and persisted routing state so upgrading the UI does not interrupt requests.
+    internal const string Version = "2.4.16";
+    // Retain the stable listener and persisted routes. Policy/protocol upgrades use
+    // the gateway's authenticated handoff after active requests finish.
     internal const int GatewayPort = 8341;
     internal const string GatewayPortText = "8341";
     internal const string GatewayListenerPrefix = "http://127.0.0.1:8341/";

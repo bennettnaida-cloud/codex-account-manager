@@ -2505,6 +2505,7 @@ public sealed partial class CodexCliService
         using var launchLease = new DesktopLaunchLease();
         using var diagnosticScope = CurrentLaunch.Value == null
             ? BeginLaunchDiagnostics(chatGptFeatureAccount == null ? "ordinary" : "voice-mobile") : null;
+        ThrowIfLaunchSuperseded();
         LaunchPhase("launch-configuration-start", "正在检查配置、账号与网络…");
         if (!Directory.Exists(projectPath))
         {
@@ -2521,6 +2522,7 @@ public sealed partial class CodexCliService
             // Resolve and verify the gateway before shutting down any existing client.
             LaunchPhase("launch-gateway-prepare-start", "正在准备本地账号网关…");
             await Task.Run(() => LocalPatGateway.EnsureReadyForDesktopLaunchAsync());
+            ThrowIfLaunchSuperseded();
             LaunchPhase("launch-gateway-prepare-complete", "网关已就绪，正在核对本地凭据…");
         }
 
@@ -2531,7 +2533,8 @@ public sealed partial class CodexCliService
         // models, or a minimal model request here could consume quota and block this click for
         // one or more 120-second CLI timeouts. The official client performs the online validation when the
         // user opens it; explicit status/login actions remain available separately.
-        using var modelDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+        using var modelDeadline = CancellationTokenSource.CreateLinkedTokenSource(CurrentLaunchCancellation);
+        modelDeadline.CancelAfter(TimeSpan.FromSeconds(50));
         await EnsureOfficialOAuthLaunchCredentialAsync(account, modelDeadline.Token);
         LaunchPhase("launch-local-validation-start", "正在读取和校验本地账号配置…");
         var status = await Task.Run(async () =>
@@ -2547,8 +2550,9 @@ public sealed partial class CodexCliService
         });
         LaunchPhase("launch-local-validation-complete", "本地凭据已核对，正在准备所选节点…",
             "online_login_probe=false; online_pat_model_probe=false");
+        ThrowIfLaunchSuperseded();
         try { await PrepareLaunchModelCatalogAsync(account, modelDeadline.Token, allowFreshCache: true); }
-        catch (OperationCanceledException) when (modelDeadline.IsCancellationRequested)
+        catch (OperationCanceledException) when (modelDeadline.IsCancellationRequested && !CurrentLaunchCancellation.IsCancellationRequested)
         { throw new TimeoutException("启动前模型同步超时；当前 Codex 与共享凭据未切换，请检查所选账号的节点后重试。"); }
         // Resolve/start the selected node BEFORE closing the old client. A functioning
         // model gateway alone does not configure Chromium's OAuth/feature bootstrap.
@@ -2561,6 +2565,7 @@ public sealed partial class CodexCliService
         long successfulLaunchGeneration = 0;
         var projectionResult = await Task.Run(() =>
         {
+            ThrowIfLaunchSuperseded();
             using var switchMutex = new Mutex(false, WindowsClientSwitchMutexName);
             var mutexAcquired = false;
             try
@@ -2577,6 +2582,7 @@ public sealed partial class CodexCliService
                 {
                     throw new TimeoutException("Another Codex account switch is still running. Please retry shortly.");
                 }
+                ThrowIfLaunchSuperseded();
 
                 // Invalidate every delayed deep-link task from the previous launch before
                 // stopping or rewriting the shared profile. Otherwise an older task can wake
@@ -2764,6 +2770,9 @@ public sealed partial class CodexCliService
                 }
             }
 
+            // Never cancel halfway through shutting down/projecting credentials. Once the
+            // transaction is coherent, a newer click can skip this obsolete activation.
+            ThrowIfLaunchSuperseded();
             projection.ClientMode = mode;
             if (accessTokenMode == AccessTokenSharedProfileMode.ChatGptDesktop &&
                 !account.IsOfficialOAuth &&

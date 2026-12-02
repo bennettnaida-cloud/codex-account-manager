@@ -39,7 +39,7 @@ internal sealed record AppUpdateProgress(string Message);
 /// installer after the current process has exited. The release workflow publishes
 /// update-manifest.json alongside platform-specific ZIP files.
 /// </summary>
-internal sealed class AppUpdateService
+internal sealed partial class AppUpdateService
 {
     internal const string PreserveExistingGatewayArgument = "--preserve-existing-pat-gateway";
     internal const string RefreshNativeFastBridgeArgument = "--refresh-native-fast-bridge-after-update";
@@ -508,6 +508,7 @@ exit 0
                 !waitProbe.HasExited ||
                 executionStopwatch.Elapsed < TimeSpan.FromMilliseconds(750) ||
                 !File.Exists(installerMarker) ||
+                !File.Exists(Path.Combine(installPath, SuccessfulUpdateMarker)) ||
                 File.Exists(failureMarkerPath) ||
                 !File.Exists(updaterLogPath) ||
                 !inheritedManagerRoot.Equals(expectedManagerRoot, StringComparison.OrdinalIgnoreCase) ||
@@ -602,6 +603,7 @@ exit 0
                 if (timeoutExecution.ExitCode != 1 ||
                     timeoutWaitProbe.HasExited ||
                     !File.Exists(timeoutFailureMarkerPath) ||
+                    File.Exists(Path.Combine(timeoutInstallPath, SuccessfulUpdateMarker)) ||
                     !File.Exists(Path.Combine(timeoutInstallPath, "installer-ran.txt")) ||
                     File.Exists(Path.Combine(probeRoot, ".codex-account-manager-gateway-handoff-v1")) ||
                     !timeoutLog.Contains("did not exit within 1 seconds", StringComparison.Ordinal) ||
@@ -2212,6 +2214,20 @@ try {
 
     Remove-Item -LiteralPath $FailureMarkerPath -Force -ErrorAction SilentlyContinue
     Write-UpdaterLog 'Installation completed. The updated application was started before the old process exited.'
+    # Cleanup is best-effort and only authorized after a successful handoff. Never
+    # turn a cleanup/file-lock failure into rollback of a healthy new version.
+    try {
+        Set-Content -LiteralPath (Join-Path $installFull '.codex-account-manager-update-complete') `
+            -Value 'CodexAccountManager successful update v1' -Encoding ASCII
+        if (-not $env:CAM_UPDATE_HELPER_PROBE) {
+            Start-Process -FilePath $installedExe -WorkingDirectory $WorkingDirectory `
+                -ArgumentList @('--cleanup-update-artifacts') -WindowStyle Hidden | Out-Null
+        }
+        Write-UpdaterLog 'Scheduled cleanup of obsolete update packages; running versions will be retained.'
+    }
+    catch {
+        Write-UpdaterLog 'Cleanup deferred; the update itself completed successfully.'
+    }
 }
 catch {
     $exitCode = 1
