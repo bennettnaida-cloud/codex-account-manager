@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,7 +16,9 @@ internal sealed record AppUpdateInfo(
     string ReleaseUrl,
     string AssetName,
     string AssetUrl,
-    string Sha256);
+    string Sha256,
+    string? ExistingCliSourcePath = null,
+    string? ReusedCliVersion = null);
 
 internal enum AppUpdateCheckStatus
 {
@@ -123,38 +126,13 @@ internal sealed partial class AppUpdateService
                 return new AppUpdateCheckResult(null, AppUpdateCheckStatus.PlatformAssetMissing);
             }
 
-            var assetName = ReadString(platformAsset, "name");
-            if (string.IsNullOrWhiteSpace(assetName))
-            {
-                return new AppUpdateCheckResult(null, AppUpdateCheckStatus.PlatformAssetMissing);
-            }
-
-            var releaseAsset = releaseAssets.FirstOrDefault(asset =>
-                string.Equals(asset.Name, assetName, StringComparison.OrdinalIgnoreCase));
-            if (releaseAsset is null)
-            {
-                return new AppUpdateCheckResult(null, AppUpdateCheckStatus.PlatformAssetMissing);
-            }
-
-            var sha256 = NormalizeSha256(ReadString(platformAsset, "sha256"));
-            if (sha256 is null)
-            {
-                sha256 = NormalizeSha256(releaseAsset.Digest?.Replace("sha256:", string.Empty, StringComparison.OrdinalIgnoreCase));
-            }
-            if (sha256 is null)
-            {
-                return new AppUpdateCheckResult(null, AppUpdateCheckStatus.ManifestInvalid);
-            }
-
-            return new AppUpdateCheckResult(
-                new AppUpdateInfo(
-                    remoteVersion,
-                    commit,
-                    releaseUrl,
-                    releaseAsset.Name,
-                    releaseAsset.Url,
-                    sha256),
-                AppUpdateCheckStatus.UpdateAvailable);
+            var selection = SelectPlatformUpdate(
+                platformAsset,
+                releaseAssets,
+                remoteVersion,
+                commit,
+                releaseUrl);
+            return selection;
         }
         catch (UpdateCheckException error)
         {
@@ -273,6 +251,11 @@ internal sealed partial class AppUpdateService
             startInfo.ArgumentList.Add(installerLogPath);
             startInfo.ArgumentList.Add("-FailureMarkerPath");
             startInfo.ArgumentList.Add(failureMarkerPath);
+            if (!string.IsNullOrWhiteSpace(update.ExistingCliSourcePath))
+            {
+                startInfo.ArgumentList.Add("-ExistingCliSource");
+                startInfo.ArgumentList.Add(update.ExistingCliSourcePath);
+            }
 
             if (Process.Start(startInfo) is null)
             {
@@ -1345,7 +1328,7 @@ exit 0
         {
             foreach (var entry in pending.Pop().EnumerateFileSystemInfos())
             {
-                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                if (IsDisallowedReparsePoint(entry))
                 {
                     return true;
                 }
@@ -1356,6 +1339,215 @@ exit 0
             }
         }
         return false;
+    }
+
+    internal static bool IsDisallowedReparsePoint(FileSystemInfo entry)
+    {
+        if ((entry.Attributes & FileAttributes.ReparsePoint) == 0)
+        {
+            return false;
+        }
+        if (entry is DirectoryInfo)
+        {
+            return true;
+        }
+        return !IsWofCompressedRegularFile(entry.FullName, entry.LinkTarget);
+    }
+
+    internal static bool IsDisallowedReparsePath(string path)
+    {
+        if (Directory.Exists(path))
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        if (File.Exists(path))
+        {
+            var info = new FileInfo(path);
+            return IsDisallowedReparsePoint(info);
+        }
+        return false;
+    }
+
+    private static bool IsWofCompressedRegularFile(string fullPath, string? linkTarget)
+    {
+        if (!string.IsNullOrEmpty(linkTarget))
+        {
+            return false;
+        }
+        var handle = FindFirstFileW(fullPath, out var findData);
+        if (handle == new IntPtr(-1))
+        {
+            return false;
+        }
+        try
+        {
+            const uint IoReparseTagWof = 0x80000017u;
+            return (findData.dwFileAttributes & (uint)FileAttributes.Directory) == 0 &&
+                   findData.dwReserved0 == IoReparseTagWof;
+        }
+        finally
+        {
+            FindClose(handle);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WIN32_FIND_DATAW
+    {
+        internal uint dwFileAttributes;
+        // FILETIME contains two DWORDs with 4-byte alignment. Using long here
+        // shifts dwReserved0 on x64 and misreads the WOF reparse tag.
+        internal System.Runtime.InteropServices.ComTypes.FILETIME ftCreationTime;
+        internal System.Runtime.InteropServices.ComTypes.FILETIME ftLastAccessTime;
+        internal System.Runtime.InteropServices.ComTypes.FILETIME ftLastWriteTime;
+        internal uint nFileSizeHigh;
+        internal uint nFileSizeLow;
+        internal uint dwReserved0;
+        internal uint dwReserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        internal string cFileName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)]
+        internal string cAlternateFileName;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr FindFirstFileW(string lpFileName, out WIN32_FIND_DATAW lpFindFileData);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FindClose(IntPtr hFindFile);
+
+    private static AppUpdateCheckResult SelectPlatformUpdate(
+        JsonElement platformAsset,
+        IReadOnlyList<ReleaseAsset> releaseAssets,
+        string remoteVersion,
+        string commit,
+        string releaseUrl,
+        IReadOnlyList<string>? cliCandidateRoots = null)
+    {
+        var fullAssetName = ReadString(platformAsset, "name");
+        if (string.IsNullOrWhiteSpace(fullAssetName))
+        {
+            return new AppUpdateCheckResult(null, AppUpdateCheckStatus.PlatformAssetMissing);
+        }
+
+        var fullReleaseAsset = releaseAssets.FirstOrDefault(asset =>
+            string.Equals(asset.Name, fullAssetName, StringComparison.OrdinalIgnoreCase));
+        if (fullReleaseAsset is null)
+        {
+            return new AppUpdateCheckResult(null, AppUpdateCheckStatus.PlatformAssetMissing);
+        }
+
+        var fullSha256 = NormalizeSha256(ReadString(platformAsset, "sha256"))
+            ?? NormalizeSha256(fullReleaseAsset.Digest?.Replace("sha256:", string.Empty, StringComparison.OrdinalIgnoreCase));
+        if (fullSha256 is null)
+        {
+            return new AppUpdateCheckResult(null, AppUpdateCheckStatus.ManifestInvalid);
+        }
+
+        if (platformAsset.TryGetProperty("appUpdate", out var appUpdateElement) &&
+            appUpdateElement.ValueKind == JsonValueKind.Object)
+        {
+            var appAssetName = ReadString(appUpdateElement, "name");
+            var requiredCliVersion = ReadString(appUpdateElement, "requiresCliVersion")?.Trim();
+            var appReleaseAsset = string.IsNullOrWhiteSpace(appAssetName)
+                ? null
+                : releaseAssets.FirstOrDefault(asset =>
+                    string.Equals(asset.Name, appAssetName, StringComparison.OrdinalIgnoreCase));
+            var appSha256 = NormalizeSha256(ReadString(appUpdateElement, "sha256"))
+                ?? NormalizeSha256(appReleaseAsset?.Digest?.Replace("sha256:", string.Empty, StringComparison.OrdinalIgnoreCase));
+
+            if (appReleaseAsset is not null &&
+                appSha256 is not null &&
+                !string.IsNullOrWhiteSpace(requiredCliVersion))
+            {
+                var candidates = cliCandidateRoots ?? GetDefaultLocalCliCandidateRoots();
+                var matchedCliRoot = candidates.FirstOrDefault(candidate =>
+                    IsReusableLocalCliRuntime(candidate, requiredCliVersion));
+                if (!string.IsNullOrWhiteSpace(matchedCliRoot))
+                {
+                    return new AppUpdateCheckResult(
+                        new AppUpdateInfo(
+                            remoteVersion,
+                            commit,
+                            releaseUrl,
+                            appReleaseAsset.Name,
+                            appReleaseAsset.Url,
+                            appSha256,
+                            ExistingCliSourcePath: Path.GetFullPath(matchedCliRoot),
+                            ReusedCliVersion: requiredCliVersion),
+                        AppUpdateCheckStatus.UpdateAvailable);
+                }
+            }
+        }
+
+        return new AppUpdateCheckResult(
+            new AppUpdateInfo(
+                remoteVersion,
+                commit,
+                releaseUrl,
+                fullReleaseAsset.Name,
+                fullReleaseAsset.Url,
+                fullSha256),
+            AppUpdateCheckStatus.UpdateAvailable);
+    }
+
+    private static IReadOnlyList<string> GetDefaultLocalCliCandidateRoots()
+    {
+        var roots = new List<string>();
+        var baseDir = Path.GetFullPath(AppContext.BaseDirectory);
+        roots.Add(Path.Combine(baseDir, ".tools", "codex-cli"));
+        if (Environment.ProcessPath is { } exePath && !string.IsNullOrWhiteSpace(exePath))
+        {
+            var exeDir = Path.GetDirectoryName(Path.GetFullPath(exePath));
+            if (!string.IsNullOrWhiteSpace(exeDir) &&
+                !string.Equals(exeDir, baseDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+            {
+                roots.Add(Path.Combine(exeDir, ".tools", "codex-cli"));
+            }
+        }
+        return roots;
+    }
+
+    internal static bool IsReusableLocalCliRuntime(string cliRoot, string expectedVersion)
+    {
+        if (string.IsNullOrWhiteSpace(cliRoot) || string.IsNullOrWhiteSpace(expectedVersion))
+        {
+            return false;
+        }
+        try
+        {
+            var fullRoot = Path.GetFullPath(cliRoot);
+            if (!Directory.Exists(fullRoot) || PathHasReparsePoint(fullRoot))
+            {
+                return false;
+            }
+            var nodeModulesDir = new DirectoryInfo(Path.Combine(fullRoot, "node_modules"));
+            if (!nodeModulesDir.Exists || SessionTreeContainsReparsePoint(nodeModulesDir))
+            {
+                return false;
+            }
+            var requiredFiles = new[]
+            {
+                Path.Combine(fullRoot, "node_modules", "@openai", "codex", "package.json"),
+                Path.Combine(fullRoot, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "bin", "codex.exe"),
+                Path.Combine(fullRoot, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "bin", "codex-code-mode-host.exe"),
+                Path.Combine(fullRoot, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "codex-resources", "codex-windows-sandbox-setup.exe"),
+                Path.Combine(fullRoot, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "codex-resources", "codex-command-runner.exe"),
+                Path.Combine(fullRoot, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "codex-path", "rg.exe")
+            };
+            if (requiredFiles.Any(file => !File.Exists(file)))
+            {
+                return false;
+            }
+            using var packageJson = JsonDocument.Parse(File.ReadAllText(requiredFiles[0]));
+            var actualVersion = ReadString(packageJson.RootElement, "version")?.Trim();
+            return string.Equals(actualVersion, expectedVersion.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static void EnsurePathIsOutsideUpdateStaging(string path, string description)
@@ -1989,6 +2181,7 @@ param(
     [Parameter(Mandatory = $true)][string]$UpdaterLogPath,
     [Parameter(Mandatory = $true)][string]$InstallerLogPath,
     [Parameter(Mandatory = $true)][string]$FailureMarkerPath,
+    [string]$ExistingCliSource = '',
     [ValidateRange(1, 300)][int]$PreviousProcessExitTimeoutSeconds = 45
 )
 Set-StrictMode -Version Latest
@@ -2116,9 +2309,16 @@ try {
     # in-flight requests while the new Manager is prepared.
     Write-UpdaterLog 'Installing the versioned package while the previous process is still running.'
     $childPowerShell = Join-Path $PSHOME 'powershell.exe'
-    & $childPowerShell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $InstallerPath `
-        -Quiet -NoLaunch -InstallPath $installFull `
-        -ManagerWorkingDirectory $managerRoot -LogPath $InstallerLogPath
+    $installerArgs = @(
+        '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $InstallerPath,
+        '-Quiet', '-NoLaunch', '-InstallPath', $installFull,
+        '-ManagerWorkingDirectory', $managerRoot, '-LogPath', $InstallerLogPath
+    )
+    if (-not [string]::IsNullOrWhiteSpace($ExistingCliSource)) {
+        Write-UpdaterLog ('Reusing local Codex CLI runtime from: ' + $ExistingCliSource)
+        $installerArgs += @('-ExistingCliSource', $ExistingCliSource)
+    }
+    & $childPowerShell @installerArgs
     $installerExitCode = $LASTEXITCODE
     if ($installerExitCode -ne 0) {
         throw ('Package installer exited with code {0}.' -f $installerExitCode)

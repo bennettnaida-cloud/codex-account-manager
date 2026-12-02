@@ -31,6 +31,23 @@ static class Program
             }
         }
 
+        if (args.Contains("--pack-cli-zstd", StringComparer.OrdinalIgnoreCase))
+        {
+            return PayloadArchiveTool.RunPackCommand(args);
+        }
+        if (args.Contains("--extract-cli-zstd", StringComparer.OrdinalIgnoreCase))
+        {
+            return PayloadArchiveTool.RunExtractCommand(args);
+        }
+        if (args.Contains("--payload-archive-self-test", StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                PayloadArchiveTool.ValidateSelfTest();
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        }
         if (args.Contains("--switch-update-self-test", StringComparer.OrdinalIgnoreCase))
         {
             try

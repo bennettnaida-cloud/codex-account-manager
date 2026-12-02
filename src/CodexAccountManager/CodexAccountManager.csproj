@@ -6,6 +6,8 @@
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Only ship Chinese/English WinForms/runtime satellite resources instead of 12 unused locales. -->
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
     <ApplicationIcon>..\..\assets\CodexAccountManager.ico</ApplicationIcon>
     <!-- Normal developer builds run through the bundled dotnet host.  Omitting the
          framework-dependent apphost prevents an accidental double-click/test launch

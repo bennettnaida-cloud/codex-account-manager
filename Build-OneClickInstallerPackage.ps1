@@ -1,4 +1,8 @@
-﻿param([string]$OutputPath)
+﻿param(
+    [string]$OutputPath,
+    [switch]$AppOnly,
+    [ValidateRange(1, 22)][int]$ZstdLevel = 19
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -53,9 +57,15 @@ else {
 }
 $useDefaultOutputPath = [string]::IsNullOrWhiteSpace($OutputPath)
 if ($useDefaultOutputPath) {
-    $OutputPath = Join-Path (Split-Path -Parent $root) "CodexAccountManager-一键安装版-$stamp.zip"
+    $defaultZipName = if ($AppOnly) {
+        "CodexAccountManager-轻量更新包-$stamp.zip"
+    }
+    else {
+        "CodexAccountManager-一键安装版-$stamp.zip"
+    }
+    $OutputPath = Join-Path (Split-Path -Parent $root) $defaultZipName
 }
-$companionReadmePath = if ($useDefaultOutputPath) {
+$companionReadmePath = if ($useDefaultOutputPath -and -not $AppOnly) {
     Join-Path (Split-Path -Parent $root) 'CodexAccountManager-安装与使用说明.md'
 }
 else {
@@ -382,6 +392,7 @@ foreach ($required in @(
     (Join-Path $defaultsRoot 'token-metadata.json'),
     (Join-Path $defaultsRoot 'usage-account-switches.json'),
     (Join-Path $installerRoot 'Install-CodexAccountManager.ps1'),
+    (Join-Path $installerRoot 'Install-ManagerPayload.ps1'),
     (Join-Path $installerRoot 'Sync-ManagerShortcuts.ps1'),
     (Join-Path $installerRoot 'Uninstall-CodexAccountManager.ps1'),
     (Join-Path $installerRoot '一键安装 Codex Account Manager.cmd'),
@@ -441,6 +452,7 @@ try {
     }
     foreach ($installerName in @(
         'Install-CodexAccountManager.ps1',
+        'Install-ManagerPayload.ps1',
         'Sync-ManagerShortcuts.ps1',
         'Uninstall-CodexAccountManager.ps1',
         '一键安装 Codex Account Manager.cmd',
@@ -454,8 +466,25 @@ try {
         (Join-Path $packageRoot 'package-version.txt'),
         $displayVersion,
         [Text.UTF8Encoding]::new($false))
+    $cliPackageJsonPath = Join-Path $portableCliRoot 'node_modules\@openai\codex\package.json'
+    if (-not (Test-Path -LiteralPath $cliPackageJsonPath -PathType Leaf)) {
+        throw "Bundled Codex CLI package.json not found: $cliPackageJsonPath"
+    }
+    $bundledCliVersion = [string](Get-Content -LiteralPath $cliPackageJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json).version
+    if ([string]::IsNullOrWhiteSpace($bundledCliVersion)) {
+        throw "Unable to determine bundled Codex CLI version from: $cliPackageJsonPath"
+    }
+    $bundledCliVersion = $bundledCliVersion.Trim()
+    # Independent of VERSION: ordinary manager releases must reuse this CLI.
+    # Change only for an explicit compatibility/security fix or user request.
+    if ($bundledCliVersion -ne '0.163.0') {
+        throw "Unexpected Codex CLI $bundledCliVersion. This release line is pinned to 0.163.0; manager version bumps must not change it."
+    }
+    [IO.File]::WriteAllText(
+        (Join-Path $packageRoot 'required-cli-version.txt'),
+        $bundledCliVersion,
+        [Text.UTF8Encoding]::new($false))
     $packageAppRelativePath = 'payload\CodexAccountManager.exe'
-    $packageCliRelativePath = 'payload\.tools\codex-cli\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe'
     $packageDreamSkinRelativePath = 'payload\CodexDreamSkin\bundle-version.txt'
     $packageAppHash = (Get-FileHash -LiteralPath (Join-Path $packageRoot $packageAppRelativePath) -Algorithm SHA256).Hash
     if (-not $packageAppHash.Equals($distributionHashAtStart, [StringComparison]::OrdinalIgnoreCase)) {
@@ -466,8 +495,9 @@ try {
         -Context 'Staged CodexAccountManager.exe'
     $hashLines = @(
         ('{0}  {1}' -f $packageAppHash, $packageAppRelativePath),
+        ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'required-cli-version.txt') -Algorithm SHA256).Hash, 'required-cli-version.txt'),
         ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'payload\assets\model-catalog.json') -Algorithm SHA256).Hash, 'payload\assets\model-catalog.json'),
-        ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot $packageCliRelativePath) -Algorithm SHA256).Hash, $packageCliRelativePath),
+        ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'Install-ManagerPayload.ps1') -Algorithm SHA256).Hash, 'Install-ManagerPayload.ps1'),
         ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot $packageDreamSkinRelativePath) -Algorithm SHA256).Hash, $packageDreamSkinRelativePath),
         ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'payload\CodexDreamSkin\assets\renderer-inject.js') -Algorithm SHA256).Hash, 'payload\CodexDreamSkin\assets\renderer-inject.js'),
         ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'payload\CodexDreamSkin\assets\dream-skin.css') -Algorithm SHA256).Hash, 'payload\CodexDreamSkin\assets\dream-skin.css'),
@@ -477,10 +507,6 @@ try {
         ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'payload\CodexDreamSkin\assets\account-manager-nebula-orbit.jpg') -Algorithm SHA256).Hash, 'payload\CodexDreamSkin\assets\account-manager-nebula-orbit.jpg'),
         ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'payload\CodexDreamSkin\scripts\set-account-manager-dream-theme.ps1') -Algorithm SHA256).Hash, 'payload\CodexDreamSkin\scripts\set-account-manager-dream-theme.ps1')
     )
-    [IO.File]::WriteAllLines(
-        (Join-Path $packageRoot 'SHA256SUMS.txt'),
-        $hashLines,
-        [Text.UTF8Encoding]::new($false))
 
     $forbiddenFiles = Get-ChildItem -LiteralPath $packageRoot -Recurse -Force -File |
         Where-Object {
@@ -605,15 +631,70 @@ try {
         }
     }
 
+    # Scan the complete uncompressed runtime first, then either pack it as solid Zstd
+    # (.tar.zst) for the full offline package or omit it for the lightweight app-only update.
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $runtimeHashes = @{}
+    foreach ($runtimeFile in Get-ChildItem -LiteralPath $portableCliRoot -Recurse -Force -File) {
+        $relative = $runtimeFile.FullName.Substring($portableCliRoot.Length + 1)
+        $runtimeHashes[$relative] = (Get-FileHash -LiteralPath $runtimeFile.FullName -Algorithm SHA256).Hash
+    }
+    $existingCliFixture = $null
+    if ($AppOnly) {
+        $existingCliFixture = Join-Path $stagingRoot 'existing-cli-fixture'
+        Copy-Item -LiteralPath $portableCliRoot -Destination $existingCliFixture -Recurse -Force
+    }
+    else {
+        $cliArchiveRelativePath = 'payload\codex-cli-runtime.tar.zst'
+        $cliArchivePath = Join-Path $packageRoot $cliArchiveRelativePath
+        $packStdout = Join-Path $stagingRoot 'pack-zstd.stdout.txt'
+        $packStderr = Join-Path $stagingRoot 'pack-zstd.stderr.txt'
+        $packArgs = @(
+            '--pack-cli-zstd',
+            ('"' + $portableCliRoot + '"'),
+            ('"' + $cliArchivePath + '"'),
+            '--level',
+            "$ZstdLevel"
+        )
+        $packProc = Start-Process -FilePath $appExe -ArgumentList $packArgs `
+            -WindowStyle Hidden -Wait -PassThru `
+            -RedirectStandardOutput $packStdout -RedirectStandardError $packStderr
+        $packOutput = (
+            (Get-Content -LiteralPath $packStdout -Raw -ErrorAction SilentlyContinue) + "`r`n" +
+            (Get-Content -LiteralPath $packStderr -Raw -ErrorAction SilentlyContinue)
+        ).Trim()
+        if ($packProc.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $cliArchivePath -PathType Leaf)) {
+            throw "Failed to create solid Zstd CLI archive (exit $($packProc.ExitCode)): $packOutput"
+        }
+        Write-Output $packOutput
+        $hashLines += ('{0}  {1}' -f (Get-FileHash -LiteralPath $cliArchivePath -Algorithm SHA256).Hash, $cliArchiveRelativePath)
+    }
+    [IO.File]::WriteAllLines((Join-Path $packageRoot 'SHA256SUMS.txt'), $hashLines, [Text.UTF8Encoding]::new($false))
+    $cliStagingFull = [IO.Path]::GetFullPath($portableCliRoot)
+    $payloadBoundary = [IO.Path]::GetFullPath($payloadRoot).TrimEnd('\') + '\'
+    if (-not $cliStagingFull.StartsWith($payloadBoundary, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Refusing to remove runtime staging outside the package payload.'
+    }
+    Remove-Item -LiteralPath $cliStagingFull -Recurse -Force
+    $payloadToolsDir = Join-Path $payloadRoot '.tools'
+    if ((Test-Path -LiteralPath $payloadToolsDir -PathType Container) -and
+        @(Get-ChildItem -LiteralPath $payloadToolsDir -Force).Count -eq 0) {
+        Remove-Item -LiteralPath $payloadToolsDir -Force
+    }
+
     $installerEntryPath = Join-Path $packageRoot '一键安装 Codex Account Manager.cmd'
     $oldSetupNoWait = $env:CAM_SETUP_NO_WAIT
     try {
         $env:CAM_SETUP_NO_WAIT = '1'
+        $existingCliArg = if ($AppOnly) {
+            ' -ExistingCliSource "{0}"' -f $existingCliFixture
+        } else { '' }
         $installerCommandLine = (
-            '"{0}" -InstallPath "{1}" -LogPath "{2}" -NoLaunch -NoShortcuts -NoRegistry -Quiet' -f
+            '"{0}" -InstallPath "{1}" -LogPath "{2}"{3} -NoLaunch -NoShortcuts -NoRegistry -Quiet' -f
             $installerEntryPath,
             $testInstallRoot,
-            $testInstallerLog)
+            $testInstallerLog,
+            $existingCliArg)
         $installerTest = Start-Process `
             -FilePath $env:ComSpec `
             -ArgumentList @('/d', '/s', '/c', ('"' + $installerCommandLine + '"')) `
@@ -664,6 +745,24 @@ try {
             throw "Isolated installer did not create: $installedRequired"
         }
     }
+    # Every executable, voice library, script and license must survive packing,
+    # extraction and transparent Windows compression byte-for-byte.
+    $installedCliRoot = Join-Path $testInstallRoot '.tools\codex-cli'
+    $installedRuntimeFiles = @(Get-ChildItem -LiteralPath $installedCliRoot -Recurse -Force -File)
+    if ($installedRuntimeFiles.Count -ne $runtimeHashes.Count) { throw 'Installed runtime file count differs.' }
+    foreach ($runtimeFile in $installedRuntimeFiles) {
+        $relative = $runtimeFile.FullName.Substring($installedCliRoot.Length + 1)
+        if (-not $runtimeHashes.ContainsKey($relative) -or
+            (Get-FileHash -LiteralPath $runtimeFile.FullName -Algorithm SHA256).Hash -ne $runtimeHashes[$relative]) {
+            throw "Installed runtime differs from the complete bundled runtime: $relative"
+        }
+    }
+    if ((Get-FileHash -LiteralPath (Join-Path $testInstallRoot 'CodexAccountManager.exe') -Algorithm SHA256).Hash -ne $packageAppHash) {
+        throw 'Installed application differs after space optimization.'
+    }
+    $installedCli = Join-Path $testInstallRoot '.tools\codex-cli\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe'
+    $cliVersion = & $installedCli --version 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -or $cliVersion -notmatch 'codex-cli\s+\d+\.\d+\.\d+') { throw 'Installed Codex CLI smoke test failed.' }
     if ((Get-Content -LiteralPath (Join-Path $testInstallRoot 'accounts.json') -Raw).Trim() -ne '[]') {
         throw 'Isolated installer did not preserve clean account defaults.'
     }
@@ -731,25 +830,41 @@ try {
         '.{0}.{1}.tmp.zip' -f
         [IO.Path]::GetFileNameWithoutExtension($outputFullPath),
         [guid]::NewGuid().ToString('N'))
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::CreateFromDirectory(
-        $packageRoot,
-        $temporaryArchivePath,
-        [IO.Compression.CompressionLevel]::Optimal,
-        $true)
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $archivePrefix = [IO.Path]::GetFileName($packageRoot.TrimEnd('\')) -replace '\\', '/'
+    $packageRootFull = [IO.Path]::GetFullPath($packageRoot).TrimEnd('\') + '\'
+    $storeExtensions = @('.zst', '.zip', '.jpg', '.jpeg', '.png')
+    $outZip = [IO.Compression.ZipFile]::Open($temporaryArchivePath, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($file in (Get-ChildItem -LiteralPath $packageRoot -Recurse -Force -File | Sort-Object FullName)) {
+            $rel = $file.FullName.Substring($packageRootFull.Length) -replace '\\', '/'
+            $entryName = "$archivePrefix/$rel"
+            $alreadyCompressed = ($file.Extension.ToLowerInvariant() -in $storeExtensions) -or
+                ($file.Name -ieq 'CodexAccountManager.exe')
+            $level = if ($alreadyCompressed) {
+                [IO.Compression.CompressionLevel]::NoCompression
+            } else {
+                [IO.Compression.CompressionLevel]::Optimal
+            }
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($outZip, $file.FullName, $entryName, $level) | Out-Null
+        }
+    }
+    finally {
+        $outZip.Dispose()
+    }
 
     $temporaryArchive = Get-Item -LiteralPath $temporaryArchivePath
     if ($temporaryArchive.Length -le 0) {
         throw 'Temporary installer ZIP is empty.'
     }
 
-    $archivePrefix = [IO.Path]::GetFileName($packageRoot.TrimEnd('\')) -replace '\\', '/'
     $requiredArchiveEntries = @(
         "$archivePrefix/payload/CodexAccountManager.exe",
+        "$archivePrefix/required-cli-version.txt",
         "$archivePrefix/payload/assets/CodexAccountManager.ico",
         "$archivePrefix/payload/assets/model-catalog.json",
         "$archivePrefix/payload/assets/codex-models/gpt-6-astra.json",
-        "$archivePrefix/payload/.tools/codex-cli/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe",
+        "$archivePrefix/Install-ManagerPayload.ps1",
         "$archivePrefix/payload/CodexDreamSkin/bundle-version.txt",
         "$archivePrefix/payload/CodexDreamSkin/assets/account-manager-nebula.jpg",
         "$archivePrefix/payload/CodexDreamSkin/assets/account-manager-aurora-light.jpg",
@@ -763,11 +878,9 @@ try {
         "$archivePrefix/payload/CodexDreamSkin/assets/UPSTREAM-PRESETS-NOTICE.md",
         "$archivePrefix/payload/CodexDreamSkin/assets/PRESET-PROVENANCE.md",
         "$archivePrefix/payload/CodexDreamSkin/scripts/set-account-manager-dream-theme.ps1",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-arina-hashimoto.jpg",
         "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-arina-hashimoto-preview.jpg",
         "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-arina-hashimoto/background.jpg",
         "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-arina-hashimoto/theme.json",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-gothic-void-crusade.jpg",
         "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-gothic-void-crusade-preview.jpg",
         "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-gothic-void-crusade/background.jpg",
         "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-gothic-void-crusade/theme.json",
@@ -789,6 +902,9 @@ try {
         "$archivePrefix/Sync-ManagerShortcuts.ps1",
         "$archivePrefix/README.md"
     )
+    if (-not $AppOnly) {
+        $requiredArchiveEntries += "$archivePrefix/payload/codex-cli-runtime.tar.zst"
+    }
     $zip = $null
     try {
         $zip = [IO.Compression.ZipFile]::OpenRead($temporaryArchivePath)
@@ -882,6 +998,12 @@ try {
             }
         }
 
+        if ($AppOnly -and (
+                $entriesByNormalizedPath.ContainsKey("$archivePrefix/payload/codex-cli-runtime.tar.zst") -or
+                $entriesByNormalizedPath.ContainsKey("$archivePrefix/payload/codex-cli-runtime.zip"))) {
+            throw 'App-only update ZIP unexpectedly contains a bundled CLI runtime archive.'
+        }
+
         $archiveAppEntry = $entriesByNormalizedPath["$archivePrefix/payload/CodexAccountManager.exe"]
         $archiveAppStream = $null
         $sha256 = $null
@@ -889,7 +1011,7 @@ try {
             $archiveAppStream = $archiveAppEntry.Open()
             $sha256 = [Security.Cryptography.SHA256]::Create()
             $archiveAppHash = [BitConverter]::ToString($sha256.ComputeHash($archiveAppStream)).Replace('-', '')
-            $expectedAppHash = (Get-FileHash -LiteralPath (Join-Path $packageRoot $packageAppRelativePath) -Algorithm SHA256).Hash
+            $expectedAppHash = $packageAppHash
             if (-not $archiveAppHash.Equals($expectedAppHash, [StringComparison]::OrdinalIgnoreCase)) {
                 throw 'Temporary installer ZIP application hash does not match the staged payload.'
             }
@@ -929,7 +1051,7 @@ try {
         throw 'Published installer ZIP hash changed during atomic replacement.'
     }
 
-    if ($useDefaultOutputPath) {
+    if ($useDefaultOutputPath -and -not $AppOnly) {
         $defaultOutputDirectory = [IO.Path]::GetFullPath((Split-Path -Parent $root)).TrimEnd('\')
         $actualOutputDirectory = [IO.Path]::GetFullPath($outputDirectory).TrimEnd('\')
         if (-not $actualOutputDirectory.Equals($defaultOutputDirectory, [StringComparison]::OrdinalIgnoreCase)) {
@@ -961,6 +1083,8 @@ try {
     $archive = Get-Item -LiteralPath $outputFullPath
     $hash = $publishedArchiveHash
     Write-Output ("InstallerPackage={0}" -f $archive.FullName)
+    Write-Output ("InstallerPackageMode={0}" -f $(if ($AppOnly) { 'AppOnly' } else { 'FullOffline' }))
+    Write-Output ("BundledCliVersion={0}" -f $bundledCliVersion)
     Write-Output ("InstallerPackageBytes={0}" -f $archive.Length)
     Write-Output ("InstallerPackageSHA256={0}" -f $hash)
     if (-not [string]::IsNullOrWhiteSpace($companionReadmePath)) {
@@ -971,6 +1095,8 @@ try {
     Write-Output 'InstallerOneClickEntryTest=Passed'
     Write-Output 'InstallerProgressLogTest=Passed'
     Write-Output 'InstalledApplicationSelfTest=Passed'
+    Write-Output 'InstalledRuntimeAllFileHashes=Passed'
+    Write-Output 'InstalledCodexCliSmokeTest=Passed'
     Write-Output 'InstallerTemporaryZipValidation=Passed'
     Write-Output 'InstallerAtomicPublish=Passed'
 }

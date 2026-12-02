@@ -1,10 +1,12 @@
 ﻿param(
     [string]$InstallPath,
     [string]$ManagerWorkingDirectory,
+    [string]$ExistingCliSource,
     [string]$LogPath,
     [switch]$NoLaunch,
     [switch]$NoShortcuts,
     [switch]$NoRegistry,
+    [switch]$SkipBinaryCompression,
     [switch]$Quiet
 )
 
@@ -303,6 +305,26 @@ try {
     Write-InstallerProgress -Status '正在解除下载文件的 Windows 阻止标记。' -Percent 6
     Unblock-InstallerFiles -PackageRoot $packageRoot
     $payloadRoot = Join-Path $packageRoot 'payload'
+    $appArchive = Join-Path $payloadRoot 'manager-app.zip'
+    $appPayload = if (Test-Path -LiteralPath $appArchive -PathType Leaf) {
+        $appArchive
+    } else { Join-Path $payloadRoot 'CodexAccountManager.exe' }
+    $cliZstdArchive = Join-Path $payloadRoot 'codex-cli-runtime.tar.zst'
+    $cliZipArchive = Join-Path $payloadRoot 'codex-cli-runtime.zip'
+    $cliFlatDir = Join-Path $payloadRoot '.tools\codex-cli\node_modules'
+    $requiredCliVersionPath = Join-Path $packageRoot 'required-cli-version.txt'
+    $isAppOnlyPackage = -not (Test-Path -LiteralPath $cliZstdArchive -PathType Leaf) -and
+        -not (Test-Path -LiteralPath $cliZipArchive -PathType Leaf) -and
+        -not (Test-Path -LiteralPath $cliFlatDir -PathType Container)
+    $cliPayload = if (Test-Path -LiteralPath $cliZstdArchive -PathType Leaf) {
+        $cliZstdArchive
+    } elseif (Test-Path -LiteralPath $cliZipArchive -PathType Leaf) {
+        $cliZipArchive
+    } elseif (Test-Path -LiteralPath $cliFlatDir -PathType Container) {
+        $cliFlatDir
+    } else {
+        $requiredCliVersionPath
+    }
     $defaultsRoot = Join-Path $packageRoot 'defaults'
     $versionPath = Join-Path $packageRoot 'package-version.txt'
     if ([string]::IsNullOrWhiteSpace($InstallPath)) {
@@ -328,10 +350,11 @@ try {
     $installedExe = Join-Path $installRoot 'CodexAccountManager.exe'
 
     foreach ($required in @(
-        (Join-Path $payloadRoot 'CodexAccountManager.exe'),
+        $appPayload,
         (Join-Path $payloadRoot 'assets\CodexAccountManager.ico'),
         (Join-Path $payloadRoot 'assets\model-catalog.json'),
-        (Join-Path $payloadRoot '.tools\codex-cli\node_modules'),
+        $cliPayload,
+        (Join-Path $packageRoot 'Install-ManagerPayload.ps1'),
         (Join-Path $payloadRoot 'CodexDreamSkin\bundle-version.txt'),
         (Join-Path $payloadRoot 'CodexDreamSkin\scripts\install-account-manager-theme.ps1'),
         (Join-Path $defaultsRoot 'accounts.json'),
@@ -370,18 +393,61 @@ try {
     }
 
     Write-InstallerProgress -Status '校验通过，正在准备安装目录。' -Percent 28
+    . (Join-Path $packageRoot 'Install-ManagerPayload.ps1')
     Stop-InstalledManager -ExecutablePath $installedExe
     New-Item -ItemType Directory -Force -Path $installRoot | Out-Null
     Write-InstallerProgress -Status '正在复制主程序。' -Percent 38
-    Copy-InstallerFileWithRetry `
-        -Source (Join-Path $payloadRoot 'CodexAccountManager.exe') `
-        -Destination $installedExe
+    if (Test-Path -LiteralPath $appArchive -PathType Leaf) {
+        Expand-ManagerApplication -ArchivePath $appArchive -ExecutablePath $installedExe
+    } else {
+        Copy-InstallerFileWithRetry -Source $appPayload -Destination $installedExe
+    }
+    try { Unblock-File -LiteralPath $installedExe -ErrorAction SilentlyContinue } catch { }
     Write-InstallerProgress -Status '正在复制界面资源。' -Percent 46
     Copy-DirectoryContents -Source (Join-Path $payloadRoot 'assets') -Destination (Join-Path $installRoot 'assets')
-    Write-InstallerProgress -Status '正在复制本地运行组件，请稍候。' -Percent 58
-    Copy-DirectoryContents -Source (Join-Path $payloadRoot '.tools') -Destination (Join-Path $installRoot '.tools')
+    $cliDestination = Join-Path $installRoot '.tools\codex-cli'
+    $cliReusedMode = $null
+    if ($isAppOnlyPackage) {
+        Write-InstallerProgress -Status '正在复用本机已安装的 Codex CLI 运行组件，无需重新下载。' -Percent 58
+        $expectedCliVersion = (Get-Content -LiteralPath $requiredCliVersionPath -Raw -Encoding UTF8).Trim()
+        $resolvedCliSource = if (-not [string]::IsNullOrWhiteSpace($ExistingCliSource)) {
+            [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($ExistingCliSource))
+        } else {
+            $cliDestination
+        }
+        $reuseResult = Copy-ManagerExistingCliRuntime `
+            -Source $resolvedCliSource `
+            -Destination $cliDestination `
+            -ExpectedVersion $expectedCliVersion
+        $cliReusedMode = $reuseResult.Mode
+        Write-InstallerProgress -Status ("已复用本地 Codex CLI {0}（模式：{1}，硬链接 {2}，复制 {3}）。" -f
+            $expectedCliVersion, $reuseResult.Mode, $reuseResult.HardLinked, $reuseResult.Copied) -Percent 62
+    } elseif (Test-Path -LiteralPath $cliZstdArchive -PathType Leaf) {
+        Write-InstallerProgress -Status '正在以 Zstd 流式展开内置运行组件，请稍候。' -Percent 58
+        Expand-ManagerCliRuntime `
+            -ArchivePath $cliZstdArchive `
+            -Destination $cliDestination `
+            -ApplicationExecutablePath $installedExe
+    } elseif (Test-Path -LiteralPath $cliZipArchive -PathType Leaf) {
+        Write-InstallerProgress -Status '正在安装内置运行组件，请稍候。' -Percent 58
+        Expand-ManagerCliRuntime -ArchivePath $cliZipArchive -Destination $cliDestination
+    } else {
+        Write-InstallerProgress -Status '正在安装内置运行组件，请稍候。' -Percent 58
+        Copy-DirectoryContents -Source (Join-Path $payloadRoot '.tools') -Destination (Join-Path $installRoot '.tools')
+    }
     Copy-DirectoryContents -Source (Join-Path $payloadRoot 'CodexDreamSkin') -Destination (Join-Path $installRoot 'CodexDreamSkin')
     Unblock-InstallerFiles -PackageRoot $installRoot
+
+    if (-not $SkipBinaryCompression) {
+        Write-InstallerProgress -Status '正在优化程序占用的磁盘空间。' -Percent 66
+        try {
+            $compression = Compress-ManagerInstalledBinaries -InstallRoot $installRoot
+            Write-InstallerProgress -Status ("空间优化完成（{0}）：压缩 {1}，跳过 {2}，保留原文件 {3}。" -f
+                $compression.Algorithm, $compression.Compressed, $compression.Skipped, $compression.Failed) -Percent 68
+        } catch {
+            Write-InstallerProgress -Status '此安装位置未启用空间优化，完整程序仍可正常使用。' -Percent 68
+        }
+    }
 
     Write-InstallerProgress -Status '正在初始化安全的空白配置。' -Percent 70
     foreach ($defaultName in @(

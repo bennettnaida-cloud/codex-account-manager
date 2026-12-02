@@ -102,7 +102,31 @@ internal sealed partial class AppUpdateService
             Cache("2.4.16");
             CleanupDownloadCache(cache, version);
             Require(File.Exists(Path.Combine(cache, "windows-update.verified.zip")), "A future update was deleted.");
-            Console.WriteLine("Update cleanup passed: old payload/cache, active gateway, deferred retry, user data, version/path boundaries and download lock.");
+
+            // Verify WOF-compressed regular binaries (compact /EXE:LZX or XPRESS16K) are still
+            // cleaned up on obsolete versions while directory junctions remain strictly blocked.
+            Require(System.Runtime.InteropServices.Marshal.OffsetOf<WIN32_FIND_DATAW>(nameof(WIN32_FIND_DATAW.dwReserved0)).ToInt32() == 36 &&
+                System.Runtime.InteropServices.Marshal.SizeOf<WIN32_FIND_DATAW>() == 592,
+                "Native file information layout cannot reliably read the WOF reparse tag.");
+            var wofVersion = Install("2.4.9");
+            var wofBinary = Path.Combine(wofVersion, ".tools", "codex-cli", "wof-fixture.exe");
+            File.WriteAllText(wofBinary, string.Concat(Enumerable.Repeat("wof-compressible-fixture-", 5000)));
+            var compactPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "compact.exe");
+            if (File.Exists(compactPath))
+            {
+                using var compactProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(compactPath)
+                {
+                    Arguments = $"/C /EXE:LZX /Q \"{wofBinary}\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                });
+                compactProc?.WaitForExit(10_000);
+            }
+            CleanupInstalledVersions(versions, version, new[] { current, data }, Array.Empty<string>(), (_, _) => true);
+            Require(!Directory.Exists(wofVersion), "Obsolete version containing WOF-compressed binaries was not cleaned.");
+
+            ValidateAppOnlyUpdateSelection(root, links);
+            Console.WriteLine("Update cleanup & incremental CLI selection passed: old payload/cache, WOF binaries, active gateway, deferred retry, user data, version/path boundaries, download lock and CLI reuse.");
         }
         finally
         {
@@ -110,6 +134,108 @@ internal sealed partial class AppUpdateService
             if (Path.GetDirectoryName(root) == Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) &&
                 Path.GetFileName(root).StartsWith("CAM-cleanup-test-", StringComparison.Ordinal) && !PathHasReparsePoint(root))
                 Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void ValidateAppOnlyUpdateSelection(string tempRoot, List<string> linksToCleanup)
+    {
+        static void Require(bool value, string message)
+        { if (!value) throw new InvalidOperationException(message); }
+
+        var cliFixtureRoot = Path.Combine(tempRoot, "reusable-cli");
+        var cliRequiredFiles = new[]
+        {
+            Path.Combine(cliFixtureRoot, "node_modules", "@openai", "codex", "package.json"),
+            Path.Combine(cliFixtureRoot, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "bin", "codex.exe"),
+            Path.Combine(cliFixtureRoot, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "bin", "codex-code-mode-host.exe"),
+            Path.Combine(cliFixtureRoot, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "codex-resources", "codex-windows-sandbox-setup.exe"),
+            Path.Combine(cliFixtureRoot, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "codex-resources", "codex-command-runner.exe"),
+            Path.Combine(cliFixtureRoot, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "codex-path", "rg.exe")
+        };
+        foreach (var file in cliRequiredFiles)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, file.EndsWith("package.json", StringComparison.OrdinalIgnoreCase)
+                ? "{\"name\":\"@openai/codex\",\"version\":\"0.163.0\"}"
+                : "fixture");
+        }
+
+        var fullSha = new string('A', 64);
+        var appSha = new string('B', 64);
+        var releaseAssets = new[]
+        {
+            new ReleaseAsset("CodexAccountManager-Windows-2.4.16.2.zip", "https://example.invalid/full.zip", null),
+            new ReleaseAsset("CodexAccountManager-Windows-AppUpdate-2.4.16.2.zip", "https://example.invalid/app.zip", null)
+        };
+
+        using var matchingManifest = JsonDocument.Parse($$"""
+        {
+          "name": "CodexAccountManager-Windows-2.4.16.2.zip",
+          "sha256": "{{fullSha}}",
+          "cliVersion": "0.163.0",
+          "appUpdate": {
+            "name": "CodexAccountManager-Windows-AppUpdate-2.4.16.2.zip",
+            "sha256": "{{appSha}}",
+            "requiresCliVersion": "0.163.0"
+          }
+        }
+        """);
+
+        var matched = SelectPlatformUpdate(
+            matchingManifest.RootElement, releaseAssets, "2.4.16.2", "abc", "https://example.invalid/rel",
+            new[] { cliFixtureRoot });
+        Require(matched.Status == AppUpdateCheckStatus.UpdateAvailable &&
+            matched.Update?.AssetName == "CodexAccountManager-Windows-AppUpdate-2.4.16.2.zip" &&
+            matched.Update?.Sha256 == appSha &&
+            matched.Update?.ReusedCliVersion == "0.163.0" &&
+            string.Equals(matched.Update?.ExistingCliSourcePath, Path.GetFullPath(cliFixtureRoot), StringComparison.OrdinalIgnoreCase),
+            "Matching local CLI version did not select lightweight app-only update package.");
+
+        // Missing local CLI must fall back to full offline package.
+        var missingFallback = SelectPlatformUpdate(
+            matchingManifest.RootElement, releaseAssets, "2.4.16.2", "abc", "https://example.invalid/rel",
+            new[] { Path.Combine(tempRoot, "nonexistent-cli") });
+        Require(missingFallback.Status == AppUpdateCheckStatus.UpdateAvailable &&
+            missingFallback.Update?.AssetName == "CodexAccountManager-Windows-2.4.16.2.zip" &&
+            missingFallback.Update?.ExistingCliSourcePath is null,
+            "Missing local CLI did not fall back to full update package.");
+
+        // Upgraded remote CLI version must fall back to full package so new CLI is downloaded.
+        using var newerCliManifest = JsonDocument.Parse($$"""
+        {
+          "name": "CodexAccountManager-Windows-2.4.16.2.zip",
+          "sha256": "{{fullSha}}",
+          "cliVersion": "0.164.0",
+          "appUpdate": {
+            "name": "CodexAccountManager-Windows-AppUpdate-2.4.16.2.zip",
+            "sha256": "{{appSha}}",
+            "requiresCliVersion": "0.164.0"
+          }
+        }
+        """);
+        var versionMismatch = SelectPlatformUpdate(
+            newerCliManifest.RootElement, releaseAssets, "2.4.16.2", "abc", "https://example.invalid/rel",
+            new[] { cliFixtureRoot });
+        Require(versionMismatch.Status == AppUpdateCheckStatus.UpdateAvailable &&
+            versionMismatch.Update?.AssetName == "CodexAccountManager-Windows-2.4.16.2.zip" &&
+            versionMismatch.Update?.ExistingCliSourcePath is null,
+            "CLI version mismatch did not fall back to full update package.");
+
+        // A directory junction posing as local CLI must be rejected and fall back to full package.
+        var junctionCli = Path.Combine(tempRoot, "junction-cli");
+        var mklink = new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junctionCli}\" \"{cliFixtureRoot}\"")
+        { UseShellExecute = false, CreateNoWindow = true };
+        using (var proc = System.Diagnostics.Process.Start(mklink)) { proc?.WaitForExit(5000); }
+        if (Directory.Exists(junctionCli))
+        {
+            linksToCleanup.Add(junctionCli);
+            var junctionFallback = SelectPlatformUpdate(
+                matchingManifest.RootElement, releaseAssets, "2.4.16.2", "abc", "https://example.invalid/rel",
+                new[] { junctionCli });
+            Require(junctionFallback.Status == AppUpdateCheckStatus.UpdateAvailable &&
+                junctionFallback.Update?.AssetName == "CodexAccountManager-Windows-2.4.16.2.zip" &&
+                junctionFallback.Update?.ExistingCliSourcePath is null,
+                "Directory junction CLI source was not rejected during update selection.");
         }
     }
 }

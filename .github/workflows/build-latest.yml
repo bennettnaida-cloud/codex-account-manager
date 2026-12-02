@@ -92,6 +92,14 @@ jobs:
           $companionTest = Start-Process -FilePath $startupExe -ArgumentList '--companion-compatibility-self-test' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput 'companion-self-test.out' -RedirectStandardError 'companion-self-test.err'
           Get-Content 'companion-self-test.out','companion-self-test.err'
           if ($companionTest.ExitCode -ne 0) { throw 'Desktop empty Page HTTP compatibility regression test failed.' }
+          $switchUpdateTest = Start-Process -FilePath $startupExe -ArgumentList '--switch-update-self-test' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput 'switch-update-self-test.out' -RedirectStandardError 'switch-update-self-test.err'
+          Get-Content 'switch-update-self-test.out','switch-update-self-test.err'
+          if ($switchUpdateTest.ExitCode -ne 0) { throw 'Windows switch/update/CLI-reuse regression test failed.' }
+          $payloadZstdTest = Start-Process -FilePath $startupExe -ArgumentList '--payload-archive-self-test' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput 'payload-zstd-self-test.out' -RedirectStandardError 'payload-zstd-self-test.err'
+          Get-Content 'payload-zstd-self-test.out','payload-zstd-self-test.err'
+          if ($payloadZstdTest.ExitCode -ne 0) { throw 'Zstd CLI archive regression test failed.' }
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ManagerPayload.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Installer payload helper regression test failed.' }
           $catalogCli = Join-Path $env:CODEX_ACCOUNT_MANAGER_CODEX_RUNTIME '@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe'
           if (-not (Test-Path -LiteralPath $catalogCli -PathType Leaf)) {
             throw 'Bundled Codex CLI is missing; model catalog verification cannot run.'
@@ -109,6 +117,15 @@ jobs:
             Set-Content -LiteralPath 'CodexAccountManager-Windows-latest.zip.sha256' -Encoding ascii
           $packageHash |
             Set-Content -LiteralPath ($versionedPackage + '.sha256') -Encoding ascii
+          $appUpdatePackage = 'CodexAccountManager-Windows-AppUpdate-{0}.zip' -f $env:CAM_VERSION
+          & .\Build-OneClickInstallerPackage.ps1 -AppOnly -OutputPath (Join-Path $PWD $appUpdatePackage)
+          if ($LASTEXITCODE -ne 0) { throw 'Windows lightweight app-only update package build failed.' }
+          $appUpdateHash = (Get-FileHash -LiteralPath $appUpdatePackage -Algorithm SHA256).Hash.ToLowerInvariant()
+          $appUpdateHash |
+            Set-Content -LiteralPath ($appUpdatePackage + '.sha256') -Encoding ascii
+          $cliPkg = Get-Content -LiteralPath (Join-Path $env:CODEX_ACCOUNT_MANAGER_CODEX_RUNTIME '@openai/codex/package.json') -Raw | ConvertFrom-Json
+          $cliPkg.version.Trim() |
+            Set-Content -LiteralPath 'windows-cli-version.txt' -Encoding ascii
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -119,6 +136,9 @@ jobs:
             CodexAccountManager-Windows-latest.zip.sha256
             CodexAccountManager-Windows-${{ steps.release-version.outputs.version }}.zip
             CodexAccountManager-Windows-${{ steps.release-version.outputs.version }}.zip.sha256
+            CodexAccountManager-Windows-AppUpdate-${{ steps.release-version.outputs.version }}.zip
+            CodexAccountManager-Windows-AppUpdate-${{ steps.release-version.outputs.version }}.zip.sha256
+            windows-cli-version.txt
           if-no-files-found: error
 
   build-macos:
@@ -205,6 +225,8 @@ jobs:
                   raise SystemExit(f'invalid SHA256 file: {name}')
               return value.lower()
 
+          cli_version = (root / 'windows-cli-version.txt').read_text(encoding='ascii').strip()
+          app_update_name = f"CodexAccountManager-Windows-AppUpdate-{os.environ['CAM_VERSION']}.zip"
           payload = {
               'schemaVersion': 1,
               'version': os.environ['CAM_VERSION'],
@@ -214,6 +236,12 @@ jobs:
                   'windows': {
                       'name': f"CodexAccountManager-Windows-{os.environ['CAM_VERSION']}.zip",
                       'sha256': read_sha256(f"CodexAccountManager-Windows-{os.environ['CAM_VERSION']}.zip.sha256"),
+                      'cliVersion': cli_version,
+                      'appUpdate': {
+                          'name': app_update_name,
+                          'sha256': read_sha256(f"{app_update_name}.sha256"),
+                          'requiresCliVersion': cli_version,
+                      },
                   },
                   'macos': {
                       'name': f"CodexAccountManager-macOS-{os.environ['CAM_VERSION']}.zip",
@@ -235,16 +263,18 @@ jobs:
           body: |
             自动构建版本 `${{ env.CAM_VERSION }}`。
 
-            Windows 2.4.16：启动过程中可直接改选账号，连续点击仅保留最后选择；配置写入保持完整，先关闭旧 Codex 再启动新账号。自动更新成功后清理管理器下载缓存和受管旧版本程序；运行中的旧网关、账号、凭据和聊天数据保留，稍后启动重试被占用的文件。
+            Windows 2.4.17（安装包压缩与轻量更新版）：保持全部账号切换、轮换、网关、原生 Fast、皮肤和完整内置 Codex CLI 0.163.0（含代码模式、语音和沙箱）功能；主程序启用单文件内部压缩并精简系统语言资源，内置皮肤去重 8 份重复背景图；完整一键离线包改用固实 Zstd（Level 19 + 128 MiB 长距离匹配）打包 CLI 并采用 Windows LZX 透明压缩，大幅缩小下载包与磁盘占用。
 
-            轮换仅保留 5h 剩余 ≤10% 的保留线；周额度剩余 3%、2%、1% 仍可使用，用尽后换号，并兼容解除旧保留线暂停标记。网关 v20 在请求结束后的安全时机替换旧网关，Codex 保持运行。修复高 DPI 下轮换开关的轨道、圆点和文字被裁切的问题。
+            新增自动更新免重下 CLI 机制：后续同 CLI 版本更新时自动选用轻量更新包并通过同卷 NTFS 硬链接零额外空间复用本地 CLI，当 CLI 升级或缺失时自动回退完整离线包；同时修复旧版本自动清理对 WOF 压缩文件的误判。
 
-            保留 2.4.15 的纯 API 原生快速模式、网关重试、远程压缩、登录、模型和代理功能。发布执行启动改选、旧包清理、额度边界、缩放布局、登录、模型与网关回归，以及安装包隐私扫描和隔离安装。内置 Codex CLI 0.163.0。macOS 仅同步版本号，不包含上述 Windows 功能改动；使用 macOS 26 Apple Silicon 构建并执行原生安装测试。详细说明见仓库 docs/release-2.4.16.md。
+            macOS 仅同步版本号，不包含上述 Windows 改动；使用 macOS 26 Apple Silicon 构建并执行原生安装测试。详细说明见仓库 docs/release-2.4.17.md。
           prerelease: true
           make_latest: false
           files: |
             release-assets/CodexAccountManager-Windows-${{ env.CAM_VERSION }}.zip
             release-assets/CodexAccountManager-Windows-${{ env.CAM_VERSION }}.zip.sha256
+            release-assets/CodexAccountManager-Windows-AppUpdate-${{ env.CAM_VERSION }}.zip
+            release-assets/CodexAccountManager-Windows-AppUpdate-${{ env.CAM_VERSION }}.zip.sha256
             release-assets/CodexAccountManager-macOS-${{ env.CAM_VERSION }}.zip
             release-assets/CodexAccountManager-macOS-${{ env.CAM_VERSION }}.zip.sha256
           fail_on_unmatched_files: true
@@ -305,6 +335,8 @@ jobs:
               'CodexAccountManager-Windows-latest.zip.sha256',
               f'CodexAccountManager-Windows-{version}.zip',
               f'CodexAccountManager-Windows-{version}.zip.sha256',
+              f'CodexAccountManager-Windows-AppUpdate-{version}.zip',
+              f'CodexAccountManager-Windows-AppUpdate-{version}.zip.sha256',
               'CodexAccountManager-macOS-latest.zip',
               'CodexAccountManager-macOS-latest.zip.sha256',
               f'CodexAccountManager-macOS-{version}.zip',

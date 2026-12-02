@@ -1,4 +1,4 @@
-param([string]$OutputDirectory)
+param([string]$OutputDirectory, [switch]$SkipShortcutSync)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -80,6 +80,7 @@ if ($usingBundledDotnet) {
 
 & $dotnet publish $project -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=true `
+    -p:EnableCompressionInSingleFile=true `
     "-p:Version=$buildVersion" `
     -p:IncludeNativeLibrariesForSelfExtract=true `
     -p:DebugType=None `
@@ -134,6 +135,7 @@ finally {
 
 # Synchronize all existing launch entries after publish AND self-test succeed.
 # Taskbar pins are separate .lnk files; updating only Desktop leaves old versions pinned.
+if ($SkipShortcutSync) { return }
 $dataRoot = Join-Path (Split-Path -Parent $root) 'codex-account-manager'
 if (-not (Test-Path -LiteralPath (Join-Path $dataRoot 'accounts.json') -PathType Leaf)) {
     $dataRoot = $root

@@ -4449,9 +4449,12 @@ public partial class Form1 : Form
 
     private async Task PromptAndInstallUpdateAsync(AppUpdateInfo update)
     {
+        var cliReuseHint = !string.IsNullOrWhiteSpace(update.ReusedCliVersion)
+            ? $"\r\n（本地 Codex CLI {update.ReusedCliVersion} 已是最新，本次将下载轻量更新包，无需重复下载 CLI。）"
+            : string.Empty;
         var answer = MessageBox.Show(
             this,
-            $"发现新版本 {update.Version}。\r\n\r\n现在下载并安装吗？安装会保留已有账号和本地配置。",
+            $"发现新版本 {update.Version}。{cliReuseHint}\r\n\r\n现在下载并安装吗？安装会保留已有账号和本地配置。",
             "Codex Account Manager 更新",
             MessageBoxButtons.YesNo,
             MessageBoxIcon.Information,

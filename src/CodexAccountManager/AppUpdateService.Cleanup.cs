@@ -44,8 +44,7 @@ internal sealed partial class AppUpdateService
     {
         for (var current = Path.GetFullPath(path); !string.IsNullOrEmpty(current);
              current = Path.GetDirectoryName(current))
-            if ((File.Exists(current) || Directory.Exists(current)) &&
-                (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
+            if (IsDisallowedReparsePath(current)) return true;
         return false;
     }
 

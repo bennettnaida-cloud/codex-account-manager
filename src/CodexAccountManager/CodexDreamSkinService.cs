@@ -97,6 +97,28 @@ internal static class CodexDreamSkinService
             return presetPath;
         }
 
+        // Deduplicated presets keep a single canonical background.jpg inside their preset folder.
+        var presetId = Path.GetFileNameWithoutExtension(assetName);
+        if (!string.IsNullOrWhiteSpace(presetId) &&
+            presetId.StartsWith("preset-", StringComparison.OrdinalIgnoreCase) &&
+            !presetId.EndsWith("-preview", StringComparison.OrdinalIgnoreCase))
+        {
+            var canonicalBackgroundPath = Path.Combine(BundleRoot, "assets", "presets", presetId, "background.jpg");
+            if (File.Exists(canonicalBackgroundPath))
+            {
+                return canonicalBackgroundPath;
+            }
+        }
+
+        if (string.Equals(assetName, "dream-reference.jpg", StringComparison.OrdinalIgnoreCase))
+        {
+            var canonicalReferencePath = Path.Combine(BundleRoot, "assets", "presets", "preset-arina-hashimoto", "background.jpg");
+            if (File.Exists(canonicalReferencePath))
+            {
+                return canonicalReferencePath;
+            }
+        }
+
         // Account Manager's four palette-matched wallpapers live at the asset root instead of
         // inside the upstream public-preset directory.
         var rootAssetPath = Path.Combine(BundleRoot, "assets", assetName);
@@ -397,27 +419,20 @@ internal static class CodexDreamSkinService
             Path.Combine(BundleRoot, "assets", "account-manager-nebula-theme.json"),
             Path.Combine(BundleRoot, "assets", "UPSTREAM-PRESETS-NOTICE.md"),
             Path.Combine(BundleRoot, "assets", "PRESET-PROVENANCE.md"),
-            Path.Combine(BundleRoot, "assets", "presets", "preset-arina-hashimoto.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-arina-hashimoto-preview.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-arina-hashimoto", "background.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-arina-hashimoto", "theme.json"),
-            Path.Combine(BundleRoot, "assets", "presets", "preset-gothic-void-crusade.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-gothic-void-crusade-preview.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-gothic-void-crusade", "background.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-gothic-void-crusade", "theme.json"),
-            Path.Combine(BundleRoot, "assets", "presets", "preset-midnight-aurora.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-midnight-aurora", "background.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-midnight-aurora", "theme.json"),
-            Path.Combine(BundleRoot, "assets", "presets", "preset-sakura-dawn.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-sakura-dawn", "background.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-sakura-dawn", "theme.json"),
-            Path.Combine(BundleRoot, "assets", "presets", "preset-amber-dusk.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-amber-dusk", "background.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-amber-dusk", "theme.json"),
-            Path.Combine(BundleRoot, "assets", "presets", "preset-forest-mist.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-forest-mist", "background.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-forest-mist", "theme.json"),
-            Path.Combine(BundleRoot, "assets", "presets", "preset-cyber-neon.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-cyber-neon", "background.jpg"),
             Path.Combine(BundleRoot, "assets", "presets", "preset-cyber-neon", "theme.json")
         };

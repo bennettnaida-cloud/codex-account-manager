@@ -194,6 +194,9 @@ function Initialize-DreamSkinThemeStore {
   }
   $assetRoot = Join-Path $SkillRoot 'assets'
   $assetImage = Join-Path $assetRoot 'dream-reference.jpg'
+  if (-not (Test-Path -LiteralPath $assetImage -PathType Leaf)) {
+    $assetImage = Join-Path $assetRoot 'presets\preset-arina-hashimoto\background.jpg'
+  }
   Assert-DreamSkinImageFile -Path $assetImage
   $activeTheme = Join-Path $paths.Active 'theme.json'
   Assert-DreamSkinNoReparseComponents -Path $activeTheme
@@ -201,13 +204,13 @@ function Initialize-DreamSkinThemeStore {
     Ensure-DreamSkinManagedDirectory -Path $paths.Active -Root $paths.Root
     Assert-DreamSkinNoReparseComponents -Path (Join-Path $paths.Active 'dream-reference.jpg')
     $activeImage = Join-Path $paths.Active 'dream-reference.jpg'
-    Copy-Item -LiteralPath (Join-Path $assetRoot 'dream-reference.jpg') `
+    Copy-Item -LiteralPath $assetImage `
       -Destination $activeImage -Force
     Assert-DreamSkinNoReparseComponents -Path $activeImage
     Assert-DreamSkinImageFile -Path $activeImage
     $imageArchive = Join-Path $paths.Images 'dream-reference.jpg'
     Assert-DreamSkinNoReparseComponents -Path $imageArchive
-    Copy-Item -LiteralPath (Join-Path $assetRoot 'dream-reference.jpg') `
+    Copy-Item -LiteralPath $assetImage `
       -Destination $imageArchive -Force
     Assert-DreamSkinNoReparseComponents -Path $imageArchive
     Assert-DreamSkinImageFile -Path $imageArchive
@@ -222,7 +225,7 @@ function Initialize-DreamSkinThemeStore {
     Ensure-DreamSkinManagedDirectory -Path $presetDirectory -Root $paths.Root
     $presetImage = Join-Path $presetDirectory 'dream-reference.jpg'
     Assert-DreamSkinNoReparseComponents -Path $presetImage
-    Copy-Item -LiteralPath (Join-Path $assetRoot 'dream-reference.jpg') `
+    Copy-Item -LiteralPath $assetImage `
       -Destination $presetImage -Force
     Assert-DreamSkinNoReparseComponents -Path $presetImage
     Assert-DreamSkinImageFile -Path $presetImage

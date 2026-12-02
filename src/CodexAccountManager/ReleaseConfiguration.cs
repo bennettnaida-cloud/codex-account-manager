@@ -7,7 +7,7 @@ namespace CodexAccountManager;
 /// </summary>
 internal static class ReleaseConfiguration
 {
-    internal const string Version = "2.4.16";
+    internal const string Version = "2.4.17";
     // Retain the stable listener and persisted routes. Policy/protocol upgrades use
     // the gateway's authenticated handoff after active requests finish.
     internal const int GatewayPort = 8341;

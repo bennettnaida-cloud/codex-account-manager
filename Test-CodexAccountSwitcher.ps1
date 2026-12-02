@@ -2415,8 +2415,7 @@ foreach ($presetId in $publicDreamSkinPresetIds) {
     $presetDirectory = Join-Path $dreamSkinBundle ("assets\presets\{0}" -f $presetId)
     $presetBackground = Join-Path $presetDirectory 'background.jpg'
     $presetThemePath = Join-Path $presetDirectory 'theme.json'
-    $presetPreview = Join-Path $dreamSkinBundle ("assets\presets\{0}.jpg" -f $presetId)
-    foreach ($presetResource in @($presetBackground, $presetThemePath, $presetPreview)) {
+    foreach ($presetResource in @($presetBackground, $presetThemePath)) {
         if (-not (Test-Path -LiteralPath $presetResource -PathType Leaf) -or
             (Get-Item -LiteralPath $presetResource).Length -le 0) {
             throw "Bundled public Codex theme is incomplete: $presetResource"
@@ -2439,7 +2438,7 @@ $githubDreamSkinPresetIds = @(
     'preset-gothic-void-crusade'
 )
 foreach ($presetId in $githubDreamSkinPresetIds) {
-    $runtimeBackground = Join-Path $dreamSkinBundle ("assets\presets\{0}.jpg" -f $presetId)
+    $runtimeBackground = Join-Path $dreamSkinBundle ("assets\presets\{0}\background.jpg" -f $presetId)
     $staticPreview = Join-Path $dreamSkinBundle ("assets\presets\{0}-preview.jpg" -f $presetId)
     if (-not (Test-Path -LiteralPath $staticPreview -PathType Leaf) -or
         (Get-Item -LiteralPath $staticPreview).Length -le 0 -or
