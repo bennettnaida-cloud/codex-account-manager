@@ -295,26 +295,23 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
 
     private void LayoutWorkspace()
     {
-        var availableWidth = Math.Max(S(320), ClientSize.Width - Padding.Horizontal);
+        var availableWidth = Math.Max(320, ClientSize.Width - Padding.Horizontal);
         var left = Padding.Left;
         var top = Padding.Top;
-        var gap = S(16);
-        if (availableWidth >= S(980))
+        const int gap = 16;
+        if (availableWidth >= 980)
         {
-            var bindingWidth = Math.Clamp((int)Math.Round(availableWidth * 0.36D), S(390), S(520));
-            var nodesWidth = Math.Max(S(420), availableWidth - bindingWidth - gap);
-            // Leave enough room for the node table, action rows and the metrics
-            // card even on a compact window.  The parent workspace can scroll
-            // vertically; clipping the metrics card is much harder to diagnose.
-            var cardHeight = Math.Max(S(760), ClientSize.Height - Padding.Vertical - S(4));
+            var bindingWidth = Math.Clamp((int)Math.Round(availableWidth * 0.36D), 390, 520);
+            var nodesWidth = Math.Max(420, availableWidth - bindingWidth - gap);
+            var cardHeight = Math.Max(760, ClientSize.Height - Padding.Vertical - 4);
             _bindingCard.SetBounds(left, top, bindingWidth, cardHeight);
             _nodesCard.SetBounds(left + bindingWidth + gap, top, nodesWidth, cardHeight);
             AutoScrollMinSize = new Size(0, cardHeight + Padding.Vertical);
         }
         else
         {
-            var bindingHeight = S(640);
-            var nodesHeight = S(760);
+            var bindingHeight = 640;
+            var nodesHeight = 760;
             _bindingCard.SetBounds(left, top, availableWidth, bindingHeight);
             _nodesCard.SetBounds(left, top + bindingHeight + gap, availableWidth, nodesHeight);
             AutoScrollMinSize = new Size(0, bindingHeight + nodesHeight + gap + Padding.Vertical);
@@ -331,20 +328,19 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
             return;
         }
 
-        var padX = S(24);
-        var width = Math.Max(S(220), _bindingCard.ClientSize.Width - padX * 2);
-        _bindingTitle.SetBounds(padX, S(20), width, S(38));
-        _bindingSubtitle.SetBounds(padX, S(60), width, S(52));
-        _accountLabel.SetBounds(padX, S(120), width, S(28));
-        _accountShell.SetBounds(padX, S(150), width, S(44));
-        _modeLabel.SetBounds(padX, S(204), width, S(28));
-        _modeShell.SetBounds(padX, S(234), width, S(44));
-        _nodeLabel.SetBounds(padX, S(288), width, S(28));
-        _nodeShell.SetBounds(padX, S(318), width, S(44));
-        _fallbackLabel.SetBounds(padX, S(372), width, S(28));
-        _fallbackShell.SetBounds(padX, S(402), width, S(44));
-        _save.SetBounds(padX, S(460), width, S(46));
-        _bindingHint.SetBounds(padX, S(520), width, Math.Max(S(70), _bindingCard.ClientSize.Height - S(544)));
+        var width = Math.Max(220, _bindingCard.ClientSize.Width - 48);
+        _bindingTitle.SetBounds(24, 20, width, 38);
+        _bindingSubtitle.SetBounds(24, 60, width, 52);
+        _accountLabel.SetBounds(24, 120, width, 28);
+        _accountShell.SetBounds(24, 150, width, 42);
+        _modeLabel.SetBounds(24, 204, width, 28);
+        _modeShell.SetBounds(24, 234, width, 42);
+        _nodeLabel.SetBounds(24, 288, width, 28);
+        _nodeShell.SetBounds(24, 318, width, 42);
+        _fallbackLabel.SetBounds(24, 372, width, 28);
+        _fallbackShell.SetBounds(24, 402, width, 42);
+        _save.SetBounds(24, 458, width, 46);
+        _bindingHint.SetBounds(24, 520, width, Math.Max(70, _bindingCard.ClientSize.Height - 544));
     }
 
     private void LayoutNodesCard()
@@ -354,60 +350,51 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
             return;
         }
 
-        var padX = S(24);
-        var width = Math.Max(S(320), _nodesCard.ClientSize.Width - padX * 2);
-        _nodesTitle.SetBounds(padX, S(20), width, S(38));
-        _nodesSubtitle.SetBounds(padX, S(60), width, S(36));
-        var btnHeight = S(44);
-        var listHeight = Math.Max(S(210), _nodesCard.ClientSize.Height - S(372));
-        _nodesShell.SetBounds(padX, S(108), width, listHeight);
+        var width = Math.Max(320, _nodesCard.ClientSize.Width - 48);
+        _nodesTitle.SetBounds(24, 20, width, 38);
+        _nodesSubtitle.SetBounds(24, 60, width, 36);
+        var listHeight = Math.Max(210, _nodesCard.ClientSize.Height - 372);
+        _nodesShell.SetBounds(24, 108, width, listHeight);
         _nodesShell.PerformLayout();
 
-        var firstTop = _nodesShell.Bottom + S(14);
-        var firstGap = S(8);
-        var firstButtonWidth = Math.Max(S(64), (width - firstGap * 3) / 4);
-        _add.SetBounds(padX, firstTop, firstButtonWidth, btnHeight);
-        _edit.SetBounds(_add.Right + firstGap, firstTop, firstButtonWidth, btnHeight);
-        _remove.SetBounds(_edit.Right + firstGap, firstTop, firstButtonWidth, btnHeight);
-        _toggle.SetBounds(_remove.Right + firstGap, firstTop, Math.Max(S(64), width - firstButtonWidth * 3 - firstGap * 3), btnHeight);
+        var firstTop = _nodesShell.Bottom + 14;
+        var firstGap = 8;
+        var firstButtonWidth = Math.Max(64, (width - firstGap * 3) / 4);
+        _add.SetBounds(24, firstTop, firstButtonWidth, 44);
+        _edit.SetBounds(_add.Right + firstGap, firstTop, firstButtonWidth, 44);
+        _remove.SetBounds(_edit.Right + firstGap, firstTop, firstButtonWidth, 44);
+        _toggle.SetBounds(_remove.Right + firstGap, firstTop, Math.Max(64, width - firstButtonWidth * 3 - firstGap * 3), 44);
 
-        var secondTop = firstTop + btnHeight + S(8);
-        var usableSecondWidth = Math.Max(S(240), width - firstGap * 3);
+        var secondTop = firstTop + 50;
+        var usableSecondWidth = Math.Max(240, width - firstGap * 3);
         var importWidth = (int)Math.Round(usableSecondWidth * 0.28D);
         var testWidth = (int)Math.Round(usableSecondWidth * 0.22D);
         var continuousWidth = (int)Math.Round(usableSecondWidth * 0.27D);
-        var allWidth = Math.Max(S(60), usableSecondWidth - importWidth - testWidth - continuousWidth);
-        _import.SetBounds(padX, secondTop, importWidth, btnHeight);
-        _test.SetBounds(_import.Right + firstGap, secondTop, testWidth, btnHeight);
-        _continuous.SetBounds(_test.Right + firstGap, secondTop, continuousWidth, btnHeight);
-        _testAll.SetBounds(_continuous.Right + firstGap, secondTop, allWidth, btnHeight);
+        var allWidth = Math.Max(60, usableSecondWidth - importWidth - testWidth - continuousWidth);
+        _import.SetBounds(24, secondTop, importWidth, 44);
+        _test.SetBounds(_import.Right + firstGap, secondTop, testWidth, 44);
+        _continuous.SetBounds(_test.Right + firstGap, secondTop, continuousWidth, 44);
+        _testAll.SetBounds(_continuous.Right + firstGap, secondTop, allWidth, 44);
 
-        var metricsTop = secondTop + btnHeight + S(14);
-        var metricsHeight = Math.Max(S(120), _nodesCard.ClientSize.Height - metricsTop - S(20));
-        _metricsCard.SetBounds(padX, metricsTop, width, metricsHeight);
+        var metricsTop = secondTop + 58;
+        var metricsHeight = Math.Max(128, _nodesCard.ClientSize.Height - metricsTop - 20);
+        _metricsCard.SetBounds(24, metricsTop, width, metricsHeight);
         _metrics.SetBounds(
-            S(16),
-            S(10),
-            Math.Max(S(120), _metricsCard.ClientSize.Width - S(32)),
-            Math.Max(S(80), _metricsCard.ClientSize.Height - S(20)));
+            16,
+            10,
+            Math.Max(120, _metricsCard.ClientSize.Width - 32),
+            Math.Max(88, _metricsCard.ClientSize.Height - 20));
 
-        // Keep the human-readable node name prominent and make the technical endpoint
-        // compact.  Calculate against the actual ListView client width so the sum of
-        // columns never creates the horizontal scrollbar that used to appear on the
-        // right side of this workspace.
-        // Reserve the native vertical-scrollbar slot even before it becomes visible;
-        // otherwise adding the final rows can shrink ClientSize and reintroduce a
-        // horizontal scrollbar after the columns were measured.
-        var columnWidth = Math.Max(S(280), _nodes.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - S(4));
-        var protocolWidth = S(68);
-        var latencyWidth = S(88);
-        var exitIpWidth = S(128);
-        var addressWidth = Math.Clamp((int)Math.Round(columnWidth * 0.22D), S(108), S(200));
-        var nameWidth = columnWidth - protocolWidth - latencyWidth - exitIpWidth - addressWidth - S(4);
-        if (nameWidth < S(160))
+        var columnWidth = Math.Max(280, _nodes.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 4);
+        var protocolWidth = 72;
+        var latencyWidth = 92;
+        var exitIpWidth = 132;
+        var addressWidth = Math.Clamp((int)Math.Round(columnWidth * 0.20D), 110, 200);
+        var nameWidth = columnWidth - protocolWidth - latencyWidth - exitIpWidth - addressWidth - 4;
+        if (nameWidth < 180)
         {
-            nameWidth = Math.Max(S(110), columnWidth - protocolWidth - latencyWidth - exitIpWidth - S(96) - S(4));
-            addressWidth = Math.Max(S(88), columnWidth - protocolWidth - latencyWidth - exitIpWidth - nameWidth - S(4));
+            nameWidth = Math.Max(120, columnWidth - protocolWidth - latencyWidth - exitIpWidth - 100 - 4);
+            addressWidth = Math.Max(90, columnWidth - protocolWidth - latencyWidth - exitIpWidth - nameWidth - 4);
         }
         _nodes.Columns[0].Width = nameWidth;
         _nodes.Columns[1].Width = protocolWidth;

@@ -329,6 +329,7 @@ static class Program
         }
         if (args.Contains("--gateway-rotation-self-test", StringComparer.OrdinalIgnoreCase))
         {
+            CapacityRelayPolicy.ValidateSelfTest();
             CodexCliService.ValidateOfficialOAuthProfileProjection();
             PatAutoRotationPolicy.Validate();
             LocalPatGatewayHost.ValidateRoutingAndCredentialClassification();
@@ -338,6 +339,7 @@ static class Program
             LocalPatGatewayHost.ValidateCompatibleQuotaFailoverAsync().GetAwaiter().GetResult();
             LocalPatGatewayHost.ValidateCpaRoutingAsync().GetAwaiter().GetResult();
             LocalPatGatewayHost.ValidateCpaRoutingAsync(roundRobin: true).GetAwaiter().GetResult();
+            LocalPatGatewayHost.ValidateCapacityRelayGatewayAsync().GetAwaiter().GetResult();
             Console.WriteLine("Gateway rotation and compatible quota classification self-test passed.");
             return 0;
         }

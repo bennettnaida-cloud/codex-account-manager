@@ -29,6 +29,7 @@ public sealed class AppSettings
     // downloads a binary automatically.
     public string? ProxyCorePath { get; set; }
     public bool PatGatewayEnabled { get; set; } = true;
+    public bool CapacityRelayEnabled { get; set; }
     public bool PatAutoRotationEnabled { get; set; } = true;
     public double PatAutoRotationUsedPercentThreshold { get; set; } =
         PatAutoRotationPolicy.DefaultUsedPercentThreshold;

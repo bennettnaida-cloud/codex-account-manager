@@ -314,7 +314,7 @@ internal sealed partial class LocalPatGatewayHost
     private static bool FrameHasSubstantiveProgress(ReadOnlySpan<byte> frame) =>
         !IsKeepAliveSseFrame(frame);
 
-    private static bool EndsWithSseFrameBoundary(List<byte> frame)
+    internal static bool EndsWithSseFrameBoundary(List<byte> frame)
     {
         var count = frame.Count;
         if (count < 2)
@@ -409,7 +409,7 @@ internal sealed partial class LocalPatGatewayHost
         return false;
     }
 
-    private static List<byte[]> ExtractSseFrameJsonPayloads(ReadOnlySpan<byte> rawFrame)
+    internal static List<byte[]> ExtractSseFrameJsonPayloads(ReadOnlySpan<byte> rawFrame)
     {
         var dataLines = new List<byte[]>(2);
         var remaining = rawFrame;

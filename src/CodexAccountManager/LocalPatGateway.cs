@@ -85,7 +85,9 @@ internal static class LocalPatGateway
     // and retries upstream HTTP 413 with bounded compression before returning an error.
     internal const string LegacyV19RotationProtocolValue = "request-boundary-v19";
     // v20 removes the weekly-only reserve; retaining v19 would silently enforce 3%.
-    internal const string RotationProtocolValue = "request-boundary-v20";
+    internal const string LegacyV20RotationProtocolValue = "request-boundary-v20";
+    // v21 adds optional pre-commit Capacity Relay overload fast-retry and 1s Retry-After capping.
+    internal const string RotationProtocolValue = "request-boundary-v21";
     private static readonly SemaphoreSlim StartupLock = new(1, 1);
     private static readonly TimeSpan StartupLockTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan DesktopStartupTimeout = TimeSpan.FromSeconds(12);
@@ -173,7 +175,7 @@ internal static class LocalPatGateway
         }
         // Only injected gates/preparation callbacks are used: no real listener, account,
         // proxy or credential is read/changed by these tests.
-        foreach (var legacyProtocol in new[] { LegacyV15RotationProtocolValue, LegacyV16RotationProtocolValue, LegacyV17RotationProtocolValue, LegacyV18RotationProtocolValue, LegacyV19RotationProtocolValue })
+        foreach (var legacyProtocol in new[] { LegacyV15RotationProtocolValue, LegacyV16RotationProtocolValue, LegacyV17RotationProtocolValue, LegacyV18RotationProtocolValue, LegacyV19RotationProtocolValue, LegacyV20RotationProtocolValue })
         {
             using var legacy = new HttpResponseMessage();
             legacy.Headers.Add(RotationProtocolHeader, legacyProtocol);
@@ -1032,6 +1034,7 @@ internal static class LocalPatGateway
 
     internal static bool IsCompatibleRotationProtocolValue(string? value) =>
         string.Equals(value, RotationProtocolValue, StringComparison.Ordinal) ||
+        string.Equals(value, LegacyV20RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV17RotationProtocolValue, StringComparison.Ordinal) ||
@@ -1055,6 +1058,7 @@ internal static class LocalPatGateway
     // new executable waits for a request-boundary listener hand-off.
     internal static bool IsCurrentRotationProtocolValue(string? value) =>
         string.Equals(value, RotationProtocolValue, StringComparison.Ordinal) ||
+        string.Equals(value, LegacyV20RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV17RotationProtocolValue, StringComparison.Ordinal) ||
@@ -1068,6 +1072,7 @@ internal static class LocalPatGateway
 
     internal static bool IsTransparentRotationProtocolValue(string? value) =>
         string.Equals(value, RotationProtocolValue, StringComparison.Ordinal) ||
+        string.Equals(value, LegacyV20RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV17RotationProtocolValue, StringComparison.Ordinal) ||
@@ -1086,6 +1091,7 @@ internal static class LocalPatGateway
 
     internal static bool IsConfirmedQuotaRotationProtocolValue(string? value) =>
         string.Equals(value, RotationProtocolValue, StringComparison.Ordinal) ||
+        string.Equals(value, LegacyV20RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV17RotationProtocolValue, StringComparison.Ordinal) ||
@@ -1131,6 +1137,7 @@ internal static class LocalPatGateway
                         string.Equals(value, LegacyV11RotationProtocolValue, StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
+                        string.Equals(value, LegacyV20RotationProtocolValue, StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV17RotationProtocolValue, StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV16RotationProtocolValue, StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV15RotationProtocolValue, StringComparison.Ordinal) ||
@@ -2911,9 +2918,39 @@ internal sealed partial class LocalPatGatewayHost
             var attemptedOfficialSearchFallback = false;
             var compactionV2RetryCount = 0;
             var compatiblePreOutputRetryCount = 0;
+            var capacityRelayEnabled = isModelRequest &&
+                                       !isIndependentAccountProbe &&
+                                       _themeService.LoadSettings().CapacityRelayEnabled;
+            var capacityRelayWatch = capacityRelayEnabled ? Stopwatch.StartNew() : null;
+            var capacityRelayFastRetries = 0;
+            var capDownstreamOverloadHeaders = false;
             CompactionSseAttemptResult? completedCompactionResult = null;
             string? successfulProxyNodeId = null;
             var successfulRequestUsedGlobalProxy = false;
+
+            bool TrySelectCapacityRelayNextCandidate(out GatewayCredential? nextCandidate)
+            {
+                nextCandidate = null;
+                if (strictResponseAffinity ||
+                    !(affinityRequest?.AllowCrossAccountReplay ?? true) ||
+                    (context.Request.HasEntityBody && replayableBody == null))
+                {
+                    return false;
+                }
+
+                var hopExclusions = new HashSet<string>(attemptedAccountKeys, StringComparer.Ordinal);
+                if (!string.IsNullOrWhiteSpace(credential.AccountKey))
+                {
+                    hopExclusions.Add(credential.AccountKey);
+                }
+                return TrySelectNextTransparentRotationCredential(
+                    credential,
+                    hopExclusions,
+                    allowCompatibleApiRetry,
+                    out nextCandidate,
+                    out _,
+                    out _);
+            }
 
             bool TryCpaBeforeModelFailure(out GatewayCredential? next)
             {
@@ -3691,6 +3728,73 @@ internal sealed partial class LocalPatGatewayHost
                     }
                 }
 
+                if (capacityRelayEnabled &&
+                    quotaClassification?.IsQuotaExhausted != true &&
+                    !attemptResponse.IsSuccessStatusCode &&
+                    (attemptResponse.StatusCode == HttpStatusCode.TooManyRequests ||
+                     CapacityRelayPolicy.IsRetryableHttp5xx(attemptResponse.StatusCode)))
+                {
+                    var overloadBody = quotaErrorBody ?? await BufferUpstreamErrorResponseAsync(
+                        attemptResponse,
+                        requestCancellationToken);
+                    if (CapacityRelayPolicy.TryClassifyHttpOverload(
+                            attemptResponse.StatusCode,
+                            overloadBody,
+                            out var httpOverloadReason))
+                    {
+                        var plannedDelay = CapacityRelayPolicy.ComputeBackoffDelay(capacityRelayFastRetries);
+                        var canFastRetryHttp =
+                            (!context.Request.HasEntityBody || replayableBody != null) &&
+                            CapacityRelayPolicy.CanFastRetry(
+                                capacityRelayFastRetries,
+                                capacityRelayWatch!.Elapsed,
+                                plannedDelay) &&
+                            !requestCancellationToken.IsCancellationRequested;
+                        if (canFastRetryHttp)
+                        {
+                            capacityRelayFastRetries++;
+                            var statusInt = (int)attemptResponse.StatusCode;
+                            attemptResponse.Dispose();
+                            if (TrySelectCapacityRelayNextCandidate(out var nextOverloadCandidate))
+                            {
+                                credential = nextOverloadCandidate!;
+                                preserveAffinityBindingOnSuccess = true;
+                            }
+                            ManagerLifecycleDiagnostics.Write(
+                                "pat-gateway-capacity-relay-fast-retry",
+                                $"trigger=http_{statusInt}; reason={httpOverloadReason}; " +
+                                $"retry={capacityRelayFastRetries}; delay_ms={(int)plannedDelay.TotalMilliseconds}; " +
+                                "cooled_account=false; downstream_bytes=0");
+                            await Task.Delay(plannedDelay, requestCancellationToken);
+                            continue;
+                        }
+
+                        capDownstreamOverloadHeaders = true;
+                        if (CapacityRelayPolicy.TryRewriteJsonOverloadRetryAfter(
+                                overloadBody,
+                                out var cappedJsonBytes))
+                        {
+                            ReplaceResponseJsonContent(attemptResponse, cappedJsonBytes);
+                        }
+                        if (lastQuotaResponse != null)
+                        {
+                            lastQuotaResponse.Dispose();
+                            lastQuotaResponse = null;
+                        }
+                        if (lastTransient429Response != null)
+                        {
+                            lastTransient429Response.Dispose();
+                            lastTransient429Response = null;
+                        }
+                        finalUpstreamResponse = attemptResponse;
+                        ManagerLifecycleDiagnostics.Write(
+                            "pat-gateway-capacity-relay-exhausted",
+                            $"trigger=http_{(int)attemptResponse.StatusCode}; reason={httpOverloadReason}; " +
+                            $"retries={capacityRelayFastRetries}; retry_after_capped=1s; cooled_account=false");
+                        break;
+                    }
+                }
+
                 // A definite HTTP failure can be retried before any downstream bytes.
                 // Do not fabricate quota exhaustion from a rate limit or service outage.
                 if (cpaRouting && quotaClassification?.IsQuotaExhausted != true &&
@@ -4244,6 +4348,134 @@ internal sealed partial class LocalPatGatewayHost
                         completedCompactionResult = compactAttempt;
                     }
                 }
+                else if (capacityRelayEnabled &&
+                         isModelRequest &&
+                         !isIndependentAccountProbe &&
+                         !isRemoteCompactionV2 &&
+                         attemptResponse.IsSuccessStatusCode &&
+                         IsEventStreamContentType(attemptResponse.Content.Headers.ContentType?.MediaType) &&
+                         (!context.Request.HasEntityBody || replayableBody != null))
+                {
+                    var candidateSseStream = await attemptResponse.Content.ReadAsStreamAsync(
+                        requestCancellationToken);
+                    CapacityRelayPeekResult capPeek;
+                    try
+                    {
+                        capPeek = await CapacityRelayPolicy.PeekSsePreCommitAsync(
+                            candidateSseStream,
+                            CapacityRelayPolicy.DefaultPreCommitPeekTimeout,
+                            requestCancellationToken);
+                    }
+                    catch
+                    {
+                        await candidateSseStream.DisposeAsync();
+                        throw;
+                    }
+
+                    if (outboundPayload.WasAutoCompressed &&
+                        capPeek.SawTerminalFailure &&
+                        !capPeek.IsPreCommitOverload &&
+                        !triedEncodings.Contains("identity") &&
+                        IsAutoCompressRejectedSseFailure(
+                            capPeek.ErrorCode,
+                            capPeek.ErrorType,
+                            capPeek.ErrorMessage) &&
+                        !requestCancellationToken.IsCancellationRequested)
+                    {
+                        await candidateSseStream.DisposeAsync();
+                        attemptResponse.Dispose();
+                        if (credential.IsCompatibleApi)
+                        {
+                            _compatibleApiIdentityOnlyAccounts[attemptCompressionKey] = 0;
+                        }
+                        accountEncodingOverrides[attemptCompressionKey] = new OutboundRequestBody(
+                            requestBody,
+                            ContentEncoding: null,
+                            WasAutoCompressed: false);
+                        ManagerLifecycleDiagnostics.Write(
+                            "pat-gateway-auto-compress-fallback-identity",
+                            $"rejected_encoding={outboundPayload.ContentEncoding}; " +
+                            $"status=200_sse; error={SanitizeNetworkError(capPeek.ErrorMessage ?? "")}; " +
+                            "downstream_bytes=0");
+                        continue;
+                    }
+
+                    if (capPeek.IsPreCommitOverload)
+                    {
+                        var plannedDelay = CapacityRelayPolicy.ComputeBackoffDelay(capacityRelayFastRetries);
+                        if (CapacityRelayPolicy.CanFastRetry(
+                                capacityRelayFastRetries,
+                                capacityRelayWatch!.Elapsed,
+                                plannedDelay) &&
+                            !requestCancellationToken.IsCancellationRequested)
+                        {
+                            capacityRelayFastRetries++;
+                            await candidateSseStream.DisposeAsync();
+                            attemptResponse.Dispose();
+                            if (TrySelectCapacityRelayNextCandidate(out var nextSseOverloadCandidate))
+                            {
+                                credential = nextSseOverloadCandidate!;
+                                preserveAffinityBindingOnSuccess = true;
+                            }
+                            ManagerLifecycleDiagnostics.Write(
+                                "pat-gateway-capacity-relay-fast-retry",
+                                $"trigger=sse_precommit; reason={capPeek.OverloadReason}; " +
+                                $"retry={capacityRelayFastRetries}; delay_ms={(int)plannedDelay.TotalMilliseconds}; " +
+                                "cooled_account=false; downstream_bytes=0");
+                            await Task.Delay(plannedDelay, requestCancellationToken);
+                            continue;
+                        }
+
+                        capDownstreamOverloadHeaders = true;
+                        peekedUpstreamStream = candidateSseStream;
+                        peekedPreludeBytes = CapacityRelayPolicy.RewriteBufferedSseOverloadFrames(
+                            capPeek.BufferedBytes);
+                        peekedUpstreamReachedEof = capPeek.UpstreamReachedEof;
+                        ManagerLifecycleDiagnostics.Write(
+                            "pat-gateway-capacity-relay-exhausted",
+                            $"trigger=sse_precommit; reason={capPeek.OverloadReason}; " +
+                            $"retries={capacityRelayFastRetries}; retry_after_capped=1s; cooled_account=false");
+                    }
+                    else if (credential.IsCompatibleApi &&
+                             capPeek.SawTerminalFailure &&
+                             IsRetryablePreOutputSseFailure(capPeek.ErrorCode, capPeek.ErrorType, capPeek.ErrorMessage) &&
+                             compatiblePreOutputRetryCount < CompatiblePreOutputMaxRetries &&
+                             !requestCancellationToken.IsCancellationRequested)
+                    {
+                        var preOutputDelay = SelectCompatiblePreOutputRetryDelay(compatiblePreOutputRetryCount);
+                        compatiblePreOutputRetryCount++;
+                        ManagerLifecycleDiagnostics.Write(
+                            "pat-gateway-compatible-sse-preoutput-retry",
+                            $"reason=sse_preoutput_transient_error; attempt={compatiblePreOutputRetryCount + 1}; " +
+                            $"delay_ms={(int)preOutputDelay.TotalMilliseconds}; " +
+                            $"error={SanitizeNetworkError(capPeek.ErrorMessage ?? "")}; downstream_bytes=0");
+                        await candidateSseStream.DisposeAsync();
+                        attemptResponse.Dispose();
+                        if (TryCpaBeforeModelFailure(out var nextPreOutputCandidate))
+                        {
+                            credential = nextPreOutputCandidate!;
+                        }
+                        await Task.Delay(preOutputDelay, requestCancellationToken);
+                        continue;
+                    }
+                    else
+                    {
+                        if (credential.IsCompatibleApi && capPeek.SawTerminalFailure)
+                        {
+                            var hasEncryptedInput = HasEncryptedInputMarker(requestBody);
+                            ManagerLifecycleDiagnostics.Write(
+                                "pat-gateway-compatible-sse-failed",
+                                $"code={capPeek.ErrorCode ?? ""}; type={capPeek.ErrorType ?? ""}; " +
+                                $"retries={compatiblePreOutputRetryCount}; " +
+                                $"was_auto_compressed={outboundPayload.WasAutoCompressed}; " +
+                                $"has_encrypted_input={hasEncryptedInput}; " +
+                                $"error={SanitizeNetworkError(capPeek.ErrorMessage ?? "")}");
+                        }
+                        peekedUpstreamStream = candidateSseStream;
+                        peekedPreludeBytes = capPeek.BufferedBytes;
+                        peekedUpstreamReachedEof = capPeek.UpstreamReachedEof;
+                    }
+                }
                 else if (credential.IsCompatibleApi &&
                          isModelRequest &&
                          !isIndependentAccountProbe &&
@@ -4449,7 +4681,9 @@ internal sealed partial class LocalPatGatewayHost
                         cancellationToken: requestCancellationToken,
                         openedUpstreamStream: openedStreamForCopy,
                         prefetchedBytes: peekedPreludeBytes ?? ReadOnlyMemory<byte>.Empty,
-                        openedStreamReachedEof: peekedUpstreamReachedEof);
+                        openedStreamReachedEof: peekedUpstreamReachedEof,
+                        capOverloadHeaders: capDownstreamOverloadHeaders,
+                        rewriteMidstreamSseOverload: capacityRelayEnabled);
                 }
 
                 // The manager uses this successful, completed account marker to keep its
@@ -7909,6 +8143,26 @@ internal sealed partial class LocalPatGatewayHost
         return actual >= required;
     }
 
+    private static void ReplaceResponseJsonContent(HttpResponseMessage response, byte[] newJsonBytes)
+    {
+        var oldContent = response.Content;
+        var headers = oldContent.Headers
+            .Where(pair => !pair.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+            .Select(pair => new KeyValuePair<string, string[]>(pair.Key, pair.Value.ToArray()))
+            .ToArray();
+        var replacement = new ByteArrayContent(newJsonBytes);
+        foreach (var pair in headers)
+        {
+            _ = replacement.Headers.TryAddWithoutValidation(pair.Key, pair.Value);
+        }
+        if (replacement.Headers.ContentType == null)
+        {
+            replacement.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        }
+        response.Content = replacement;
+        oldContent.Dispose();
+    }
+
     private static async Task<OpenAIResponseIdObservation?> CopyUpstreamResponseAsync(
         HttpResponseMessage upstream,
         HttpListenerResponse downstream,
@@ -7916,7 +8170,9 @@ internal sealed partial class LocalPatGatewayHost
         CancellationToken cancellationToken = default,
         Stream? openedUpstreamStream = null,
         ReadOnlyMemory<byte> prefetchedBytes = default,
-        bool openedStreamReachedEof = false)
+        bool openedStreamReachedEof = false,
+        bool capOverloadHeaders = false,
+        bool rewriteMidstreamSseOverload = false)
     {
         downstream.StatusCode = (int)upstream.StatusCode;
         // Content-Type is a restricted HttpListener response header. Set the typed
@@ -7928,9 +8184,18 @@ internal sealed partial class LocalPatGatewayHost
         }
         CopyResponseHeaders(upstream.Headers, downstream);
         CopyResponseHeaders(upstream.Content.Headers, downstream);
-        if (upstream.Content.Headers.ContentLength is { } contentLength)
+        if (capOverloadHeaders)
+        {
+            CapacityRelayPolicy.CapDownstreamOverloadHeaders(upstream.Headers, downstream);
+        }
+        var isEventStream = IsEventStreamContentType(contentType);
+        if (!isEventStream && !rewriteMidstreamSseOverload && upstream.Content.Headers.ContentLength is { } contentLength)
         {
             downstream.ContentLength64 = contentLength;
+        }
+        else if (!isEventStream && upstream.Content.Headers.ContentLength is { } nonStreamLen)
+        {
+            downstream.ContentLength64 = nonStreamLen;
         }
         else
         {
@@ -7940,8 +8205,11 @@ internal sealed partial class LocalPatGatewayHost
         OpenAIResponseIdObserver? observer = observeResponseId
             ? new OpenAIResponseIdObserver(contentType)
             : null;
-        var isEventStream = IsEventStreamContentType(contentType);
         var sseProgressTracker = isEventStream ? new SseSubstantiveProgressTracker() : null;
+        var sseOverloadRewriter = isEventStream && rewriteMidstreamSseOverload
+            ? new CapacityRelayPolicy.SseStreamOverloadRewriter()
+            : null;
+        using var rewrittenChunkBuffer = sseOverloadRewriter != null ? new MemoryStream(8192) : null;
         var sawSseStall = false;
         await using var upstreamStream = openedUpstreamStream ??
                                          await upstream.Content.ReadAsStreamAsync(cancellationToken);
@@ -7959,10 +8227,25 @@ internal sealed partial class LocalPatGatewayHost
                     observer = null;
                 }
             }
-            await downstream.OutputStream.WriteAsync(prefetchedBytes, cancellationToken);
-            if (isEventStream)
+            if (sseOverloadRewriter != null && rewrittenChunkBuffer != null)
             {
-                await downstream.OutputStream.FlushAsync(cancellationToken);
+                rewrittenChunkBuffer.SetLength(0);
+                sseOverloadRewriter.ProcessChunk(prefetchedBytes.Span, rewrittenChunkBuffer);
+                if (rewrittenChunkBuffer.Length > 0)
+                {
+                    await downstream.OutputStream.WriteAsync(
+                        rewrittenChunkBuffer.GetBuffer().AsMemory(0, (int)rewrittenChunkBuffer.Length),
+                        cancellationToken);
+                    await downstream.OutputStream.FlushAsync(cancellationToken);
+                }
+            }
+            else
+            {
+                await downstream.OutputStream.WriteAsync(prefetchedBytes, cancellationToken);
+                if (isEventStream)
+                {
+                    await downstream.OutputStream.FlushAsync(cancellationToken);
+                }
             }
         }
         var buffer = new byte[64 * 1024];
@@ -8014,12 +8297,38 @@ internal sealed partial class LocalPatGatewayHost
                     observer = null;
                 }
             }
-            await downstream.OutputStream.WriteAsync(
-                buffer.AsMemory(0, read),
-                cancellationToken);
-            if (isEventStream)
+            if (sseOverloadRewriter != null && rewrittenChunkBuffer != null)
             {
-                await downstream.OutputStream.FlushAsync(cancellationToken);
+                rewrittenChunkBuffer.SetLength(0);
+                sseOverloadRewriter.ProcessChunk(buffer.AsSpan(0, read), rewrittenChunkBuffer);
+                if (rewrittenChunkBuffer.Length > 0)
+                {
+                    await downstream.OutputStream.WriteAsync(
+                        rewrittenChunkBuffer.GetBuffer().AsMemory(0, (int)rewrittenChunkBuffer.Length),
+                        cancellationToken);
+                    await downstream.OutputStream.FlushAsync(cancellationToken);
+                }
+            }
+            else
+            {
+                await downstream.OutputStream.WriteAsync(
+                    buffer.AsMemory(0, read),
+                    cancellationToken);
+                if (isEventStream)
+                {
+                    await downstream.OutputStream.FlushAsync(cancellationToken);
+                }
+            }
+        }
+        if (sseOverloadRewriter != null && rewrittenChunkBuffer != null)
+        {
+            rewrittenChunkBuffer.SetLength(0);
+            sseOverloadRewriter.FlushRemainder(rewrittenChunkBuffer);
+            if (rewrittenChunkBuffer.Length > 0)
+            {
+                await downstream.OutputStream.WriteAsync(
+                    rewrittenChunkBuffer.GetBuffer().AsMemory(0, (int)rewrittenChunkBuffer.Length),
+                    cancellationToken);
             }
         }
         if (sawSseStall)

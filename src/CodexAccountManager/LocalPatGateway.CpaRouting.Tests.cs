@@ -233,4 +233,214 @@ internal sealed partial class LocalPatGatewayHost
             var listener = new HttpListener(); listener.Prefixes.Add($"http://127.0.0.1:{port}/"); listener.Start(); return listener;
         }
     }
+
+    internal static async Task ValidateCapacityRelayGatewayAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "cam-cap-relay-test-" + Guid.NewGuid().ToString("N"));
+        var oldRoot = Environment.GetEnvironmentVariable("CODEX_ACCOUNT_MANAGER_HOME");
+        var oldShared = Environment.GetEnvironmentVariable("CODEX_ACCOUNT_MANAGER_SHARED_CODEX_HOME");
+        using var upstream = ListenLocal();
+        using var gateway = ListenLocal();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false });
+        LocalPatGatewayHost? host = null;
+        Task? pump = null;
+        var workers = new ConcurrentBag<Task>();
+        var callCounts = new ConcurrentDictionary<string, int>();
+        try
+        {
+            Directory.CreateDirectory(root);
+            Environment.SetEnvironmentVariable("CODEX_ACCOUNT_MANAGER_HOME", root);
+            Environment.SetEnvironmentVariable("CODEX_ACCOUNT_MANAGER_SHARED_CODEX_HOME", Path.Combine(root, "shared"));
+
+            var singleRelay = new AccountRecord
+            {
+                Name = "sub2api-main",
+                CodexHome = Path.Combine(root, "sub2api-main"),
+                RegistrationId = Guid.NewGuid().ToString("N"),
+                RegisteredAtUtc = DateTimeOffset.UtcNow,
+                AuthKind = AccountAuthKind.CompatibleApi,
+                ApiBaseUrl = upstream.Prefixes.Single().TrimEnd('/'),
+                ApiModel = "gpt-5.4"
+            };
+            Directory.CreateDirectory(singleRelay.CodexHome);
+            File.WriteAllText(
+                Path.Combine(singleRelay.CodexHome, "auth.json"),
+                JsonSerializer.Serialize(new { OPENAI_API_KEY = "sk-cap-relay-fixture" }));
+            File.WriteAllText(Path.Combine(root, "accounts.json"), JsonSerializer.Serialize(new[] { singleRelay }));
+
+            var settings = new AppSettings
+            {
+                AccountRotationEnabled = true,
+                CapacityRelayEnabled = true,
+                PatGatewayProxyAutoDetect = false,
+                AccountRotationStrategy = "fill-first"
+            };
+            AccountRotationConfiguration.SetPool(settings, [singleRelay], singleRelay, AccountRotationPool.Primary);
+            new ThemeService(root).SaveSettings(settings);
+
+            host = new LocalPatGatewayHost("X-Cap-Fixture", "1", new Uri(gateway.Prefixes.Single()).Port);
+            pump = Task.Run(async () =>
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    var ctx = await upstream.GetContextAsync().WaitAsync(stop.Token);
+                    workers.Add(RespondAsync(ctx));
+                }
+            });
+
+            // 1. Pre-commit HTTP 429 overload recovers on fast retry without cooling the account.
+            using (var resp1 = await SendModelAsync("http-429-overload", stream: false))
+            {
+                var body1 = await resp1.Content.ReadAsStringAsync(stop.Token);
+                if (resp1.StatusCode != HttpStatusCode.OK ||
+                    callCounts["http-429-overload"] != 3 ||
+                    host._cpaCooldownUntil.ContainsKey(QuotaAccountIdentity.CreateKey(singleRelay)) ||
+                    host._quotaSignalStore.ReadLatestPerAccount(DateTimeOffset.UtcNow).Count != 0)
+                {
+                    throw new InvalidOperationException("Capacity Relay failed HTTP 429 overload recovery or falsely cooled account: " + body1);
+                }
+            }
+
+            // 2. Pre-commit HTTP 200 SSE overload (after response.created) retries transparently and succeeds.
+            using (var resp2 = await SendModelAsync("sse-precommit-overload", stream: true))
+            {
+                var body2 = await resp2.Content.ReadAsStringAsync(stop.Token);
+                if (resp2.StatusCode != HttpStatusCode.OK ||
+                    callCounts["sse-precommit-overload"] != 2 ||
+                    !body2.Contains("Recovered stream!", StringComparison.Ordinal) ||
+                    body2.Contains("server_is_overloaded", StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException("Capacity Relay failed SSE pre-commit overload recovery: " + body2);
+                }
+            }
+
+            // 3. Exhausted HTTP overload caps Retry-After to 1s / 1000ms in headers and JSON body without cooling.
+            using (var resp3 = await SendModelAsync("always-overloaded-http", stream: false))
+            {
+                var body3 = await resp3.Content.ReadAsStringAsync(stop.Token);
+                if (resp3.StatusCode != HttpStatusCode.ServiceUnavailable ||
+                    callCounts["always-overloaded-http"] != CapacityRelayPolicy.DefaultMaxRetries + 1 ||
+                    !resp3.Headers.TryGetValues("Retry-After", out var ra) || ra.FirstOrDefault() != "1" ||
+                    !resp3.Headers.TryGetValues("Retry-After-Ms", out var rams) || rams.FirstOrDefault() != "1000" ||
+                    !body3.Contains("\"retry-after\":\"1\"", StringComparison.Ordinal) ||
+                    host._cpaCooldownUntil.ContainsKey(QuotaAccountIdentity.CreateKey(singleRelay)))
+                {
+                    throw new InvalidOperationException("Capacity Relay failed exhausted HTTP Retry-After capping: " + body3);
+                }
+            }
+
+            // 4. Midstream SSE overload (after substantive delta) does NOT retry, and caps terminal frame Retry-After to 1s.
+            using (var resp4 = await SendModelAsync("sse-midstream-overload", stream: true))
+            {
+                var body4 = await resp4.Content.ReadAsStringAsync(stop.Token);
+                if (resp4.StatusCode != HttpStatusCode.OK ||
+                    callCounts["sse-midstream-overload"] != 1 ||
+                    !body4.Contains("Partial output", StringComparison.Ordinal) ||
+                    !body4.Contains("\"retry-after\":\"1\"", StringComparison.Ordinal) ||
+                    !body4.Contains("\"retry-after-ms\":\"1000\"", StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException("Capacity Relay failed midstream SSE Retry-After injection: " + body4);
+                }
+            }
+
+            Console.WriteLine("Capacity Relay: HTTP/SSE pre-commit fast retry, zero false cooldown, and 1s Retry-After capping passed.");
+
+            async Task RespondAsync(HttpListenerContext ctx)
+            {
+                using var reader = new StreamReader(ctx.Request.InputStream);
+                using var doc = JsonDocument.Parse(await reader.ReadToEndAsync(stop.Token));
+                var scenario = doc.RootElement.GetProperty("input").GetString()!;
+                var n = callCounts.AddOrUpdate(scenario, 1, (_, prev) => prev + 1);
+
+                if (scenario == "http-429-overload")
+                {
+                    if (n <= 2)
+                    {
+                        ctx.Response.StatusCode = 429;
+                        ctx.Response.Headers["Retry-After"] = "60";
+                        ctx.Response.ContentType = "application/json";
+                        var err = Encoding.UTF8.GetBytes("{\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"Selected model is at capacity.\"}}");
+                        await ctx.Response.OutputStream.WriteAsync(err, stop.Token);
+                        ctx.Response.Close();
+                        return;
+                    }
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "application/json";
+                    var ok = Encoding.UTF8.GetBytes("{\"id\":\"resp_ok_1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[]}");
+                    await ctx.Response.OutputStream.WriteAsync(ok, stop.Token);
+                    ctx.Response.Close();
+                    return;
+                }
+
+                if (scenario == "sse-precommit-overload")
+                {
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "text/event-stream";
+                    var sse = n == 1
+                        ? "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}\n\n" +
+                          "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"At capacity\"}}}\n\n"
+                        : "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r2\"}}\n\n" +
+                          "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Recovered stream!\"}\n\n" +
+                          "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r2\",\"status\":\"completed\",\"output\":[]}}\n\n";
+                    await ctx.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(sse), stop.Token);
+                    ctx.Response.Close();
+                    return;
+                }
+
+                if (scenario == "always-overloaded-http")
+                {
+                    ctx.Response.StatusCode = 503;
+                    ctx.Response.Headers["Retry-After"] = "45";
+                    ctx.Response.ContentType = "application/json";
+                    var err = Encoding.UTF8.GetBytes("{\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"Servers are currently overloaded.\",\"headers\":{\"retry-after\":\"45\"}}}");
+                    await ctx.Response.OutputStream.WriteAsync(err, stop.Token);
+                    ctx.Response.Close();
+                    return;
+                }
+
+                if (scenario == "sse-midstream-overload")
+                {
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "text/event-stream";
+                    var sse = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r3\"}}\n\n" +
+                              "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial output\"}\n\n" +
+                              "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"Selected model is at capacity.\",\"headers\":{\"retry-after\":\"30\"}}}}\n\n";
+                    await ctx.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(sse), stop.Token);
+                    ctx.Response.Close();
+                }
+            }
+
+            async Task<HttpResponseMessage> SendModelAsync(string input, bool stream)
+            {
+                var handler = Task.Run(async () => await host.HandleAsync(
+                    await gateway.GetContextAsync().WaitAsync(stop.Token), gateway, stop));
+                using var req = new HttpRequestMessage(HttpMethod.Post, gateway.Prefixes.Single() + "backend-api/codex/responses");
+                req.Headers.Authorization = new("Bearer", "sk-cap-relay-fixture");
+                var payload = JsonSerializer.Serialize(new { model = "gpt-5.4", input, stream });
+                req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+                var resp = await client.SendAsync(req, stop.Token);
+                _ = await resp.Content.ReadAsByteArrayAsync(stop.Token);
+                await handler.WaitAsync(stop.Token);
+                return resp;
+            }
+        }
+        finally
+        {
+            stop.Cancel(); upstream.Stop(); gateway.Stop();
+            if (pump != null) { try { await pump; } catch (OperationCanceledException) { } catch (HttpListenerException) { } }
+            try { await Task.WhenAll(workers); } catch (OperationCanceledException) { }
+            host?.DisposeUpstreamClients();
+            Environment.SetEnvironmentVariable("CODEX_ACCOUNT_MANAGER_HOME", oldRoot);
+            Environment.SetEnvironmentVariable("CODEX_ACCOUNT_MANAGER_SHARED_CODEX_HOME", oldShared);
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+
+        static HttpListener ListenLocal()
+        {
+            var reservation = new TcpListener(IPAddress.Loopback, 0);
+            reservation.Start(); var port = ((IPEndPoint)reservation.LocalEndpoint).Port; reservation.Stop();
+            var listener = new HttpListener(); listener.Prefixes.Add($"http://127.0.0.1:{port}/"); listener.Start(); return listener;
+        }
+    }
 }

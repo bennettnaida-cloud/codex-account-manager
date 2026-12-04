@@ -96,7 +96,12 @@ public partial class Form1
             Math.Max(
                 MeasureFixedLabel("会话粘性", affinityMeasurementFont),
                 MeasureFixedLabel("粘性关闭", affinityMeasurementFont)));
-        var rightLabelWidth = Math.Max(stateWidth, affinityWidth);
+        var capacityRelayWidth = Math.Max(
+            112,
+            Math.Max(
+                MeasureFixedLabel("满载快重试", affinityMeasurementFont),
+                MeasureFixedLabel("快重试关闭", affinityMeasurementFont)));
+        var rightLabelWidth = Math.Max(stateWidth, Math.Max(affinityWidth, capacityRelayWidth));
         var rightColumnWidth = rightLabelWidth + labelToggleGap + toggleWidth;
         var titleWidth = MeasureFixedLabel("轮换状态", titleMeasurementFont);
         // A title and two fixed labels must never compete for the same pixels.  Use the
@@ -136,11 +141,13 @@ public partial class Form1
             cursorSummaryMeasurementFont,
             summaryTextWidth,
             26);
-        var switchTop = horizontal ? Scale(20) : cursorSummaryTop + cursorSummaryHeight + Scale(10);
-        var affinityTop = switchTop + toggleHeight + Scale(8);
+        var switchTop = horizontal ? Scale(16) : cursorSummaryTop + cursorSummaryHeight + Scale(10);
+        var capacityRelayTop = switchTop + toggleHeight + Scale(8);
+        var affinityTop = capacityRelayTop + toggleHeight + Scale(8);
+        var rightControlsBottom = affinityTop + toggleHeight + 16;
         var panelHeight = horizontal
-            ? Math.Max(122, Math.Max(cursorSummaryTop + cursorSummaryHeight + 18, affinityTop + toggleHeight + 16))
-            : affinityTop + toggleHeight + 16;
+            ? Math.Max(136, Math.Max(cursorSummaryTop + cursorSummaryHeight + 18, rightControlsBottom))
+            : rightControlsBottom;
         var panel = new RoundedPanel
         {
             Width = width,
@@ -247,6 +254,71 @@ public partial class Form1
         toggle.CheckedChanged += async (_, _) =>
             await SetAccountRotationEnabledFromUiAsync(toggle.Checked);
         panel.Controls.Add(toggle);
+
+        var capacityRelayEnabled = _appSettings.CapacityRelayEnabled;
+        var effectiveCapacityRelayWidth = Math.Min(capacityRelayWidth, effectiveRightLabelWidth);
+        var capacityRelayState = new Label
+        {
+            Text = capacityRelayEnabled ? "满载快重试" : "快重试关闭",
+            Left = horizontal
+                ? Math.Max(leftPadding, switchLeft - labelToggleGap - effectiveCapacityRelayWidth)
+                : rightLabelLeft,
+            Top = capacityRelayTop,
+            Width = effectiveCapacityRelayWidth,
+            Height = toggleHeight,
+            MinimumSize = new Size(effectiveCapacityRelayWidth, toggleHeight),
+            Font = UiFontCache.Get(Font.FontFamily, 8.7F, FontStyle.Bold),
+            TextAlign = horizontal ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft,
+            AutoEllipsis = false,
+            UseCompatibleTextRendering = true,
+            UseMnemonic = false
+        };
+        ThemeStyler.ApplyLabel(capacityRelayState, _palette, !capacityRelayEnabled);
+        panel.Controls.Add(capacityRelayState);
+
+        var capacityRelayToggle = new ModernToggleSwitch
+        {
+            Left = switchLeft,
+            Top = capacityRelayTop,
+            Width = toggleWidth,
+            Height = toggleHeight,
+            Text = string.Empty,
+            Checked = capacityRelayEnabled,
+            OnTrackColor = _palette.PrimaryColor,
+            OffTrackColor = UiDesign.Blend(_palette.DisabledColor, _palette.MutedTextColor, 0.16F),
+            KnobColor = _palette.CardColor,
+            TextColor = _palette.TextColor,
+            BorderColor = UiDesign.Blend(_palette.BorderColor, _palette.PrimaryColor, 0.30F),
+            BackColor = Color.Transparent,
+            AccessibleName = "开启满载快重试"
+        };
+        _toolTip.SetToolTip(
+            capacityRelayToggle,
+            "仅针对首包输出前的上游容量过载（server_is_overloaded、502/503/504/529 等）" +
+            "执行最多 6 次（0.3–1.2s）毫秒级快重试，不误触 60 秒冷却；" +
+            "耗尽或流中途过载时将 Retry-After 压缩为 1s，额度耗尽（usage_limit / insufficient_quota）不触发。");
+        capacityRelayToggle.CheckedChanged += (_, _) =>
+        {
+            var previous = _appSettings.CapacityRelayEnabled;
+            if (capacityRelayToggle.Checked == previous)
+            {
+                return;
+            }
+            _appSettings.CapacityRelayEnabled = capacityRelayToggle.Checked;
+            if (!TrySaveAppSettings(out var error))
+            {
+                _appSettings.CapacityRelayEnabled = previous;
+                capacityRelayToggle.Checked = previous;
+                _statusBox.Text = "满载快重试设置未保存：" + error;
+                return;
+            }
+            capacityRelayState.Text = capacityRelayToggle.Checked ? "满载快重试" : "快重试关闭";
+            ThemeStyler.ApplyLabel(capacityRelayState, _palette, !capacityRelayToggle.Checked);
+            _statusBox.Text = capacityRelayToggle.Checked
+                ? "已开启满载快重试（Capacity Relay）：首包前上游过载自动 0.3–1.2s 快重试且不误封冷却，Retry-After 封顶 1s。"
+                : "已关闭满载快重试；恢复标准上游错误处理策略。";
+        };
+        panel.Controls.Add(capacityRelayToggle);
 
         if (AccountRotationConfiguration.UsesCpaRouting(_appSettings))
         {
@@ -419,14 +491,13 @@ public partial class Form1
         bool filtered)
     {
         var accent = GetAccountRotationPoolColor(pool);
-        var countWidth = ScaleUi(filtered ? 88 : 74);
-        var countLeft = Math.Max(ScaleUi(210), width - countWidth - ScaleUi(14));
-        var headerHeight = ScaleUi(48);
+        var countWidth = filtered ? 84 : 70;
+        var countLeft = Math.Max(210, width - countWidth - 14);
         var panel = new RoundedPanel
         {
             Width = width,
-            Height = headerHeight,
-            Radius = ScaleUi(11),
+            Height = 46,
+            Radius = 11,
             BorderColor = GetFloatingCardBorderColor(accent, emphasized: true),
             BackColor = _palette.CardColor,
             SurfaceOpacity = GetFloatingCardOpacity(),
@@ -435,17 +506,17 @@ public partial class Form1
             AccentColor = accent,
             AccentWidth = 3,
             ShadowColor = GetFloatingCardShadowColor(),
-            Margin = new Padding(0, ScaleUi(2), 0, ScaleUi(8)),
+            Margin = new Padding(0, 2, 0, 8),
             AccessibleName = $"{title}，{totalCount} 个账号"
         };
 
         var titleLabel = new Label
         {
             Text = title,
-            Left = ScaleUi(20),
-            Top = ScaleUi(4),
-            Width = Math.Max(ScaleUi(140), Math.Min(ScaleUi(240), countLeft - ScaleUi(32))),
-            Height = headerHeight - ScaleUi(8),
+            Left = 20,
+            Top = 5,
+            Width = Math.Max(140, Math.Min(230, countLeft - 32)),
+            Height = 40,
             Font = UiFontCache.Get(Font.FontFamily, 9.6F, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleLeft,
             UseMnemonic = false
@@ -453,17 +524,16 @@ public partial class Form1
         ThemeStyler.ApplyLabel(titleLabel, _palette);
         panel.Controls.Add(titleLabel);
 
-        if (pool != AccountRotationPool.None && width >= ScaleUi(620))
+        if (pool != AccountRotationPool.None && width >= 620)
         {
             var cursorName = ResolveAccountRotationCursorName(cursorAccountKey);
-            var cursorLeft = titleLabel.Right + ScaleUi(12);
             var cursor = new Label
             {
                 Text = $"上次：{cursorName}",
-                Left = cursorLeft,
-                Top = ScaleUi(6),
-                Width = Math.Max(ScaleUi(90), countLeft - cursorLeft - ScaleUi(12)),
-                Height = headerHeight - ScaleUi(12),
+                Left = 250,
+                Top = 8,
+                Width = Math.Max(100, countLeft - 262),
+                Height = 34,
                 Font = UiFontCache.Get(Font.FontFamily, 8.4F),
                 TextAlign = ContentAlignment.MiddleRight,
                 AutoEllipsis = true,
@@ -475,39 +545,37 @@ public partial class Form1
         }
 
         var countText = filtered ? $"{visibleCount}/{totalCount}" : $"{totalCount} 个";
-        var badgeHeight = ScaleUi(28);
         var count = MakeBadge(
             countText,
             countLeft,
-            (headerHeight - badgeHeight) / 2,
+            11,
             Color.FromArgb(24, accent),
             accent);
         count.Width = countWidth;
-        count.Height = badgeHeight;
+        count.Height = 28;
         panel.Controls.Add(count);
         return panel;
     }
 
     private Control CreateAccountRotationEmptyRow(int width, string text)
     {
-        var rowHeight = ScaleUi(62);
         var panel = new RoundedPanel
         {
             Width = width,
-            Height = rowHeight,
-            Radius = ScaleUi(12),
+            Height = 62,
+            Radius = 12,
             BorderColor = _palette.BorderColor,
             BackColor = _palette.SurfaceAltColor,
             SurfaceOpacity = GetFloatingCardOpacity(),
-            Margin = new Padding(0, 0, 0, ScaleUi(12))
+            Margin = new Padding(0, 0, 0, 12)
         };
         var label = new Label
         {
             Text = text,
-            Left = ScaleUi(22),
-            Top = ScaleUi(10),
-            Width = Math.Max(ScaleUi(160), width - ScaleUi(44)),
-            Height = rowHeight - ScaleUi(20),
+            Left = 22,
+            Top = 10,
+            Width = Math.Max(160, width - 44),
+            Height = 40,
             Font = UiFontCache.Get(Font.FontFamily, 8.8F),
             TextAlign = ContentAlignment.MiddleLeft,
             UseMnemonic = false
@@ -525,15 +593,14 @@ public partial class Form1
         int width,
         AccountUsageSummary? quotaUsage)
     {
-        var horizontal = width >= ScaleUi(AccountRotationHorizontalMinWidth);
+        var horizontal = width >= AccountRotationHorizontalMinWidth;
         var accent = GetAccountRotationPoolColor(pool);
-        var btnHeight = ScaleUi(42);
 
         var row = new RoundedPanel
         {
             Width = width,
-            Height = horizontal ? ScaleUi(94) : ScaleUi(188),
-            Radius = ScaleUi(14),
+            Height = horizontal ? 94 : 188,
+            Radius = 14,
             BorderColor = GetFloatingCardBorderColor(
                 IsCurrentAccount(account) ? _palette.SuccessColor : accent,
                 emphasized: IsCurrentAccount(account)),
@@ -544,41 +611,41 @@ public partial class Form1
             AccentColor = accent,
             AccentWidth = 3,
             ShadowColor = GetFloatingCardShadowColor(emphasized: IsCurrentAccount(account)),
-            Margin = new Padding(0, 0, 0, ScaleUi(10)),
+            Margin = new Padding(0, 0, 0, 10),
             AccessibleName = $"{account.Name}，{GetAccountRotationPoolLabel(pool)}"
         };
 
         var orderBadge = MakeBadge(
             pool == AccountRotationPool.None ? "—" : $"#{index + 1}",
-            ScaleUi(20),
-            ScaleUi(15),
+            20,
+            15,
             Color.FromArgb(24, accent),
             accent);
-        orderBadge.Width = ScaleUi(48);
-        orderBadge.Height = ScaleUi(30);
+        orderBadge.Width = 46;
+        orderBadge.Height = 30;
         row.Controls.Add(orderBadge);
 
-        var arrowWidth = ScaleUi(42);
-        var gap = ScaleUi(8);
-        var noneButtonWidth = ScaleUi(92);
-        var activeButtonWidth = ScaleUi(124);
+        var arrowWidth = 42;
+        var gap = 8;
+        var noneButtonWidth = 92;
+        var activeButtonWidth = 124;
         var measuredPoolWidth = MeasureAccountRotationPoolActionWidth();
         var poolButtonWidth = horizontal
-            ? Math.Max(ScaleUi(176), measuredPoolWidth)
-            : Math.Max(ScaleUi(150), measuredPoolWidth);
+            ? Math.Max(176, measuredPoolWidth)
+            : Math.Max(150, measuredPoolWidth);
         var controlsWidth = activeButtonWidth + poolButtonWidth + noneButtonWidth +
                             (arrowWidth * 2) + (gap * 4);
-        var maxControlsWidth = Math.Max(220, width - ScaleUi(44));
+        var maxControlsWidth = Math.Max(220, width - 44);
         if (!horizontal && controlsWidth > maxControlsWidth)
         {
             var fixedOther = activeButtonWidth + noneButtonWidth + (arrowWidth * 2) + (gap * 4);
-            if (maxControlsWidth - fixedOther >= ScaleUi(116))
+            if (maxControlsWidth - fixedOther >= 116)
             {
                 poolButtonWidth = maxControlsWidth - fixedOther;
             }
             else
             {
-                gap = Math.Max(4, ScaleUi(6));
+                gap = 6;
                 var scaleFactor = (double)(maxControlsWidth - (gap * 4)) /
                                   Math.Max(1, activeButtonWidth + poolButtonWidth + noneButtonWidth + (arrowWidth * 2));
                 arrowWidth = Math.Max(30, (int)Math.Floor(arrowWidth * scaleFactor));
@@ -592,17 +659,16 @@ public partial class Form1
                             (arrowWidth * 2) + (gap * 4);
         }
         var actionWidth = controlsWidth;
-        var textLeft = orderBadge.Right + ScaleUi(12);
         var summaryWidth = horizontal
-            ? Math.Max(180, width - textLeft - actionWidth - ScaleUi(26))
-            : Math.Max(160, width - textLeft - ScaleUi(20));
+            ? Math.Max(180, width - 94 - actionWidth - 26)
+            : Math.Max(160, width - 98);
         var name = new Label
         {
             Text = account.Name,
-            Left = textLeft,
-            Top = ScaleUi(10),
+            Left = 78,
+            Top = 10,
             Width = summaryWidth,
-            Height = ScaleUi(34),
+            Height = 34,
             Font = UiFontCache.Get(Font.FontFamily, 9.7F, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = true,
@@ -614,10 +680,10 @@ public partial class Form1
         var detail = new Label
         {
             Text = BuildAccountRotationAccountDetail(account, quotaUsage),
-            Left = textLeft,
-            Top = name.Bottom,
+            Left = 78,
+            Top = 44,
             Width = summaryWidth,
-            Height = ScaleUi(42),
+            Height = 42,
             Font = UiFontCache.Get(Font.FontFamily, 8.4F),
             TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = false,
@@ -631,11 +697,11 @@ public partial class Form1
         _accountRotationRows[accountKey] = row;
 
         var controlsLeft = horizontal
-            ? width - ScaleUi(22) - controlsWidth
-            : Math.Max(ScaleUi(22), (width - controlsWidth) / 2);
+            ? width - 22 - controlsWidth
+            : Math.Max(22, (width - controlsWidth) / 2);
         var controlsTop = horizontal
-            ? Math.Max(ScaleUi(20), (row.Height - btnHeight) / 2)
-            : detail.Bottom + ScaleUi(10);
+            ? Math.Max(26, (row.Height - 42) / 2)
+            : 132;
 
         var activeButton = MakeActionButton(
             "主动切换",
@@ -643,7 +709,7 @@ public partial class Form1
             controlsTop,
             activeButtonWidth,
             primary: IsCurrentAccount(account));
-        activeButton.Height = btnHeight;
+        activeButton.Height = 42;
         var canActivelyRotate = !IsCurrentAccount(account) &&
                                 pool != AccountRotationPool.None &&
                                 AccountRotationConfiguration.IsEnabled(_appSettings) &&
@@ -676,7 +742,7 @@ public partial class Form1
             controlsTop,
             poolButtonWidth,
             primary: pool != AccountRotationPool.Backup);
-        poolButton.Height = btnHeight;
+        poolButton.Height = 42;
         poolButton.AccessibleName =
             $"将 {account.Name} 切换到{GetAccountRotationPoolLabel(poolToggleTarget)}";
         _toolTip.SetToolTip(poolButton, pool == AccountRotationPool.None
@@ -694,7 +760,7 @@ public partial class Form1
             controlsTop,
             noneButtonWidth,
             primary: false);
-        noneButton.Height = btnHeight;
+        noneButton.Height = 42;
         noneButton.Enabled = pool != AccountRotationPool.None;
         noneButton.AccessibleName = pool == AccountRotationPool.None
             ? $"{account.Name} 当前不参与账号轮换"
@@ -718,7 +784,6 @@ public partial class Form1
             arrowWidth,
             "上移",
             canMove && index > 0);
-        up.Height = btnHeight;
         up.Click += (_, _) => MoveAccountRotationAccount(account, -1);
         row.Controls.Add(up);
 
@@ -729,7 +794,6 @@ public partial class Form1
             arrowWidth,
             "下移",
             canMove && index >= 0 && index < count - 1);
-        down.Height = btnHeight;
         down.Click += (_, _) => MoveAccountRotationAccount(account, 1);
         row.Controls.Add(down);
 
@@ -743,14 +807,11 @@ public partial class Form1
             row.SuspendLayout();
             try
             {
-                name.Height = Math.Max(ScaleUi(34), name.GetPreferredSize(new Size(name.Width, 0)).Height);
+                name.Height = Math.Max(34, name.GetPreferredSize(new Size(name.Width, 0)).Height);
                 detail.Top = name.Bottom;
-                detail.Height = Math.Max(ScaleUi(42), detail.GetPreferredSize(new Size(detail.Width, 0)).Height + ScaleUi(8));
-                var bottomPad = Math.Max(12, ScaleUi(14));
-                row.Height = horizontal
-                    ? Math.Max(ScaleUi(94), Math.Max(detail.Bottom + bottomPad, btnHeight + ScaleUi(24)))
-                    : Math.Max(ScaleUi(188), detail.Bottom + ScaleUi(10) + btnHeight + bottomPad);
-                var top = horizontal ? (row.Height - btnHeight) / 2 : detail.Bottom + ScaleUi(10);
+                detail.Height = Math.Max(42, detail.GetPreferredSize(new Size(detail.Width, 0)).Height + 8);
+                row.Height = horizontal ? Math.Max(94, detail.Bottom + 12) : Math.Max(188, detail.Bottom + 62);
+                var top = horizontal ? (row.Height - 42) / 2 : detail.Bottom + 10;
                 foreach (var button in row.Controls.OfType<Button>()) button.Top = top;
             }
             finally

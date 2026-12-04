@@ -102,6 +102,7 @@ function Assert-CleanAppSettingsContent {
         'PatGatewayProxyAutoDetect',
         'PatGatewayProxyScheme',
         'PatGatewayEnabled',
+        'CapacityRelayEnabled',
         'PatAutoRotationEnabled',
         'PatAutoRotationUsedPercentThreshold',
         'AccountRotationEnabled',
@@ -143,6 +144,7 @@ function Assert-CleanAppSettingsContent {
     $patGatewayProxyAutoDetect = [bool]$settings.PSObject.Properties['PatGatewayProxyAutoDetect'].Value
     $patGatewayProxyScheme = [string]$settings.PSObject.Properties['PatGatewayProxyScheme'].Value
     $patGatewayEnabled = [bool]$settings.PSObject.Properties['PatGatewayEnabled'].Value
+    $capacityRelayEnabled = [bool]$settings.PSObject.Properties['CapacityRelayEnabled'].Value
     $patAutoRotationEnabled = [bool]$settings.PSObject.Properties['PatAutoRotationEnabled'].Value
     $patAutoRotationUsedPercentThreshold = [double]$settings.PSObject.Properties['PatAutoRotationUsedPercentThreshold'].Value
     $accountRotationEnabled = [bool]$settings.PSObject.Properties['AccountRotationEnabled'].Value
@@ -171,6 +173,7 @@ function Assert-CleanAppSettingsContent {
         -not $patGatewayProxyAutoDetect -or
         $patGatewayProxyScheme -ne 'http' -or
         -not $patGatewayEnabled -or
+        $capacityRelayEnabled -or
         -not $patAutoRotationEnabled -or
         [Math]::Abs($patAutoRotationUsedPercentThreshold - 98.0) -gt 0.001 -or
         -not $accountRotationEnabled -or

@@ -89,22 +89,24 @@ public partial class Form1
         foreach (var scale in new[] { 1F, 1.5F, 1.75F, 2F })
         foreach (var width in new[] { 360, 640, 1450 })
         foreach (var enabled in new[] { false, true })
+        foreach (var capacityRelay in new[] { false, true })
         foreach (var strategy in new[] { "fill-first", "failover" })
         {
             form._appSettings.AccountRotationEnabled = enabled;
             form._appSettings.PatAutoRotationEnabled = enabled;
+            form._appSettings.CapacityRelayEnabled = capacityRelay;
             form._appSettings.AccountRotationStrategy = strategy;
             using var panel = form.CreateAccountRotationSummary(width, scale);
             foreach (var toggle in panel.Controls.OfType<ModernToggleSwitch>())
             {
                 if (!panel.ClientRectangle.Contains(toggle.Bounds) ||
                     panel.Controls.OfType<Label>().Any(label => label.Bounds.IntersectsWith(toggle.Bounds)))
-                    throw new InvalidOperationException($"Rotation switch overlaps text at width={width}, scale={scale}.");
+                    throw new InvalidOperationException($"Rotation switch overlaps text at width={width}, scale={scale}, capacityRelay={capacityRelay}.");
             }
             using var bitmap = new Bitmap(panel.Width, panel.Height);
             panel.DrawToBitmap(bitmap, panel.ClientRectangle);
             if (Environment.GetEnvironmentVariable("CAM_ROTATION_SUMMARY_PREVIEW") is { Length: > 0 } directory &&
-                width == 1450 && scale == 1.75F && strategy == "fill-first")
+                width == 1450 && scale == 1.75F && strategy == "fill-first" && capacityRelay == enabled)
             {
                 Directory.CreateDirectory(directory);
                 bitmap.Save(Path.Combine(directory, enabled ? "rotation-on.png" : "rotation-off.png"));
