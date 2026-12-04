@@ -205,9 +205,10 @@ function forwardedRequestHeaders(incoming, credential, identity) {
   for (const [rawName, rawValue] of Object.entries(incoming.headers || {})) {
     const name = rawName.toLowerCase();
     if (name === 'authorization' || name === 'chatgpt-account-id' || name === 'x-openai-fedramp' ||
-        name === 'content-type' || name.startsWith('x-codex-account-manager-')) continue;
-    if (!FORWARDED_HEADERS.has(name) && !name.startsWith('x-codex-') &&
-        !name.startsWith('x-openai-') && !name.startsWith('x-oai-')) continue;
+        name === 'openai-organization' || name === 'openai-project' ||
+        name === 'content-type' || name.startsWith('x-codex-account-manager-') ||
+        name.startsWith('x-openai-') || name.startsWith('x-oai-')) continue;
+    if (!FORWARDED_HEADERS.has(name) && !name.startsWith('x-codex-')) continue;
     const value = Array.isArray(rawValue) ? rawValue.join(', ') : String(rawValue || '');
     if (value) headers.set(name, value);
   }
@@ -220,7 +221,10 @@ function forwardedRequestHeaders(incoming, credential, identity) {
   if (!String(headers.get('originator') || '').toLowerCase().startsWith('codex_')) {
     headers.set('originator', DEFAULT_ORIGINATOR);
   }
-  if (!String(headers.get('user-agent') || '').toLowerCase().startsWith('codex')) {
+  const incomingUa = String(headers.get('user-agent') || '');
+  const uaVersionMatch = incomingUa.match(/^codex(?:_cli_rs|_exec|_app_rs| desktop)?\/(\d+\.\d+\.\d+)/i);
+  if (!incomingUa.toLowerCase().startsWith('codex') ||
+      (uaVersionMatch && !versionAtLeast(uaVersionMatch[1], REQUIRED_CODEX_VERSION))) {
     headers.set('user-agent', DEFAULT_USER_AGENT);
   }
   if (!versionAtLeast(headers.get('version'), REQUIRED_CODEX_VERSION)) {
@@ -481,8 +485,8 @@ class LocalPatGateway {
     }
     try {
       await pipeline(Readable.fromWeb(upstream.body), response);
-    } catch (error) {
-      if (!controller.signal.aborted) response.destroy(error);
+    } catch {
+      if (!controller.signal.aborted && !response.destroyed) response.destroy();
     }
   }
 

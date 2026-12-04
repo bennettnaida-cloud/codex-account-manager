@@ -2460,7 +2460,7 @@ if ($settingsSource -notmatch 'string\? BackgroundImagePath' -or
     $customCodexThemeDialogSource -notmatch '_chooseBackgroundButton\.Text\s*=' -or
     $customCodexThemeDialogSource -notmatch '_backgroundThumbnail' -or
     $customCodexThemeDialogSource -notmatch '16\s*\*\s*1024\s*\*\s*1024' -or
-    $customCodexThemeDialogSource -notmatch 'SetBackgroundImage\(_backgroundImagePath\)' -or
+    $customCodexThemeDialogSource -notmatch 'SetBackground(?:Image|Bitmap)\(' -or
     $formSource -notmatch '_appSettings\.CustomCodexTheme\.BackgroundImagePath' -or
     $dreamSkinServiceSource -notmatch 'SaveManagedCustomBackground' -or
     $dreamSkinServiceSource -notmatch '"custom-assets"' -or
@@ -3412,7 +3412,7 @@ $globalPackagedCandidateIndex = if ($globalCliResolverMethod.Success) {
     $globalCliResolverMethod.Value.IndexOf('GetCandidateManagerRoots()', [StringComparison]::Ordinal)
 }
 else { -1 }
-if ($buildLatestWorkflowSource -notmatch "@openai/codex@0\.153\.4" -or
+if ($buildLatestWorkflowSource -notmatch "@openai/codex@0\.163\.0" -or
     -not $threadSectionCliResolverMethod.Success -or
     $threadSectionPackagedCandidateIndex -lt 0 -or
     $threadSectionDesktopCandidateIndex -le $threadSectionPackagedCandidateIndex -or

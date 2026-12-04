@@ -308,6 +308,7 @@ public partial class Form1 : Form
     private readonly ConstrainedToolTip _toolTip = new();
     private readonly System.Windows.Forms.Timer _quotaRefreshTimer = new();
     private readonly System.Windows.Forms.Timer _layoutRefreshTimer = new() { Interval = 120 };
+    private readonly System.Windows.Forms.Timer _searchDebounceTimer = new() { Interval = 120 };
     private FileSystemWatcher? _usageLogWatcher;
     private FileSystemWatcher? _chatSectionStateWatcher;
     private FileSystemWatcher? _chatSectionIdentityWatcher;
@@ -745,7 +746,7 @@ public partial class Form1 : Form
         MinimumSize = new Size(800, 600);
         Size = new Size(920, 620);
         WindowState = FormWindowState.Normal;
-        Font = new Font("Microsoft YaHei UI", 9.25F);
+        Font = UiFontCache.Get("Microsoft YaHei UI", 9.25F);
         BackColor = _palette.FormBackColor;
         DoubleBuffered = true;
         SetStyle(
@@ -811,7 +812,7 @@ public partial class Form1 : Form
 
         _currentVersionLabel.Text = $"当前版本 {AppUpdateService.DisplayVersion}";
         _currentVersionLabel.SetBounds(62, 8, 182, 44);
-        _currentVersionLabel.Font = new Font(Font.FontFamily, 8.3F, FontStyle.Regular);
+        _currentVersionLabel.Font = UiFontCache.Get(Font.FontFamily, 8.3F, FontStyle.Regular);
         _currentVersionLabel.TextAlign = ContentAlignment.MiddleLeft;
         _currentVersionLabel.Name = "CurrentVersionLabel";
         _currentVersionLabel.Padding = Padding.Empty;
@@ -843,7 +844,7 @@ public partial class Form1 : Form
         sidebar.Controls.Add(_proxyManagementNavButton);
 
         _themeModePicker.SetBounds(0, 0, 360, 46);
-        _themeModePicker.Font = new Font(Font.FontFamily, 9F);
+        _themeModePicker.Font = UiFontCache.Get(Font.FontFamily, 9F);
         _themeModePicker.SetItems(ThemeOptions.Select(option => option.Label));
         _themeModePicker.SelectedIndex = Array.FindIndex(
             ThemeOptions,
@@ -877,7 +878,7 @@ public partial class Form1 : Form
             Top = 0,
             Width = 228,
             Height = 28,
-            Font = new Font(Font.FontFamily, 9F, FontStyle.Regular),
+            Font = UiFontCache.Get(Font.FontFamily, 9F, FontStyle.Regular),
             TextAlign = ContentAlignment.MiddleLeft,
             Name = "ThemeLabel",
             Padding = new Padding(4, 0, 4, 0),
@@ -968,7 +969,7 @@ public partial class Form1 : Form
         _headerTitle.Top = 10;
         _headerTitle.Width = 420;
         _headerTitle.Height = 26;
-        _headerTitle.Font = new Font(Font.FontFamily, 12.6F, FontStyle.Bold);
+        _headerTitle.Font = UiFontCache.Get(Font.FontFamily, 12.6F, FontStyle.Bold);
         _headerTitle.TextAlign = ContentAlignment.MiddleLeft;
         _headerTitle.AutoEllipsis = true;
         _headerTitle.AutoSize = false;
@@ -982,7 +983,7 @@ public partial class Form1 : Form
         _headerSubtitle.Top = 38;
         _headerSubtitle.Width = 420;
         _headerSubtitle.Height = 20;
-        _headerSubtitle.Font = new Font(Font.FontFamily, 8.4F);
+        _headerSubtitle.Font = UiFontCache.Get(Font.FontFamily, 8.4F);
         _headerSubtitle.AutoEllipsis = true;
         _headerSubtitle.AutoSize = false;
         _headerSubtitle.UseMnemonic = false;
@@ -998,8 +999,22 @@ public partial class Form1 : Form
         _searchBox.Top = 0;
         _searchBox.Width = 260;
         _searchBox.AutoSize = true;
-        _searchBox.Font = new Font(Font.FontFamily, 9.0F);
+        _searchBox.Font = UiFontCache.Get(Font.FontFamily, 9.0F);
         _searchBox.Margin = Padding.Empty;
+        _searchDebounceTimer.Tick += (_, _) =>
+        {
+            _searchDebounceTimer.Stop();
+            if (_formClosed || IsDisposed || _suppressSearchRender)
+            {
+                return;
+            }
+            _showAccountDetail = false;
+            if (_activeView == WorkspaceView.UnifiedHistory)
+            {
+                ResetUnifiedHistoryGroupPagination();
+            }
+            RenderCards();
+        };
         _searchBox.TextChanged += (_, _) =>
         {
             if (_suppressSearchRender)
@@ -1007,12 +1022,19 @@ public partial class Form1 : Form
                 return;
             }
 
-            _showAccountDetail = false;
-            if (_activeView == WorkspaceView.UnifiedHistory)
+            _searchDebounceTimer.Stop();
+            if (string.IsNullOrEmpty(_searchBox.Text))
             {
-                ResetUnifiedHistoryGroupPagination();
+                _showAccountDetail = false;
+                if (_activeView == WorkspaceView.UnifiedHistory)
+                {
+                    ResetUnifiedHistoryGroupPagination();
+                }
+                RenderCards();
+                return;
             }
-            RenderCards();
+
+            _searchDebounceTimer.Start();
         };
         _searchShell = new ModernInputShell(_searchBox, showSearchGlyph: true)
         {
@@ -1039,7 +1061,7 @@ public partial class Form1 : Form
         _bulkQuotaTestButton.Tag = "primary";
         _bulkQuotaTestButton.Padding = new Padding(16, 0, 16, 0);
         _bulkQuotaTestButton.Radius = 13;
-        _bulkQuotaTestButton.Font = new Font(Font.FontFamily, 9.4F, FontStyle.Bold);
+        _bulkQuotaTestButton.Font = UiFontCache.Get(Font.FontFamily, 9.4F, FontStyle.Bold);
         _bulkQuotaTestButton.MinimumFontSize = 8.2F;
         _bulkQuotaTestButton.AutoShrinkText = true;
         _bulkQuotaTestButton.AllowMultilineText = false;
@@ -1169,6 +1191,7 @@ public partial class Form1 : Form
             }
             _quotaRefreshTimer.Dispose();
             _layoutRefreshTimer.Dispose();
+            _searchDebounceTimer.Dispose();
             _usageLogWatcher?.Dispose();
             _chatSectionStateWatcher?.Dispose();
             _chatSectionStateWatcher = null;
@@ -1210,12 +1233,17 @@ public partial class Form1 : Form
         _statusBox.Height = CompactStatusBarHeight;
         _statusBox.AutoEllipsis = false;
         _statusBox.UseCompatibleTextRendering = true;
-        _statusBox.Padding = new Padding(22, 2, 22, 2);
+        _statusBox.Padding = new Padding(34, 2, 22, 2);
         _statusBox.TextAlign = ContentAlignment.MiddleLeft;
-        _statusBox.Font = new Font(Font.FontFamily, 8.4F);
+        _statusBox.Font = UiFontCache.Get(Font.FontFamily, 8.4F);
         _statusBox.BackColor = Color.Transparent;
         _statusBox.Text = "就绪";
-        _statusBox.TextChanged += (_, _) => UpdateStatusBarLayout();
+        _statusBox.TextChanged += (_, _) =>
+        {
+            UpdateStatusBarLayout();
+            statusBarPanel.Invalidate();
+        };
+        statusBarPanel.Paint += (_, paintArgs) => PaintStatusBarIndicator(paintArgs.Graphics, statusBarPanel.ClientRectangle);
         statusBarPanel.Controls.Add(_statusBox);
         contentLayout.Controls.Add(statusBarPanel, 0, 2);
 
@@ -1488,6 +1516,113 @@ public partial class Form1 : Form
         }
     }
 
+    private float DpiScaleFactor => Math.Max(1F, DeviceDpi / 96F);
+
+    private int ScaleUi(int logicalPixels) =>
+        Math.Max(1, (int)Math.Round(logicalPixels * DpiScaleFactor));
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    internal void RestoreAndActivateWindow()
+    {
+        if (_formClosed || IsDisposed)
+        {
+            return;
+        }
+
+        const int SwRestore = 9;
+        if (!Visible)
+        {
+            Show();
+        }
+        if (WindowState == FormWindowState.Minimized)
+        {
+            if (IsHandleCreated)
+            {
+                ShowWindow(Handle, SwRestore);
+            }
+            WindowState = FormWindowState.Normal;
+        }
+        Activate();
+        BringToFront();
+        if (IsHandleCreated)
+        {
+            SetForegroundWindow(Handle);
+        }
+    }
+
+    private void PaintStatusBarIndicator(Graphics graphics, Rectangle barBounds)
+    {
+        if (barBounds.Width <= 24 || barBounds.Height <= 8)
+        {
+            return;
+        }
+
+        var text = _statusBox.Text ?? string.Empty;
+        Color dotColor;
+        if (text.Contains("失败", StringComparison.Ordinal) ||
+            text.Contains("错误", StringComparison.Ordinal) ||
+            text.Contains("异常", StringComparison.Ordinal) ||
+            text.Contains("无法", StringComparison.Ordinal) ||
+            text.Contains("拒绝", StringComparison.Ordinal) ||
+            text.Contains("超时", StringComparison.Ordinal))
+        {
+            dotColor = _palette.DangerColor;
+        }
+        else if (text.Contains("未确认", StringComparison.Ordinal) ||
+                 text.Contains("冷却", StringComparison.Ordinal) ||
+                 text.Contains("提示", StringComparison.Ordinal) ||
+                 text.Contains("注意", StringComparison.Ordinal) ||
+                 text.Contains("保留", StringComparison.Ordinal))
+        {
+            dotColor = _palette.WarningColor;
+        }
+        else if (text.Contains("正在", StringComparison.Ordinal) ||
+                 text.Contains("测试", StringComparison.Ordinal) ||
+                 text.Contains("检查", StringComparison.Ordinal) ||
+                 text.Contains("刷新", StringComparison.Ordinal) ||
+                 text.Contains("同步", StringComparison.Ordinal) ||
+                 text.Contains("准备", StringComparison.Ordinal) ||
+                 text.Contains("启动中", StringComparison.Ordinal))
+        {
+            dotColor = _palette.AccentColor;
+        }
+        else if (text.Contains("已", StringComparison.Ordinal) ||
+                 text.Contains("完成", StringComparison.Ordinal) ||
+                 text.Contains("成功", StringComparison.Ordinal) ||
+                 text.Contains("正常", StringComparison.Ordinal))
+        {
+            dotColor = _palette.SuccessColor;
+        }
+        else
+        {
+            dotColor = UiDesign.Blend(_palette.SuccessColor, _palette.MutedTextColor, 0.35F);
+        }
+
+        var scale = DpiScaleFactor;
+        var diameter = Math.Max(6F, 6.8F * scale);
+        var cx = 18F * scale;
+        var cy = barBounds.Height / 2F;
+        var prevSmoothing = graphics.SmoothingMode;
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        try
+        {
+            using var haloBrush = new SolidBrush(Color.FromArgb(46, dotColor));
+            var halo = diameter + (4.4F * scale);
+            graphics.FillEllipse(haloBrush, cx - (halo / 2F), cy - (halo / 2F), halo, halo);
+            using var coreBrush = new SolidBrush(dotColor);
+            graphics.FillEllipse(coreBrush, cx - (diameter / 2F), cy - (diameter / 2F), diameter, diameter);
+        }
+        finally
+        {
+            graphics.SmoothingMode = prevSmoothing;
+        }
+    }
+
     private void UpdateSidebarFooterLayout()
     {
         if (_sidebarFooter == null ||
@@ -1499,22 +1634,65 @@ public partial class Form1 : Form
 
         var footer = _sidebarFooter;
         var sidebar = footer.Parent;
+        var scale = DpiScaleFactor;
         var hasUpdate = _updateAvailableButton.Visible;
-        footer.Height = hasUpdate ? 122 : 92;
+        var updateBtnHeight = Math.Max(36, (int)Math.Round(38 * scale));
+        var labelHeight = Math.Max(22, (int)Math.Round(24 * scale));
+        var pickerHeight = Math.Max(38, (int)Math.Round(40 * scale));
+        var gapSmall = Math.Max(3, (int)Math.Round(4 * scale));
+        footer.Height = hasUpdate
+            ? updateBtnHeight + gapSmall + labelHeight + gapSmall + pickerHeight
+            : labelHeight + gapSmall + pickerHeight;
 
-        var width = Math.Max(160, footer.ClientSize.Width);
-        _updateAvailableButton.SetBounds(0, 0, width, 40);
-        var labelTop = hasUpdate ? 44 : 0;
-        _managerAppearanceLabel.SetBounds(2, labelTop, Math.Max(120, width - 4), 28);
-        _themeModePicker.SetBounds(0, hasUpdate ? 76 : 34, width, 42);
-
-        // Reuse the already DPI-scaled navigation geometry. Scaling these constants a
-        // second time made the footer narrower than the buttons at 200% DPI and turned
-        // short names such as “深海夜色” into an unnecessary ellipsis.
         var sideInset = _systemConfigNavButton.Left;
-        var bottomInset = Math.Max(8, sidebar.Padding.Bottom);
-        var navGap = Math.Max(8, sidebar.Padding.Bottom * 2 / 3);
         var footerWidth = Math.Max(160, _systemConfigNavButton.Width);
+        _updateAvailableButton.SetBounds(0, 0, footerWidth, updateBtnHeight);
+        var labelTop = hasUpdate ? updateBtnHeight + gapSmall : 0;
+        _managerAppearanceLabel.SetBounds(2, labelTop, Math.Max(120, footerWidth - 4), labelHeight);
+        _themeModePicker.SetBounds(0, labelTop + labelHeight + gapSmall, footerWidth, pickerHeight);
+
+        var bottomInset = Math.Max((int)Math.Round(8 * scale), sidebar.Padding.Bottom * 2 / 3);
+        var navGap = Math.Max((int)Math.Round(6 * scale), sidebar.Padding.Bottom / 2);
+
+        // Compact window guard: when vertical space is tight (e.g. 800x600 minimum window
+        // while the update button is also visible), gently tighten the 9 sidebar navigation
+        // buttons so the appearance picker at the bottom is never clipped off-screen.
+        Button[] navButtons =
+        [
+            _addAccountNavButton,
+            _accountSwitchNavButton,
+            _unifiedHistoryNavButton,
+            _statusCheckNavButton,
+            _quotaUsageNavButton,
+            _accountRotationNavButton,
+            _themeSettingsNavButton,
+            _systemConfigNavButton,
+            _proxyManagementNavButton
+        ];
+        var standardFirstTop = (int)Math.Round(58 * scale);
+        var standardBtnHeight = Math.Max(34, (int)Math.Round(40 * scale));
+        var standardStep = (int)Math.Round(44 * scale);
+        var availableNavBottom = sidebar.ClientSize.Height - footer.Height - bottomInset - navGap;
+        var requiredStandardBottom = standardFirstTop + ((navButtons.Length - 1) * standardStep) + standardBtnHeight;
+        if (sidebar.ClientSize.Height > 0 && availableNavBottom < requiredStandardBottom)
+        {
+            var compactFirstTop = Math.Max((int)Math.Round(50 * scale), standardFirstTop - (int)Math.Round(6 * scale));
+            var usableSpan = Math.Max((int)Math.Round(260 * scale), availableNavBottom - compactFirstTop);
+            var compactStep = Math.Max((int)Math.Round(33 * scale), usableSpan / navButtons.Length);
+            var compactHeight = Math.Clamp(compactStep - Math.Max(2, (int)Math.Round(3 * scale)), (int)Math.Round(31 * scale), standardBtnHeight);
+            for (var i = 0; i < navButtons.Length; i++)
+            {
+                navButtons[i].SetBounds(sideInset, compactFirstTop + (i * compactStep), footerWidth, compactHeight);
+            }
+        }
+        else if (sidebar.ClientSize.Height > 0)
+        {
+            for (var i = 0; i < navButtons.Length; i++)
+            {
+                navButtons[i].SetBounds(sideInset, standardFirstTop + (i * standardStep), footerWidth, standardBtnHeight);
+            }
+        }
+
         var footerTop = Math.Max(
             _proxyManagementNavButton.Bottom + navGap,
             sidebar.ClientSize.Height - footer.Height - bottomInset);
@@ -6397,7 +6575,7 @@ public partial class Form1 : Form
         {
             Text = group.Title,
             Bounds = geometry.Title,
-            Font = new Font(Font.FontFamily, 9.6F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 9.6F, FontStyle.Bold),
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
             UseMnemonic = false,
@@ -6544,7 +6722,7 @@ public partial class Form1 : Form
         {
             Text = titleText,
             Bounds = geometry.Title,
-            Font = new Font(Font.FontFamily, 10F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 10F, FontStyle.Bold),
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
             UseMnemonic = false
@@ -6556,7 +6734,7 @@ public partial class Form1 : Form
         {
             Text = detailText,
             Bounds = geometry.Detail,
-            Font = new Font(Font.FontFamily, 8.5F),
+            Font = UiFontCache.Get(Font.FontFamily, 8.5F),
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
             UseMnemonic = false
@@ -6647,7 +6825,7 @@ public partial class Form1 : Form
         {
             Text = thread.Title,
             Bounds = geometry.Title,
-            Font = new Font(Font.FontFamily, 9.8F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 9.8F, FontStyle.Bold),
             AutoEllipsis = true,
             UseMnemonic = false,
             TextAlign = ContentAlignment.MiddleLeft,
@@ -6661,7 +6839,7 @@ public partial class Form1 : Form
         {
             Text = metaText,
             Bounds = geometry.Meta,
-            Font = new Font(Font.FontFamily, 8.3F),
+            Font = UiFontCache.Get(Font.FontFamily, 8.3F),
             AutoEllipsis = true,
             UseMnemonic = false,
             TextAlign = ContentAlignment.MiddleLeft,
@@ -6751,7 +6929,7 @@ public partial class Form1 : Form
             ShowCheckMargin = false,
             BackColor = menuBack,
             ForeColor = _palette.TextColor,
-            Font = new Font(Font.FontFamily, 9F),
+            Font = UiFontCache.Get(Font.FontFamily, 9F),
             Renderer = new ThemePickerMenuRenderer(
                 menuBack,
                 UiDesign.Blend(menuBack, _palette.PrimaryColor, 0.035F),
@@ -6847,7 +7025,7 @@ public partial class Form1 : Form
             Top = 9,
             Width = width - 40,
             Height = 38,
-            Font = new Font(Font.FontFamily, 8.9F, FontStyle.Regular),
+            Font = UiFontCache.Get(Font.FontFamily, 8.9F, FontStyle.Regular),
             TextAlign = ContentAlignment.MiddleCenter,
             UseCompatibleTextRendering = true,
             UseMnemonic = false
@@ -6880,7 +7058,7 @@ public partial class Form1 : Form
             Top = centered ? 30 : 24,
             Width = width - (centered ? 72 : 44),
             Height = centered ? 40 : 30,
-            Font = new Font(Font.FontFamily, 10F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 10F, FontStyle.Bold),
             AutoEllipsis = false,
             TextAlign = centered ? ContentAlignment.MiddleCenter : ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true,
@@ -6895,7 +7073,7 @@ public partial class Form1 : Form
             Top = centered ? 74 : 66,
             Width = width - (centered ? 72 : 44),
             Height = centered ? 44 : 58,
-            Font = new Font(Font.FontFamily, 8.8F),
+            Font = UiFontCache.Get(Font.FontFamily, 8.8F),
             AutoEllipsis = !centered,
             TextAlign = centered ? ContentAlignment.MiddleCenter : ContentAlignment.TopLeft,
             UseCompatibleTextRendering = true,
@@ -7557,16 +7735,18 @@ public partial class Form1 : Form
     private static bool UsesHorizontalAccountSwitchLayout(int width) =>
         width >= AccountSwitchHorizontalMinWidth;
 
-    private static bool UsesHorizontalQuotaUsageLayout(int width) =>
-        width >= QuotaUsageHorizontalMinWidth;
+    private static bool UsesHorizontalQuotaUsageLayout(int width, float dpiScale = 1F) =>
+        width >= (int)Math.Round(QuotaUsageHorizontalMinWidth * Math.Max(1F, dpiScale));
 
-    private static QuotaUsageHorizontalGeometry CalculateQuotaUsageHorizontalGeometry(int width)
+    private static QuotaUsageHorizontalGeometry CalculateQuotaUsageHorizontalGeometry(int width, float dpiScale = 1F)
     {
-        var nameWidth = Math.Clamp((int)Math.Round(width * 0.24D), 210, 480);
-        var rightWidth = Math.Clamp((int)Math.Round(width * 0.26D), 234, 320);
-        var middleLeft = 34 + nameWidth;
-        var middleWidth = Math.Max(320, width - middleLeft - rightWidth - 52);
-        var metricWidth = (middleWidth - 20) / 3;
+        var s = Math.Max(1F, dpiScale);
+        int S(int px) => Math.Max(1, (int)Math.Round(px * s));
+        var nameWidth = Math.Clamp((int)Math.Round(width * 0.24D), S(210), S(480));
+        var rightWidth = Math.Clamp((int)Math.Round(width * 0.26D), S(234), S(340));
+        var middleLeft = S(34) + nameWidth;
+        var middleWidth = Math.Max(S(320), width - middleLeft - rightWidth - S(52));
+        var metricWidth = (middleWidth - S(20)) / 3;
         return new QuotaUsageHorizontalGeometry(
             nameWidth,
             rightWidth,
@@ -8078,42 +8258,52 @@ public partial class Form1 : Form
 
     private Control CreateEmptyState(int width)
     {
+        var pad = ScaleUi(24);
+        var cardWidth = Math.Max(ScaleUi(520), width);
+        var innerWidth = Math.Max(ScaleUi(360), cardWidth - (pad * 2));
+        var hasSearchFilter = !string.IsNullOrWhiteSpace(_searchBox.Text);
         var panel = new RoundedPanel
         {
-            // Keep the empty-state copy readable even when the workspace is
-            // temporarily narrow (for example while the window is restoring).
-            // The previous 320px minimum clipped the Chinese explanation on
-            // high-DPI displays.
-            Width = Math.Max(520, width),
-            Height = 160,
-            Radius = 16,
+            Width = cardWidth,
+            Radius = ScaleUi(16),
             BorderColor = GetFloatingCardBorderColor(_palette.PrimaryColor),
             BackColor = _palette.SurfaceColor,
             SurfaceOpacity = GetFloatingCardOpacity(),
             ShadowColor = GetFloatingCardShadowColor(),
-            Margin = new Padding(0, 0, 20, 16),
-            Padding = new Padding(24)
+            Margin = new Padding(0, 0, ScaleUi(20), ScaleUi(16)),
+            Padding = new Padding(pad)
         };
 
+        var titleText = hasSearchFilter ? "没有匹配的账号" : "尚未添加账号";
+        var titleFont = UiFontCache.Get(Font.FontFamily, 12F, FontStyle.Bold);
+        var titleHeight = MeasureWrappedLabelHeight(titleText, titleFont, innerWidth, ScaleUi(30));
         var title = new Label
         {
-            Text = "没有匹配的账号",
-            Left = 0,
-            Top = 8,
-            Width = Math.Max(420, panel.Width - panel.Padding.Horizontal),
-            Height = 28,
-            Font = new Font(Font.FontFamily, 12F, FontStyle.Bold)
+            Text = titleText,
+            Left = pad,
+            Top = pad,
+            Width = innerWidth,
+            Height = titleHeight,
+            Font = titleFont,
+            UseCompatibleTextRendering = true,
+            UseMnemonic = false
         };
         ThemeStyler.ApplyLabel(title, _palette);
         panel.Controls.Add(title);
 
+        var bodyCopy = hasSearchFilter
+            ? $"未找到与“{_searchBox.Text.Trim()}”匹配的账号，你可以清空搜索条件或新增一个账号。"
+            : "点击下方按钮或左侧导航栏“新增账号”，即可导入官方 ChatGPT、兼容 API 或 Access Token 账号。";
+        var bodyFont = UiFontCache.Get(Font.FontFamily, 9.2F);
+        var bodyHeight = MeasureWrappedLabelHeight(bodyCopy, bodyFont, innerWidth, ScaleUi(28));
         var text = new Label
         {
-            Text = "你可以清空搜索条件，或者先新增一个账号。",
-            Left = 0,
-            Top = 48,
-            Width = Math.Max(420, panel.Width - panel.Padding.Horizontal),
-            Height = 30,
+            Text = bodyCopy,
+            Left = pad,
+            Top = title.Bottom + ScaleUi(8),
+            Width = innerWidth,
+            Height = bodyHeight,
+            Font = bodyFont,
             AutoEllipsis = false,
             UseCompatibleTextRendering = true,
             UseMnemonic = false
@@ -8121,13 +8311,41 @@ public partial class Form1 : Form
         ThemeStyler.ApplyLabel(text, _palette, true);
         panel.Controls.Add(text);
 
+        var actionTop = text.Bottom + ScaleUi(14);
+        var actionBtn = new ModernButton
+        {
+            Text = hasSearchFilter ? "清空搜索条件" : "新增账号",
+            Left = pad,
+            Top = actionTop,
+            Width = ScaleUi(148),
+            Height = ScaleUi(38),
+            Radius = ScaleUi(10),
+            Font = UiFontCache.Get(Font.FontFamily, 9F, FontStyle.Bold)
+        };
+        if (hasSearchFilter)
+        {
+            ThemeStyler.ApplySoftButton(actionBtn, _palette);
+            actionBtn.Click += (_, _) =>
+            {
+                _searchBox.Clear();
+                _searchBox.Focus();
+            };
+        }
+        else
+        {
+            ThemeStyler.ApplyPrimaryButton(actionBtn, _palette);
+            actionBtn.Click += (_, _) => AddAccount();
+        }
+        panel.Controls.Add(actionBtn);
+
+        panel.Height = actionBtn.Bottom + pad;
         return panel;
     }
 
     private void RenderThemeSettingsPanel(int width)
     {
-        var libraryTitleFont = new Font(Font.FontFamily, 11F, FontStyle.Bold);
-        var librarySubtitleFont = new Font(Font.FontFamily, 8.8F);
+        var libraryTitleFont = UiFontCache.Get(Font.FontFamily, 11F, FontStyle.Bold);
+        var librarySubtitleFont = UiFontCache.Get(Font.FontFamily, 8.8F);
         var librarySubtitleText =
             $"可用 Codex 主题 {CodexAppearanceOptions.Length} 套 · 可直接设为启动主题，或进入详情预览与应用";
         var libraryTitleHeight = MeasureThemeTextHeight(
@@ -8224,8 +8442,8 @@ public partial class Form1 : Form
 
     private Control CreateThemeSectionHeader(string titleText, string subtitleText, int width)
     {
-        var titleFont = new Font(Font.FontFamily, 9.6F, FontStyle.Bold);
-        var subtitleFont = new Font(Font.FontFamily, 8.2F);
+        var titleFont = UiFontCache.Get(Font.FontFamily, 9.6F, FontStyle.Bold);
+        var subtitleFont = UiFontCache.Get(Font.FontFamily, 8.2F);
         var innerWidth = Math.Max(180, width - 12);
         var titleHeight = MeasureThemeTextHeight(
             titleText,
@@ -8324,8 +8542,8 @@ public partial class Form1 : Form
         var isOfficial = IsOfficialCodexAppearance(appearance);
         var officialActive = isOfficial && CodexDreamSkinService.IsOfficialAppearanceActive();
         var appearanceHighlighted = startupSelected || officialActive;
-        var nameFont = new Font(Font.FontFamily, 10.4F, FontStyle.Bold);
-        var descriptionFont = new Font(Font.FontFamily, 8.7F);
+        var nameFont = UiFontCache.Get(Font.FontFamily, 10.4F, FontStyle.Bold);
+        var descriptionFont = UiFontCache.Get(Font.FontFamily, 8.7F);
         var detailActionWidth = MeasureActionButtonWidth("查看详情", 112);
         var launchActionWidth = Math.Max(
             MeasureActionButtonWidth("启动主题 ✓", 136),
@@ -8353,7 +8571,7 @@ public partial class Form1 : Form
             minimumHeight: compact ? 54 : 40,
             verticalPadding: 8,
             wrap: true);
-        var badgeFont = new Font(Font.FontFamily, 8.5F, FontStyle.Bold);
+        var badgeFont = UiFontCache.Get(Font.FontFamily, 8.5F, FontStyle.Bold);
         const int appliedBadgeWidth = 124;
         var selectedBadgeText = IsOfficialCodexAppearance(appearance) ? "官方默认" : "启动已选择";
         var modeText = GetCodexAppearanceModeText(appearance);
@@ -8541,7 +8759,7 @@ public partial class Form1 : Form
         var innerWidth = Math.Max(320, width - 48);
         var wide = innerWidth >= 1300;
         var descriptionWidth = Math.Max(220, innerWidth - 62);
-        var descriptionFont = new Font(Font.FontFamily, 9F);
+        var descriptionFont = UiFontCache.Get(Font.FontFamily, 9F);
         var measuredDescription = TextRenderer.MeasureText(
             descriptionText,
             descriptionFont,
@@ -8582,7 +8800,7 @@ public partial class Form1 : Form
             Top = 16,
             Width = Math.Max(220, innerWidth - 62),
             Height = 42,
-            Font = new Font(Font.FontFamily, 12F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 12F, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = true
         };
@@ -8776,8 +8994,8 @@ public partial class Form1 : Form
     private Control MakeDetailLabel(string caption, string value, int left, int top, int width)
     {
         var displayValue = string.IsNullOrWhiteSpace(value) ? "—" : value;
-        var captionFont = new Font(Font.FontFamily, 8.4F, FontStyle.Bold);
-        var valueFont = new Font(Font.FontFamily, 9F);
+        var captionFont = UiFontCache.Get(Font.FontFamily, 8.4F, FontStyle.Bold);
+        var valueFont = UiFontCache.Get(Font.FontFamily, 9F);
         var textFlags = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl;
         var measuredCaption = TextRenderer.MeasureText(
             caption,
@@ -9797,23 +10015,25 @@ public partial class Form1 : Form
         var authReady = HasUsableAccountCredential(account);
         var directoryReady = Directory.Exists(account.CodexHome);
 
-        var innerLeft = 22;
-        var innerWidth = cardWidth - 44;
+        var innerLeft = ScaleUi(22);
+        var innerWidth = Math.Max(ScaleUi(320), cardWidth - (innerLeft * 2));
         var card = new RoundedPanel
         {
             Width = cardWidth,
-            Height = 688,
-            Radius = 16,
-            BorderColor = _palette.BorderColor,
+            Radius = ScaleUi(16),
+            BorderColor = GetFloatingCardBorderColor(GetAccountStateColor(account), emphasized: true),
             BackColor = _palette.CardColor,
+            SurfaceOpacity = GetFloatingCardOpacity(emphasized: true),
+            UseGradient = true,
+            GradientColor = UiDesign.Blend(_palette.CardColor, _palette.PrimaryColor, 0.03F),
             AccentColor = GetAccountStateColor(account),
             AccentWidth = 4,
-            ShadowColor = Color.FromArgb(28, _palette.ShadowColor),
-            Margin = Padding.Empty,
-            Padding = new Padding(22)
+            ShadowColor = GetFloatingCardShadowColor(emphasized: true),
+            Margin = new Padding(0, 0, 0, ScaleUi(16)),
+            Padding = new Padding(innerLeft)
         };
 
-        var back = MakeBackIconButton(innerLeft, 18);
+        var back = MakeBackIconButton(innerLeft, ScaleUi(18));
         back.Click += (_, _) =>
         {
             _showAccountDetail = false;
@@ -9826,61 +10046,72 @@ public partial class Form1 : Form
         var name = new Label
         {
             Text = account.Name,
-            Left = innerLeft + 62,
-            Top = 18,
-            Width = innerWidth - 78,
-            Height = 40,
-            Font = new Font(Font.FontFamily, 11F, FontStyle.Bold),
+            Left = back.Right + ScaleUi(16),
+            Top = ScaleUi(18),
+            Width = Math.Max(ScaleUi(120), innerWidth - back.Width - ScaleUi(16)),
+            Height = back.Height,
+            Font = UiFontCache.Get(Font.FontFamily, 11F, FontStyle.Bold),
+            TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = true
         };
         ThemeStyler.ApplyLabel(name, _palette);
         card.Controls.Add(name);
 
-        card.Controls.Add(MakeInfoRow("CODEX_HOME", account.CodexHome, innerLeft, 82, innerWidth));
+        var homeRow = MakeInfoRow("CODEX_HOME", account.CodexHome, innerLeft, back.Bottom + ScaleUi(18), innerWidth);
+        card.Controls.Add(homeRow);
 
         var codexHomeNote = new Label
         {
             Text = "保存凭据与配置；聊天统一存入默认 .codex。",
             Left = innerLeft,
-            Top = 164,
+            Top = homeRow.Bottom + ScaleUi(2),
             Width = innerWidth,
-            Height = 30,
-            Font = new Font(Font.FontFamily, 8.6F),
+            Height = ScaleUi(28),
+            Font = UiFontCache.Get(Font.FontFamily, 8.6F),
             AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft,
             BackColor = Color.Transparent
         };
         ThemeStyler.ApplyLabel(codexHomeNote, _palette, true);
         card.Controls.Add(codexHomeNote);
 
-        card.Controls.Add(MakeInfoRow("登录状态", status?.Text ?? account.AuthKindLabel, innerLeft, 212, innerWidth));
-        card.Controls.Add(MakeInfoRow(
+        var statusInfoRow = MakeInfoRow("登录状态", status?.Text ?? account.AuthKindLabel, innerLeft, codexHomeNote.Bottom + ScaleUi(12), innerWidth);
+        card.Controls.Add(statusInfoRow);
+        var credInfoRow = MakeInfoRow(
             GetCredentialInfoLabel(account),
             GetCredentialInfoValue(account, authReady),
             innerLeft,
-            306,
-            innerWidth));
+            statusInfoRow.Bottom + ScaleUi(8),
+            innerWidth);
+        card.Controls.Add(credInfoRow);
 
-        var metricWidth = (innerWidth - 20) / 3;
-        card.Controls.Add(MakeMetric("配置", configReady ? "就绪" : "缺失", innerLeft, 420, metricWidth));
-        card.Controls.Add(MakeMetric("目录", directoryReady ? "存在" : "缺失", innerLeft + metricWidth + 10, 420, metricWidth));
+        var metricGap = ScaleUi(10);
+        var metricWidth = (innerWidth - (metricGap * 2)) / 3;
+        var metricTop = credInfoRow.Bottom + ScaleUi(16);
+        var m1 = MakeMetric("配置", configReady ? "就绪" : "缺失", innerLeft, metricTop, metricWidth);
+        card.Controls.Add(m1);
+        card.Controls.Add(MakeMetric("目录", directoryReady ? "存在" : "缺失", innerLeft + metricWidth + metricGap, metricTop, metricWidth));
         card.Controls.Add(MakeMetric(
             GetCredentialMetricLabel(account),
             GetCredentialMetricValue(account, authReady),
-            innerLeft + ((metricWidth + 10) * 2),
-            420,
+            innerLeft + ((metricWidth + metricGap) * 2),
+            metricTop,
             metricWidth));
 
-        var actionGap = 6;
+        var actionGap = ScaleUi(8);
+        var btnHeight = ScaleUi(42);
+        var rowStep = btnHeight + ScaleUi(8);
         var hasChatGptFeatureLaunch = !account.IsOfficialOAuth;
         var launchActionCount = hasChatGptFeatureLaunch ? 2 : 1;
         var launchActionWidth =
             (innerWidth - (actionGap * (launchActionCount - 1))) / launchActionCount;
-        var actionTop = 532;
+        var actionTop = m1.Bottom + ScaleUi(20);
         var codex = MakeLaunchActionButton(
             "Codex 启动",
             innerLeft,
             actionTop,
             launchActionWidth);
+        codex.Height = btnHeight;
         codex.Name = "DesktopAccountLaunchAction";
         codex.Click += async (_, _) => await LaunchAccountAsync(account, WindowsClientMode.OfficialCodex);
         _toolTip.SetToolTip(
@@ -9897,6 +10128,7 @@ public partial class Form1 : Form
                 innerLeft + launchActionWidth + actionGap,
                 actionTop,
                 launchActionWidth);
+            feature.Height = btnHeight;
             feature.Name = "DesktopAccountLaunchAction";
             feature.Click += async (_, _) => await LaunchChatGptFeatureAccountAsync(account);
             _toolTip.SetToolTip(
@@ -9907,7 +10139,7 @@ public partial class Form1 : Form
             card.Controls.Add(feature);
         }
 
-        var utilityActionTop = actionTop + 46;
+        var utilityActionTop = actionTop + rowStep;
         var utilityActionCount = hasChatGptFeatureLaunch ? 3 : 2;
         var utilityActionWidth =
             (innerWidth - (actionGap * (utilityActionCount - 1))) / utilityActionCount;
@@ -9917,6 +10149,7 @@ public partial class Form1 : Form
             utilityActionTop,
             utilityActionWidth,
             false);
+        cli.Height = btnHeight;
         cli.Click += async (_, _) => await LaunchCliAccountAsync(account);
         card.Controls.Add(cli);
 
@@ -9926,6 +10159,7 @@ public partial class Form1 : Form
             utilityActionTop,
             utilityActionWidth,
             false);
+        statusButton.Height = btnHeight;
         statusButton.Click += async (_, _) => await CheckStatusAsync(account);
         card.Controls.Add(statusButton);
 
@@ -9937,6 +10171,7 @@ public partial class Form1 : Form
                 utilityActionTop,
                 utilityActionWidth,
                 false);
+            binding.Height = btnHeight;
             binding.Click += (_, _) => ConfigureChatGptFeatureBinding(account);
             _toolTip.SetToolTip(
                 binding,
@@ -9945,7 +10180,7 @@ public partial class Form1 : Form
             card.Controls.Add(binding);
         }
 
-        var secondActionTop = actionTop + 92;
+        var secondActionTop = utilityActionTop + rowStep;
         var secondaryActionWidth = (innerWidth - (actionGap * 2)) / 3;
         var token = MakeActionButton(
             account.IsOfficialOAuth ? "ChatGPT 登录" : account.IsCompatibleApi ? "API Key" : "Token",
@@ -9953,30 +10188,35 @@ public partial class Form1 : Form
             secondActionTop,
             secondaryActionWidth,
             false);
+        token.Height = btnHeight;
         token.Click += async (_, _) => await UpdateTokenAsync(account);
         card.Controls.Add(token);
 
         var edit = MakeActionButton("编辑", innerLeft + secondaryActionWidth + actionGap, secondActionTop, secondaryActionWidth, false);
+        edit.Height = btnHeight;
         edit.Click += async (_, _) => await EditAccountAsync(account);
         card.Controls.Add(edit);
 
         var delete = MakeActionButton("删除", innerLeft + ((secondaryActionWidth + actionGap) * 2), secondActionTop, secondaryActionWidth, false);
+        delete.Height = btnHeight;
         delete.Tag = "danger-action";
         ApplyDangerActionButtonStyle(delete);
         delete.Click += (_, _) => DeleteAccount(account);
         card.Controls.Add(delete);
 
+        card.Height = delete.Bottom + innerLeft;
         return card;
     }
 
     private Button MakeBackIconButton(int left, int top)
     {
+        var size = ScaleUi(44);
         var button = new CircleIconButton
         {
             Left = left,
             Top = top,
-            Width = 44,
-            Height = 44,
+            Width = size,
+            Height = size,
             Cursor = Cursors.Hand,
             AccessibleName = "返回账号列表"
         };
@@ -10022,11 +10262,9 @@ public partial class Form1 : Form
             AccentColor = GetAccountStateColor(account),
             AccentWidth = IsCurrentAccount(account) ? 4 : 2,
             ShadowColor = GetFloatingCardShadowColor(emphasized: IsCurrentAccount(account)),
-            Margin = new Padding(0, 0, 0, 10),
-            Cursor = Cursors.Hand,
+            Margin = new Padding(0, 0, 0, ScaleUi(10)),
             Name = "StatusTokenRow"
         };
-        row.Click += (_, _) => SelectAccount(account.Name);
 
         var primary = new Label
         {
@@ -10044,12 +10282,10 @@ public partial class Form1 : Form
             ForeColor = _palette.TextColor,
             TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true,
-            UseMnemonic = false,
-            Cursor = Cursors.Hand
+            UseMnemonic = false
         };
         ThemeStyler.ApplyLabel(primary, _palette);
         _toolTip.SetToolTip(primary, $"账号：{accountDisplayName} · {stateText}");
-        primary.Click += (_, _) => SelectAccount(account.Name);
         row.Controls.Add(primary);
 
         var secondary = new Label
@@ -10067,14 +10303,12 @@ public partial class Form1 : Form
             ForeColor = _palette.MutedTextColor,
             TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true,
-            UseMnemonic = false,
-            Cursor = Cursors.Hand
+            UseMnemonic = false
         };
         ThemeStyler.ApplyLabel(secondary, _palette, true);
         _toolTip.SetToolTip(
             secondary,
             $"账号信息：{accountDisplayName} · {account.AuthKindLabel} · {detailTip}");
-        secondary.Click += (_, _) => SelectAccount(account.Name);
         row.Controls.Add(secondary);
 
         // Reuse the exact current-account badge from the account-switch page. Besides
@@ -10085,8 +10319,6 @@ public partial class Form1 : Form
             geometry.AccountStateBadge.Left,
             geometry.AccountStateBadge.Top);
         accountStateBadge.Size = geometry.AccountStateBadge.Size;
-        accountStateBadge.Cursor = Cursors.Hand;
-        accountStateBadge.Click += (_, _) => SelectAccount(account.Name);
         row.Controls.Add(accountStateBadge);
 
         var statusBadge = MakeBadge(
@@ -10150,13 +10382,12 @@ public partial class Form1 : Form
             account);
         var picker = new ThemedComboBox
         {
-            Bounds = bounds,
             DropDownStyle = ComboBoxStyle.DropDownList,
             IntegralHeight = false,
-            DropDownHeight = 180,
-            DropDownWidth = Math.Max(bounds.Width, 288),
-            BackColor = backgroundColor,
-            Font = new Font(Font.FontFamily, 8.5F, FontStyle.Bold),
+            DropDownHeight = ScaleUi(196),
+            DropDownWidth = Math.Max(bounds.Width, ScaleUi(288)),
+            BackColor = _palette.InputBackColor,
+            Font = UiFontCache.Get(Font.FontFamily, 8.5F, FontStyle.Bold),
             AccessibleName = $"{account.Name} Codex 指纹模式"
         };
         var options = new List<FingerprintModeOption>
@@ -10172,13 +10403,13 @@ public partial class Form1 : Form
         previousMode = initialOption.Mode;
         picker.SelectedItem = initialOption;
         ThemeStyler.ApplyComboBox(picker, _palette);
-        _toolTip.SetToolTip(
-            picker,
+        var pickerTip =
             "仅对经本地网关转发的请求生效。网关默认沿用旧版客户端元数据过滤；" +
             "不收敛会转发网关允许的指纹字段但不改写；设备收敛只按账号稳定 installation；" +
             "会话收敛还固定账号 session，并按客户端 session 派生 thread；" +
             "完全收敛会把 thread/window 也收敛到账号 session。可安全解析时，请求头和 JSON 请求体使用同一计划；" +
-            "身份头始终隔离，兼容 API 仍移除 attestation 与内部身份元数据。");
+            "身份头始终隔离，兼容 API 仍移除 attestation 与内部身份元数据。";
+        _toolTip.SetToolTip(picker, pickerTip);
 
         picker.SelectionChangeCommitted += (_, _) =>
         {
@@ -10200,15 +10431,23 @@ public partial class Form1 : Form
             previousMode = selected.Mode;
             _statusBox.Text = $"已将 {account.Name} 的指纹模式设为 {selected.Label.Replace("指纹：", "", StringComparison.Ordinal)}。";
         };
-        return picker;
+        var shell = new ModernInputShell(picker)
+        {
+            Bounds = bounds,
+            Radius = ScaleUi(9),
+            Padding = new Padding(ScaleUi(10), ScaleUi(3), ScaleUi(6), ScaleUi(3))
+        };
+        ThemeStyler.ApplyInputShell(shell, _palette);
+        _toolTip.SetToolTip(shell, pickerTip);
+        return shell;
     }
 
     private StatusTokenRowGeometry CalculateStatusTokenRowGeometry(int width) =>
-        CalculateStatusTokenRowGeometry(width, MeasureStatusTokenActionWidth());
+        CalculateStatusTokenRowGeometry(width, MeasureStatusTokenActionWidth(), DpiScaleFactor);
 
     private int MeasureStatusTokenActionWidth()
     {
-        using var buttonFont = new Font(Font.FontFamily, 9F, FontStyle.Bold);
+        var buttonFont = UiFontCache.Get(Font.FontFamily, 9F, FontStyle.Bold);
         var measuredWidth = new[] { "更新 Token", "编辑 API", "通过 ChatGPT 登录" }
             .Select(text => TextRenderer.MeasureText(
                 text,
@@ -10218,7 +10457,7 @@ public partial class Form1 : Form
                 TextFormatFlags.NoPadding |
                 TextFormatFlags.NoPrefix).Width)
             .Max();
-        return CalculateStatusTokenActionWidth(measuredWidth);
+        return Math.Clamp(measuredWidth + ScaleUi(48), ScaleUi(184), ScaleUi(300));
     }
 
     private static int CalculateStatusTokenActionWidth(int measuredTextWidth) =>
@@ -10226,78 +10465,87 @@ public partial class Form1 : Form
 
     private static StatusTokenRowGeometry CalculateStatusTokenRowGeometry(
         int width,
-        int measuredActionWidth)
+        int measuredActionWidth,
+        float dpiScale = 1F)
     {
-        const int side = 18;
-        const int gap = 10;
-        const int accountStateBadgeWidth = 132;
-        const int statusBadgeWidth = 148;
+        var s = Math.Max(1F, dpiScale);
+        int S(int px) => Math.Max(1, (int)Math.Round(px * s));
+        var side = S(18);
+        var gap = S(10);
+        var accountStateBadgeWidth = S(132);
+        var statusBadgeWidth = S(148);
         // The five-mode fingerprint picker needs enough room for its complete label.
-        const int fingerprintBadgeWidth = 264;
-        var actionWidth = Math.Clamp(measuredActionWidth, 184, 288);
+        var fingerprintBadgeWidth = S(264);
+        var actionWidth = Math.Clamp(measuredActionWidth, S(184), S(300));
         var badgeRowWidth = statusBadgeWidth + fingerprintBadgeWidth + gap;
         var actionRowWidth = (actionWidth * 2) + gap;
         var rightWidth = Math.Max(badgeRowWidth, actionRowWidth);
-        var minimumWideWidth = (side * 2) + 250 + 180 + (gap * 2) + rightWidth;
-        var narrow = width < Math.Max(900, minimumWideWidth);
+        var minimumWideWidth = (side * 2) + S(250) + S(180) + (gap * 2) + rightWidth;
+        var narrow = width < Math.Max(S(900), minimumWideWidth);
         if (narrow)
         {
             var innerWidth = width - side * 2;
-            var actionHalfWidth = Math.Max(120, (innerWidth - gap) / 2);
+            var actionHalfWidth = Math.Max(S(120), (innerWidth - gap) / 2);
             var narrowFingerprintWidth = Math.Min(
                 fingerprintBadgeWidth,
-                Math.Max(120, innerWidth - gap - statusBadgeWidth));
+                Math.Max(S(120), innerWidth - gap - statusBadgeWidth));
             var narrowStatusWidth = Math.Max(
-                120,
+                S(120),
                 innerWidth - gap - narrowFingerprintWidth);
+            var badgeHeight = S(34);
+            var buttonHeight = S(38);
+            var badgeTop = S(96);
+            var buttonTop = badgeTop + badgeHeight + S(10);
+            var totalHeight = buttonTop + buttonHeight + S(14);
             return new StatusTokenRowGeometry(
-                192,
-                // Match the 38 px account-name line used by CreateAccountSwitchRow.
-                // The previous 32 px rectangle clipped the entire 10 pt bold label on
-                // high-DPI desktops even though the smaller secondary line remained visible.
+                s <= 1.01F ? 192 : totalHeight,
                 new Rectangle(
                     side,
-                    10,
-                    innerWidth - gap - accountStateBadgeWidth,
-                    38),
-                new Rectangle(side, 52, innerWidth, 32),
+                    S(10),
+                    Math.Max(S(100), innerWidth - gap - accountStateBadgeWidth),
+                    S(38)),
+                new Rectangle(side, S(52), innerWidth, S(32)),
                 new Rectangle(
                     side + innerWidth - accountStateBadgeWidth,
-                    12,
+                    S(12),
                     accountStateBadgeWidth,
-                    34),
-                new Rectangle(side, 96, narrowStatusWidth, 32),
+                    S(34)),
+                new Rectangle(side, badgeTop, narrowStatusWidth, s <= 1.01F ? 32 : badgeHeight),
                 new Rectangle(
                     side + narrowStatusWidth + gap,
-                    96,
+                    badgeTop,
                     narrowFingerprintWidth,
-                    32),
-                new Rectangle(side, 140, actionHalfWidth, 38),
+                    s <= 1.01F ? 32 : badgeHeight),
+                new Rectangle(side, s <= 1.01F ? 140 : buttonTop, actionHalfWidth, buttonHeight),
                 new Rectangle(
                     side + actionHalfWidth + gap,
-                    140,
+                    s <= 1.01F ? 140 : buttonTop,
                     actionHalfWidth,
-                    38));
+                    buttonHeight));
         }
 
         var rightLeft = width - side - rightWidth;
         var badgeLeft = width - side - badgeRowWidth;
         var actionLeft = width - side - actionRowWidth;
-        var summaryWidth = Math.Max(220, rightLeft - side - gap);
+        var summaryWidth = Math.Max(S(220), rightLeft - side - gap);
         var accountStateBadgeLeft = rightLeft - gap - accountStateBadgeWidth;
+        var wideBadgeHeight = s <= 1.01F ? 32 : S(34);
+        var wideActionTop = s <= 1.01F ? 60 : S(10) + wideBadgeHeight + S(14);
+        var wideButtonHeight = S(38);
+        var wideTotalHeight = s <= 1.01F ? 112 : wideActionTop + wideButtonHeight + S(14);
         return new StatusTokenRowGeometry(
-            112,
+            wideTotalHeight,
             new Rectangle(
                 side,
-                10,
-                Math.Max(120, accountStateBadgeLeft - side - gap),
-                38),
-            new Rectangle(side, 54, summaryWidth, 32),
-            new Rectangle(accountStateBadgeLeft, 12, accountStateBadgeWidth, 34),
-            new Rectangle(badgeLeft, 10, statusBadgeWidth, 32),
-            new Rectangle(badgeLeft + statusBadgeWidth + gap, 10, fingerprintBadgeWidth, 32),
-            new Rectangle(actionLeft, 60, actionWidth, 38),
-            new Rectangle(actionLeft + actionWidth + gap, 60, actionWidth, 38));
+                S(10),
+                Math.Max(S(120), accountStateBadgeLeft - side - gap),
+                S(38)),
+            new Rectangle(side, S(54), summaryWidth, S(32)),
+            new Rectangle(accountStateBadgeLeft, S(12), accountStateBadgeWidth, S(34)),
+            new Rectangle(badgeLeft, S(10), statusBadgeWidth, wideBadgeHeight),
+            new Rectangle(badgeLeft + statusBadgeWidth + gap, S(10), fingerprintBadgeWidth, wideBadgeHeight),
+            new Rectangle(actionLeft, wideActionTop, actionWidth, wideButtonHeight),
+            new Rectangle(actionLeft + actionWidth + gap, wideActionTop, actionWidth, wideButtonHeight));
     }
 
     private static TokenRowGeometry CalculateTokenRowGeometry(int width)
@@ -11365,16 +11613,16 @@ public partial class Form1 : Form
         // stacked card.  That produced hundreds of pixels of empty space compared
         // with the same page on a wider monitor.  The horizontal composition still
         // has enough room at 900px, so reserve stacking for genuinely narrow windows.
-        var stacked = !UsesHorizontalQuotaUsageLayout(width);
+        var stacked = !UsesHorizontalQuotaUsageLayout(width, DpiScaleFactor);
         var compact = stacked;
-        using var resetDetailMeasureFont = new Font(Font.FontFamily, 8F);
-        var resetLineHeight = Math.Max(34, MeasureQuotaResetText(resetDetailMeasureFont).Height + 12);
-        const int resetLineGap = 2;
-        const int resetToActionGap = 10;
-        const int cardBottomPadding = 14;
-        var resetAreaTop = stacked ? 348 : 106;
+        var resetDetailMeasureFont = UiFontCache.Get(Font.FontFamily, 8F);
+        var resetLineHeight = Math.Max(ScaleUi(34), MeasureQuotaResetText(resetDetailMeasureFont).Height + ScaleUi(12));
+        var resetLineGap = ScaleUi(2);
+        var resetToActionGap = ScaleUi(10);
+        var cardBottomPadding = ScaleUi(14);
+        var resetAreaTop = stacked ? ScaleUi(348) : ScaleUi(106);
         var resetAreaHeight = (resetLineHeight * 2) + resetLineGap;
-        var actionHeight = stacked ? 36 : 34;
+        var actionHeight = stacked ? ScaleUi(36) : ScaleUi(34);
         var actionTop = resetAreaTop + resetAreaHeight + resetToActionGap;
         // Every account in the same layout mode gets the same measured height. A
         // single monthly/API detail is centered in the two-line reset area, while
@@ -11384,7 +11632,7 @@ public partial class Form1 : Form
         {
             Width = width,
             Height = rowHeight,
-            Radius = 15,
+            Radius = ScaleUi(15),
             BorderColor = GetFloatingCardBorderColor(GetAccountStateColor(account), emphasized: IsCurrentAccount(account)),
             BackColor = _palette.CardColor,
             SurfaceOpacity = GetFloatingCardOpacity(emphasized: IsCurrentAccount(account)),
@@ -11402,41 +11650,41 @@ public partial class Form1 : Form
             // them look like duplicated data separators.
             ShowTechDecoration = false,
             DecorationColor = Color.FromArgb(36, _palette.SecondaryAccentColor),
-            Margin = new Padding(0, 0, 0, 10),
+            Margin = new Padding(0, 0, 0, ScaleUi(10)),
             Cursor = Cursors.Hand
         };
         row.Click += (_, _) => SelectAccount(account.Name);
 
         var horizontalGeometry = stacked
             ? default
-            : CalculateQuotaUsageHorizontalGeometry(width);
-        var nameWidth = stacked ? width - 36 : horizontalGeometry.NameWidth;
+            : CalculateQuotaUsageHorizontalGeometry(width, DpiScaleFactor);
+        var nameWidth = stacked ? width - ScaleUi(36) : horizontalGeometry.NameWidth;
         var rightWidth = compact ? width : horizontalGeometry.RightWidth;
         var effectiveRightWidth = stacked ? width : rightWidth;
-        var middleLeft = stacked ? 18 : horizontalGeometry.MiddleLeft;
-        var middleWidth = stacked ? width - 36 : horizontalGeometry.MiddleWidth;
-        var metricWidth = stacked ? (middleWidth - 20) / 3 : horizontalGeometry.MetricWidth;
+        var middleLeft = stacked ? ScaleUi(18) : horizontalGeometry.MiddleLeft;
+        var middleWidth = stacked ? width - ScaleUi(36) : horizontalGeometry.MiddleWidth;
+        var metricWidth = stacked ? (middleWidth - ScaleUi(20)) / 3 : horizontalGeometry.MetricWidth;
         var accountInfoHeight = showsStatusPill && showsCapacitySummary
-            ? 136
+            ? ScaleUi(136)
             : showsStatusPill || showsCapacitySummary
-                ? 104
-                : 68;
-        const int usageMetricHeight = 134;
+                ? ScaleUi(104)
+                : ScaleUi(68);
+        var usageMetricHeight = ScaleUi(134);
         var infoTop = stacked
-            ? 12
+            ? ScaleUi(12)
             : CenterQuotaRowContent(rowHeight, accountInfoHeight);
         var metricTop = stacked
-            ? 154
+            ? ScaleUi(154)
             : CenterQuotaRowContent(rowHeight, usageMetricHeight);
 
         var name = new Label
         {
             Text = account.Name,
-            Left = 18,
+            Left = ScaleUi(18),
             Top = infoTop,
-            Width = nameWidth - 26,
-            Height = 38,
-            Font = new Font(Font.FontFamily, 10F, FontStyle.Bold),
+            Width = nameWidth - ScaleUi(26),
+            Height = ScaleUi(38),
+            Font = UiFontCache.Get(Font.FontFamily, 10F, FontStyle.Bold),
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true,
@@ -11450,11 +11698,11 @@ public partial class Form1 : Form
         var kind = new Label
         {
             Text = GetQuotaListSubtitle(account, quotaLimitType),
-            Left = 18,
-            Top = infoTop + 38,
-            Width = nameWidth - 26,
-            Height = 30,
-            Font = new Font(Font.FontFamily, 8.7F, FontStyle.Bold),
+            Left = ScaleUi(18),
+            Top = infoTop + ScaleUi(38),
+            Width = nameWidth - ScaleUi(26),
+            Height = ScaleUi(30),
+            Font = UiFontCache.Get(Font.FontFamily, 8.7F, FontStyle.Bold),
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true,
@@ -11472,26 +11720,26 @@ public partial class Form1 : Form
         {
             capacityStatus = MakeBadge(
                 string.Empty,
-                18,
-                infoTop + 72,
+                ScaleUi(18),
+                infoTop + ScaleUi(72),
                 Color.FromArgb(36, _palette.PrimaryColor),
                 _palette.PrimaryColor);
-            var capacityStatusMaxWidth = Math.Min(220, Math.Max(132, nameWidth - 26));
+            var capacityStatusMaxWidth = Math.Min(ScaleUi(220), Math.Max(ScaleUi(132), nameWidth - ScaleUi(26)));
             capacityStatus.Width = capacityStatusMaxWidth;
             capacityStatus.MaximumSize = new Size(capacityStatusMaxWidth, 0);
-            capacityStatus.Height = 30;
-            capacityStatus.Font = new Font(Font.FontFamily, 8F, FontStyle.Bold);
+            capacityStatus.Height = ScaleUi(30);
+            capacityStatus.Font = UiFontCache.Get(Font.FontFamily, 8F, FontStyle.Bold);
             capacityStatus.UseMnemonic = false;
             capacityStatus.Visible = false;
             row.Controls.Add(capacityStatus);
 
             capacitySummary = new Label
             {
-                Left = 18,
-                Top = infoTop + 72,
-                Width = nameWidth - 26,
-                Height = 32,
-                Font = new Font(Font.FontFamily, 8F, FontStyle.Bold),
+                Left = ScaleUi(18),
+                Top = infoTop + ScaleUi(72),
+                Width = nameWidth - ScaleUi(26),
+                Height = ScaleUi(32),
+                Font = UiFontCache.Get(Font.FontFamily, 8F, FontStyle.Bold),
                 AutoEllipsis = true,
                 TextAlign = ContentAlignment.MiddleLeft,
                 UseCompatibleTextRendering = true,
@@ -11508,23 +11756,24 @@ public partial class Form1 : Form
                 primaryRemainingPercent);
         }
         var metrics = GetQuotaListUsageMetrics(usage);
+        var metricGap = ScaleUi(10);
         row.Controls.Add(MakeUsageMetric(metrics[0].Caption, metrics[0].Bucket, priceProfile, middleLeft, metricTop, metricWidth, out var firstMetric));
-        row.Controls.Add(MakeUsageMetric(metrics[1].Caption, metrics[1].Bucket, priceProfile, middleLeft + metricWidth + 10, metricTop, metricWidth, out var secondMetric));
-        row.Controls.Add(MakeUsageMetric(metrics[2].Caption, metrics[2].Bucket, priceProfile, middleLeft + ((metricWidth + 10) * 2), metricTop, metricWidth, out var thirdMetric));
+        row.Controls.Add(MakeUsageMetric(metrics[1].Caption, metrics[1].Bucket, priceProfile, middleLeft + metricWidth + metricGap, metricTop, metricWidth, out var secondMetric));
+        row.Controls.Add(MakeUsageMetric(metrics[2].Caption, metrics[2].Bucket, priceProfile, middleLeft + ((metricWidth + metricGap) * 2), metricTop, metricWidth, out var thirdMetric));
 
-        var quotaLeft = stacked ? 18 : width - effectiveRightWidth + 14;
+        var quotaLeft = stacked ? ScaleUi(18) : width - effectiveRightWidth + ScaleUi(14);
         var quotaControlWidth = stacked
             ? hasTwoQuotaSlots
-                ? Math.Max(180, (width - 54) / 2)
-                : width - 36
-            : effectiveRightWidth - 40;
+                ? Math.Max(ScaleUi(180), (width - ScaleUi(54)) / 2)
+                : width - ScaleUi(36)
+            : effectiveRightWidth - ScaleUi(40);
         PillLabel? primaryQuota = null;
         PillLabel? secondaryQuota = null;
         QuotaProgressBar? primaryProgress = null;
         QuotaProgressBar? secondaryProgress = null;
         var quotaContentBottom = 0;
-        var singleQuotaTop = stacked ? 294 : 22;
-        var dualQuotaTop = stacked ? 294 : 16;
+        var singleQuotaTop = stacked ? ScaleUi(294) : ScaleUi(22);
+        var dualQuotaTop = stacked ? ScaleUi(294) : ScaleUi(16);
         if (account.IsCompatibleApi)
         {
             var apiQuota = MakeBadge(
@@ -11534,7 +11783,7 @@ public partial class Form1 : Form
                 Color.FromArgb(44, _palette.PrimaryColor),
                 _palette.PrimaryColor);
             apiQuota.Width = quotaControlWidth;
-            apiQuota.Height = stacked ? 36 : 34;
+            apiQuota.Height = stacked ? ScaleUi(36) : ScaleUi(34);
             row.Controls.Add(apiQuota);
             primaryQuota = apiQuota;
             quotaContentBottom = apiQuota.Bottom;
@@ -11551,15 +11800,15 @@ public partial class Form1 : Form
                 Color.FromArgb(44, fiveHourColor),
                 fiveHourColor);
             fiveHour.Width = quotaControlWidth;
-            fiveHour.Height = stacked ? 32 : 30;
+            fiveHour.Height = stacked ? ScaleUi(32) : ScaleUi(30);
             row.Controls.Add(fiveHour);
             _toolTip.SetToolTip(fiveHour, GetOfficialQuotaToolTip(fiveHourWindow, "5h"));
             primaryQuota = fiveHour;
             primaryProgress = MakeQuotaProgressBar(
                 fiveHourWindow?.RemainingPercent,
-                quotaLeft + 8,
-                stacked ? 332 : 50,
-                quotaControlWidth - 16,
+                quotaLeft + ScaleUi(8),
+                stacked ? ScaleUi(332) : ScaleUi(50),
+                quotaControlWidth - ScaleUi(16),
                 fiveHourColor);
             row.Controls.Add(primaryProgress);
             quotaContentBottom = Math.Max(fiveHour.Bottom, primaryProgress.Bottom);
@@ -11567,20 +11816,20 @@ public partial class Form1 : Form
             var weeklyColor = GetQuotaColor(weeklyWindow?.RemainingPercent);
             var weekly = MakeBadge(
                 FormatQuotaRemaining(weeklyWindow, "周"),
-                stacked ? quotaLeft + quotaControlWidth + 18 : quotaLeft,
-                stacked ? dualQuotaTop : 58,
+                stacked ? quotaLeft + quotaControlWidth + ScaleUi(18) : quotaLeft,
+                stacked ? dualQuotaTop : ScaleUi(58),
                 Color.FromArgb(44, weeklyColor),
                 weeklyColor);
             weekly.Width = quotaControlWidth;
-            weekly.Height = stacked ? 32 : 30;
+            weekly.Height = stacked ? ScaleUi(32) : ScaleUi(30);
             row.Controls.Add(weekly);
             _toolTip.SetToolTip(weekly, GetOfficialQuotaToolTip(weeklyWindow, "周"));
             secondaryQuota = weekly;
             secondaryProgress = MakeQuotaProgressBar(
                 weeklyWindow?.RemainingPercent,
-                (stacked ? quotaLeft + quotaControlWidth + 18 : quotaLeft) + 8,
-                stacked ? 332 : 92,
-                quotaControlWidth - 16,
+                (stacked ? quotaLeft + quotaControlWidth + ScaleUi(18) : quotaLeft) + ScaleUi(8),
+                stacked ? ScaleUi(332) : ScaleUi(92),
+                quotaControlWidth - ScaleUi(16),
                 weeklyColor);
             row.Controls.Add(secondaryProgress);
             quotaContentBottom = Math.Max(quotaContentBottom, Math.Max(weekly.Bottom, secondaryProgress.Bottom));
@@ -11596,30 +11845,30 @@ public partial class Form1 : Form
                 Color.FromArgb(44, weeklyColor),
                 weeklyColor);
             weekly.Width = quotaControlWidth;
-            weekly.Height = stacked ? 32 : 30;
+            weekly.Height = stacked ? ScaleUi(32) : ScaleUi(30);
             row.Controls.Add(weekly);
             _toolTip.SetToolTip(weekly, GetOfficialQuotaToolTip(weeklyWindow, "周"));
             primaryQuota = weekly;
             primaryProgress = MakeQuotaProgressBar(
                 weeklyWindow?.RemainingPercent,
-                quotaLeft + 8,
-                stacked ? 332 : 50,
-                quotaControlWidth - 16,
+                quotaLeft + ScaleUi(8),
+                stacked ? ScaleUi(332) : ScaleUi(50),
+                quotaControlWidth - ScaleUi(16),
                 weeklyColor);
             row.Controls.Add(primaryProgress);
 
             var noFiveHourLimitLeft = stacked
-                ? quotaLeft + quotaControlWidth + 18
+                ? quotaLeft + quotaControlWidth + ScaleUi(18)
                 : quotaLeft;
             var noFiveHourLimit = MakeBadge(
                 "无 5h 限额",
                 noFiveHourLimitLeft,
-                stacked ? dualQuotaTop : 58,
+                stacked ? dualQuotaTop : ScaleUi(58),
                 Color.FromArgb(28, _palette.MutedTextColor),
                 _palette.MutedTextColor);
             noFiveHourLimit.Name = "QuotaAvailabilitySecondary";
             noFiveHourLimit.Width = quotaControlWidth;
-            noFiveHourLimit.Height = stacked ? 32 : 30;
+            noFiveHourLimit.Height = stacked ? ScaleUi(32) : ScaleUi(30);
             row.Controls.Add(noFiveHourLimit);
             _toolTip.SetToolTip(noFiveHourLimit, "官方当前未返回 5h 额度窗口。");
             secondaryQuota = noFiveHourLimit;
@@ -11650,15 +11899,15 @@ public partial class Form1 : Form
                 Color.FromArgb(44, quotaColor),
                 quotaColor);
             quota.Width = quotaControlWidth;
-            quota.Height = stacked ? 36 : 34;
+            quota.Height = stacked ? ScaleUi(36) : ScaleUi(34);
             row.Controls.Add(quota);
             _toolTip.SetToolTip(quota, GetOfficialQuotaToolTip(window, windowLabel));
             primaryQuota = quota;
             primaryProgress = MakeQuotaProgressBar(
                 remaining,
-                quotaLeft + 8,
-                stacked ? 336 : 60,
-                quotaControlWidth - 16,
+                quotaLeft + ScaleUi(8),
+                stacked ? ScaleUi(336) : ScaleUi(60),
+                quotaControlWidth - ScaleUi(16),
                 quotaColor);
             row.Controls.Add(primaryProgress);
             quotaContentBottom = Math.Max(quota.Bottom, primaryProgress.Bottom);
@@ -11672,7 +11921,7 @@ public partial class Form1 : Form
                 Color.FromArgb(44, _palette.MutedTextColor),
                 _palette.MutedTextColor);
             quota.Width = quotaControlWidth;
-            quota.Height = stacked ? 36 : 34;
+            quota.Height = stacked ? ScaleUi(36) : ScaleUi(34);
             row.Controls.Add(quota);
             primaryQuota = quota;
             quotaContentBottom = quota.Bottom;
@@ -11682,14 +11931,14 @@ public partial class Form1 : Form
             account.IsCompatibleApi,
             quotaLimitType,
             usage);
-        var singleDetailHeight = stacked ? 54 : 58;
+        var singleDetailHeight = stacked ? ScaleUi(54) : ScaleUi(58);
         var detailLabelLeft = quotaLeft;
         var detailBlockHeight = hasTwoDetailLines ? resetAreaHeight : singleDetailHeight;
         var detailTop = quotaContentBottom + Math.Max(
-            8,
+            ScaleUi(6),
             (actionTop - quotaContentBottom - detailBlockHeight) / 2);
         var detailLabelWidth = stacked
-            ? width - 36
+            ? width - ScaleUi(36)
             : quotaControlWidth;
         var detail = new Label
         {
@@ -11699,7 +11948,7 @@ public partial class Form1 : Form
             Top = detailTop,
             Width = detailLabelWidth,
             Height = hasTwoDetailLines ? resetLineHeight : singleDetailHeight,
-            Font = new Font(Font.FontFamily, hasTwoDetailLines ? 8F : 8.35F),
+            Font = UiFontCache.Get(Font.FontFamily, hasTwoDetailLines ? 8F : 8.35F),
             TextAlign = ContentAlignment.MiddleCenter,
             AutoEllipsis = false,
             UseMnemonic = false,
@@ -11721,10 +11970,10 @@ public partial class Form1 : Form
                 Name = "QuotaResetSecondaryDetail",
                 Text = secondaryDetailText ?? string.Empty,
                 Left = detailLabelLeft,
-                Top = detail.Bottom + 2,
+                Top = detail.Bottom + resetLineGap,
                 Width = detailLabelWidth,
                 Height = resetLineHeight,
-                Font = new Font(Font.FontFamily, 8F),
+                Font = UiFontCache.Get(Font.FontFamily, 8F),
                 TextAlign = ContentAlignment.MiddleCenter,
                 AutoEllipsis = false,
                 UseMnemonic = false,
@@ -11735,14 +11984,17 @@ public partial class Form1 : Form
             row.Controls.Add(secondaryDetail);
         }
 
-        var rightContentEdge = stacked ? width - 18 : width - 26;
-        var actionLeft = rightContentEdge - 290;
+        var rightContentEdge = stacked ? width - ScaleUi(18) : width - ScaleUi(26);
+        var testBtnWidth = ScaleUi(180);
+        var detailBtnWidth = account.IsCompatibleApi ? ScaleUi(104) : ScaleUi(100);
+        var btnGap = ScaleUi(10);
+        var actionLeft = rightContentEdge - (testBtnWidth + btnGap + detailBtnWidth);
         Button? testAction = null;
         if (!account.IsCompatibleApi)
         {
             var accountKey = QuotaAccountIdentity.CreateKey(account);
             var testing = _minimalQuotaTestsInProgress.Contains(accountKey);
-            testAction = MakeActionButton(testing ? "测试中…" : "测试", actionLeft, actionTop, 180, false);
+            testAction = MakeActionButton(testing ? "测试中…" : "测试", actionLeft, actionTop, testBtnWidth, false);
             testAction.Height = actionHeight;
             testAction.Name = "MinimalQuotaTestAction";
             testAction.AccessibleDescription = accountKey;
@@ -11754,9 +12006,8 @@ public partial class Form1 : Form
             row.Controls.Add(testAction);
         }
 
-        var detailLeft = account.IsCompatibleApi ? rightContentEdge - 104 : actionLeft + 190;
-        var detailWidth = account.IsCompatibleApi ? 104 : 100;
-        var openDetail = MakeActionButton("详情", detailLeft, actionTop, detailWidth, false);
+        var detailLeft = account.IsCompatibleApi ? rightContentEdge - detailBtnWidth : actionLeft + testBtnWidth + btnGap;
+        var openDetail = MakeActionButton("详情", detailLeft, actionTop, detailBtnWidth, false);
         openDetail.Height = actionHeight;
         openDetail.Click += (_, _) => SelectAccount(account.Name);
         row.Controls.Add(openDetail);
@@ -11837,7 +12088,7 @@ public partial class Form1 : Form
             Top = compact ? 14 : 18,
             Width = Math.Max(120, cardWidth - innerLeft - titleLeft),
             Height = 50,
-            Font = new Font(Font.FontFamily, 12F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 12F, FontStyle.Bold),
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true,
@@ -11857,8 +12108,8 @@ public partial class Form1 : Form
         var visibleMeta = account.IsCompatibleApi
             ? "余额请到服务商账单查看"
             : $"{resetSummary} · {observed}";
-        var subtitleFont = new Font(Font.FontFamily, 8.7F, FontStyle.Bold);
-        var metaFont = new Font(Font.FontFamily, 8.6F);
+        var subtitleFont = UiFontCache.Get(Font.FontFamily, 8.7F, FontStyle.Bold);
+        var metaFont = UiFontCache.Get(Font.FontFamily, 8.6F);
         var headerGeometry = CalculateQuotaDetailHeaderGeometry(
             innerLeft,
             innerWidth,
@@ -11998,7 +12249,7 @@ public partial class Form1 : Form
             Top = modelDistribution.Bottom + 16,
             Width = 220,
             Height = 44,
-            Font = new Font(Font.FontFamily, 10F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 10F, FontStyle.Bold),
             AutoEllipsis = false,
             TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true,
@@ -12121,7 +12372,7 @@ public partial class Form1 : Form
                 ? width - 36
                 : Math.Max(160, width - monitorToggleWidth - 54),
             Height = 38,
-            Font = new Font(Font.FontFamily, 10F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 10F, FontStyle.Bold),
             AutoEllipsis = false,
             TextAlign = ContentAlignment.MiddleLeft,
             UseMnemonic = false
@@ -12223,7 +12474,7 @@ public partial class Form1 : Form
                 _palette.SurfaceAltColor,
                 _palette.SecondaryAccentColor,
                 0.022F),
-            Font = new Font(Font.FontFamily, 9F)
+            Font = UiFontCache.Get(Font.FontFamily, 9F)
         };
         panel.Controls.Add(gauge);
 
@@ -12235,7 +12486,7 @@ public partial class Form1 : Form
             Top = gauge.Bottom + 2,
             Width = gauge.Width,
             Height = 32,
-            Font = new Font(Font.FontFamily, 8.7F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 8.7F, FontStyle.Bold),
             AutoEllipsis = false,
             TextAlign = ContentAlignment.MiddleCenter,
             UseCompatibleTextRendering = true,
@@ -12296,7 +12547,7 @@ public partial class Form1 : Form
             Top = compact ? 8 : 20,
             Width = infoWidth - (compact ? 28 : 44),
             Height = compact ? 38 : 48,
-            Font = new Font(Font.FontFamily, compact ? 10.5F : 11.4F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, compact ? 10.5F : 11.4F, FontStyle.Bold),
             AutoEllipsis = false,
             TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true
@@ -12334,7 +12585,7 @@ public partial class Form1 : Form
             Top = compact ? 60 : 96,
             Width = infoWidth - (compact ? 28 : 44),
             Height = compact ? 34 : 42,
-            Font = new Font(Font.FontFamily, compact ? 8.6F : 9.1F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, compact ? 8.6F : 9.1F, FontStyle.Bold),
             AutoEllipsis = false,
             TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true
@@ -12396,7 +12647,7 @@ public partial class Form1 : Form
                 _palette.PrimaryColor);
             officialQuota.Width = quotaWidth;
             officialQuota.Height = controlHeight;
-            officialQuota.Font = new Font(Font.FontFamily, compact ? 8.6F : 9.2F, FontStyle.Bold);
+            officialQuota.Font = UiFontCache.Get(Font.FontFamily, compact ? 8.6F : 9.2F, FontStyle.Bold);
             infoCard.Controls.Add(officialQuota);
 
             var accountKey = QuotaAccountIdentity.CreateKey(account);
@@ -12411,7 +12662,7 @@ public partial class Form1 : Form
             testAction.Padding = Padding.Empty;
             testAction.TextAlign = ContentAlignment.MiddleCenter;
             testAction.UseMnemonic = false;
-            testAction.Font = new Font(Font.FontFamily, compact ? 8.9F : 9.4F, FontStyle.Bold);
+            testAction.Font = UiFontCache.Get(Font.FontFamily, compact ? 8.9F : 9.4F, FontStyle.Bold);
             testAction.Name = "MinimalQuotaTestAction";
             testAction.AccessibleDescription = accountKey;
             testAction.Enabled = !testing;
@@ -12433,7 +12684,7 @@ public partial class Form1 : Form
             queryResetCount.Padding = Padding.Empty;
             queryResetCount.TextAlign = ContentAlignment.MiddleCenter;
             queryResetCount.UseMnemonic = false;
-            queryResetCount.Font = new Font(Font.FontFamily, compact ? 8.9F : 9.4F, FontStyle.Bold);
+            queryResetCount.Font = UiFontCache.Get(Font.FontFamily, compact ? 8.9F : 9.4F, FontStyle.Bold);
             queryResetCount.Click += async (_, _) => await QueryUsageLimitResetAsync(account);
             _toolTip.SetToolTip(
                 queryResetCount,
@@ -12449,7 +12700,7 @@ public partial class Form1 : Form
             resetAction.Height = controlHeight;
             resetAction.Padding = Padding.Empty;
             resetAction.TextAlign = ContentAlignment.MiddleCenter;
-            resetAction.Font = new Font(Font.FontFamily, compact ? 8.9F : 9.4F, FontStyle.Bold);
+            resetAction.Font = UiFontCache.Get(Font.FontFamily, compact ? 8.9F : 9.4F, FontStyle.Bold);
             if (resetAction is ModernButton modernResetAction)
             {
                 modernResetAction.AllowMultilineText = true;
@@ -12827,7 +13078,7 @@ public partial class Form1 : Form
             var selected = _quotaTrendRange == option.Range;
             var button = MakeActionButton(option.Label, rangeLeft, buttonTop, rangeWidths[index], selected);
             button.Height = 36;
-            button.Font = new Font(Font.FontFamily, 8F, selected ? FontStyle.Bold : FontStyle.Regular);
+            button.Font = UiFontCache.Get(Font.FontFamily, 8F, selected ? FontStyle.Bold : FontStyle.Regular);
             if (button is ModernButton rangeButton)
             {
                 rangeButton.AutoShrinkText = false;
@@ -13604,7 +13855,7 @@ public partial class Form1 : Form
             Top = top,
             Width = width,
             Height = height,
-            Font = new Font(Font.FontFamily, 8.8F, bold ? FontStyle.Bold : FontStyle.Regular),
+            Font = UiFontCache.Get(Font.FontFamily, 8.8F, bold ? FontStyle.Bold : FontStyle.Regular),
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
             BackColor = Color.Transparent,
@@ -13622,7 +13873,7 @@ public partial class Form1 : Form
             Top = top,
             Width = width,
             Height = height,
-            Font = new Font(Font.FontFamily, muted ? 8.3F : 8.9F, bold ? FontStyle.Bold : FontStyle.Regular),
+            Font = UiFontCache.Get(Font.FontFamily, muted ? 8.3F : 8.9F, bold ? FontStyle.Bold : FontStyle.Regular),
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
             BackColor = Color.Transparent
@@ -13676,7 +13927,7 @@ public partial class Form1 : Form
             Top = 8,
             Width = Math.Min(Math.Max(48, width - 20), caption.Length >= 3 ? 70 : 58),
             Height = 24,
-            Font = new Font(Font.FontFamily, 7.7F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 7.7F, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleCenter,
             UseCompatibleTextRendering = true,
             UseMnemonic = false,
@@ -13694,7 +13945,7 @@ public partial class Form1 : Form
             Top = 32,
             Width = width - 20,
             Height = costHeight,
-            Font = new Font(Font.FontFamily, height >= 100 ? 10.8F : 10F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, height >= 100 ? 10.8F : 10F, FontStyle.Bold),
             AutoEllipsis = false,
             TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true,
@@ -13711,7 +13962,7 @@ public partial class Form1 : Form
             Top = tokenTop,
             Width = width - 20,
             Height = Math.Max(18, height - tokenTop - 4),
-            Font = new Font(Font.FontFamily, height >= 100 ? 7.8F : 7.3F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, height >= 100 ? 7.8F : 7.3F, FontStyle.Bold),
             AutoEllipsis = false,
             TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true,
@@ -13738,13 +13989,15 @@ public partial class Form1 : Form
         out UsageMetricBinding binding)
     {
         var accent = GetUsageMetricAccent(caption);
+        var panelHeight = ScaleUi(134);
+        var sidePad = ScaleUi(12);
         var panel = new RoundedPanel
         {
             Left = left,
             Top = top,
             Width = width,
-            Height = 134,
-            Radius = 14,
+            Height = panelHeight,
+            Radius = ScaleUi(14),
             BackColor = _palette.CardColor,
             BorderColor = UiDesign.Blend(_palette.BorderColor, accent, 0.24F),
             UseGradient = true,
@@ -13758,11 +14011,11 @@ public partial class Form1 : Form
         var captionLabel = new PillLabel
         {
             Text = caption,
-            Left = 12,
-            Top = 10,
-            Width = Math.Min(width - 24, caption.Length >= 3 ? 76 : 64),
-            Height = 30,
-            Font = new Font(Font.FontFamily, 8.7F, FontStyle.Bold),
+            Left = sidePad,
+            Top = ScaleUi(10),
+            Width = Math.Min(Math.Max(ScaleUi(48), width - (sidePad * 2)), ScaleUi(caption.Length >= 3 ? 80 : 68)),
+            Height = ScaleUi(30),
+            Font = UiFontCache.Get(Font.FontFamily, 8.7F, FontStyle.Bold),
             AutoEllipsis = false,
             TextAlign = ContentAlignment.MiddleCenter,
             UseCompatibleTextRendering = true,
@@ -13776,12 +14029,12 @@ public partial class Form1 : Form
         var total = new Label
         {
             Text = FormatEstimatedCost(usage, priceProfile),
-            Left = 12,
-            Top = 43,
-            Width = width - 24,
-            Height = 44,
-            Font = new Font(Font.FontFamily, 12.4F, FontStyle.Bold),
-            AutoEllipsis = false,
+            Left = sidePad,
+            Top = ScaleUi(43),
+            Width = Math.Max(ScaleUi(40), width - (sidePad * 2)),
+            Height = ScaleUi(44),
+            Font = UiFontCache.Get(Font.FontFamily, 12.4F, FontStyle.Bold),
+            AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true,
             UseMnemonic = false
@@ -13792,12 +14045,12 @@ public partial class Form1 : Form
         var token = new Label
         {
             Text = $"{FormatTokens(usage.TotalTokens)} token",
-            Left = 12,
-            Top = 92,
-            Width = width - 24,
-            Height = 30,
-            Font = new Font(Font.FontFamily, 8F, FontStyle.Bold),
-            AutoEllipsis = false,
+            Left = sidePad,
+            Top = ScaleUi(92),
+            Width = Math.Max(ScaleUi(40), width - (sidePad * 2)),
+            Height = ScaleUi(32),
+            Font = UiFontCache.Get(Font.FontFamily, 8F, FontStyle.Bold),
+            AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true,
             UseMnemonic = false
@@ -13816,16 +14069,17 @@ public partial class Form1 : Form
 
     private Control MakeInfoRow(string caption, string value, int left, int top, int width)
     {
-        var panel = new Panel { Left = left, Top = top, Width = width, Height = 88, BackColor = Color.Transparent };
+        var rowHeight = ScaleUi(82);
+        var panel = new Panel { Left = left, Top = top, Width = width, Height = rowHeight, BackColor = Color.Transparent };
 
         var captionLabel = new Label
         {
             Text = caption,
             Left = 0,
             Top = 0,
-            Width = width - 20,
-            Height = 36,
-            Font = new Font(Font.FontFamily, 9.4F, FontStyle.Bold),
+            Width = Math.Max(ScaleUi(40), width - ScaleUi(20)),
+            Height = ScaleUi(32),
+            Font = UiFontCache.Get(Font.FontFamily, 9.4F, FontStyle.Bold),
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft
         };
@@ -13836,10 +14090,10 @@ public partial class Form1 : Form
         {
             Text = value,
             Left = 0,
-            Top = 44,
-            Width = width - 4,
-            Height = 38,
-            Font = new Font(Font.FontFamily, 9.4F),
+            Top = ScaleUi(36),
+            Width = Math.Max(ScaleUi(40), width - ScaleUi(4)),
+            Height = ScaleUi(36),
+            Font = UiFontCache.Get(Font.FontFamily, 9.4F),
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft
         };
@@ -13851,13 +14105,14 @@ public partial class Form1 : Form
 
     private Control MakeMetric(string caption, string value, int left, int top, int width)
     {
+        var pad = ScaleUi(12);
         var panel = new RoundedPanel
         {
             Left = left,
             Top = top,
             Width = width,
-            Height = 96,
-            Radius = 10,
+            Height = ScaleUi(96),
+            Radius = ScaleUi(12),
             BackColor = _palette.SurfaceAltColor,
             BorderColor = _palette.BorderColor,
             UseGradient = true,
@@ -13867,11 +14122,11 @@ public partial class Form1 : Form
         var captionLabel = new Label
         {
             Text = caption,
-            Left = 10,
-            Top = 12,
-            Width = width - 20,
-            Height = 36,
-            Font = new Font(Font.FontFamily, 9F),
+            Left = pad,
+            Top = ScaleUi(12),
+            Width = Math.Max(ScaleUi(28), width - (pad * 2)),
+            Height = ScaleUi(32),
+            Font = UiFontCache.Get(Font.FontFamily, 9F),
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft
         };
@@ -13881,11 +14136,11 @@ public partial class Form1 : Form
         var valueLabel = new Label
         {
             Text = value,
-            Left = 10,
-            Top = 56,
-            Width = width - 20,
-            Height = 34,
-            Font = new Font(Font.FontFamily, 9.6F, FontStyle.Bold),
+            Left = pad,
+            Top = ScaleUi(52),
+            Width = Math.Max(ScaleUi(28), width - (pad * 2)),
+            Height = ScaleUi(34),
+            Font = UiFontCache.Get(Font.FontFamily, 9.6F, FontStyle.Bold),
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft
         };
@@ -15355,7 +15610,7 @@ public partial class Form1 : Form
             StrokeColor = Color.FromArgb(Math.Min(92, Math.Max(34, (int)fore.A)), fore),
             BackColor = Color.Transparent,
             ForeColor = fore,
-            Font = new Font(Font.FontFamily, 8.5F, FontStyle.Bold)
+            Font = UiFontCache.Get(Font.FontFamily, 8.5F, FontStyle.Bold)
         };
     }
 
@@ -15682,7 +15937,7 @@ public partial class Form1 : Form
             Tag = "status-check",
             Radius = 13,
             Padding = new Padding(10, 0, 10, 0),
-            Font = new Font(Font.FontFamily, 9F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 9F, FontStyle.Bold),
             IconText = string.Empty,
             IconWidth = 0,
             ShowIconTile = false,
@@ -15722,7 +15977,7 @@ public partial class Form1 : Form
             Tag = "group-toggle",
             Radius = 18,
             Padding = new Padding(12, 0, 12, 0),
-            Font = new Font(Font.FontFamily, 8.5F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 8.5F, FontStyle.Bold),
             IconText = string.Empty,
             IconWidth = 0,
             ShowIconTile = false,
@@ -16555,8 +16810,8 @@ public partial class Form1 : Form
         using var dialog = new Form
         {
             Text = "选择 ChatGPT 功能账号",
-            ClientSize = new Size(640, 350),
-            MinimumSize = new Size(560, 320),
+            ClientSize = new Size(640, 368),
+            MinimumSize = new Size(560, 340),
             StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false,
@@ -16564,10 +16819,11 @@ public partial class Form1 : Form
             ShowInTaskbar = false,
             AutoScaleMode = AutoScaleMode.Dpi,
             AutoScaleDimensions = new SizeF(96F, 96F),
-            Font = new Font(Font.FontFamily, 9.25F)
+            Font = UiFontCache.Get(Font.FontFamily, 9.25F)
         };
         ThemeStyler.ApplyDialog(dialog, _palette);
 
+        var maxTextWidth = ScaleUi(572);
         var layout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -16591,7 +16847,7 @@ public partial class Form1 : Form
                    "它是必要条件，不保证功能一定开放。语音仍受套餐、工作区策略和灰度限制，" +
                    "手机端必须登录同一 ChatGPT 账号与工作区。",
             AutoSize = true,
-            MaximumSize = new Size(572, 0),
+            MaximumSize = new Size(maxTextWidth, 0),
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, 0, 12),
             UseMnemonic = false
@@ -16608,10 +16864,10 @@ public partial class Form1 : Form
         {
             Text = currentBindingText,
             AutoSize = true,
-            MaximumSize = new Size(572, 0),
+            MaximumSize = new Size(maxTextWidth, 0),
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, 0, 8),
-            Font = new Font(dialog.Font.FontFamily, 9F, FontStyle.Bold),
+            Font = UiFontCache.Get(dialog.Font.FontFamily, 9F, FontStyle.Bold),
             UseMnemonic = false
         };
         ThemeStyler.ApplyLabel(currentBindingLabel, _palette);
@@ -16622,13 +16878,11 @@ public partial class Form1 : Form
                 : _palette.MutedTextColor;
         layout.Controls.Add(currentBindingLabel, 0, 1);
 
-        var picker = new ComboBox
+        var picker = new ThemedComboBox
         {
-            Dock = DockStyle.Top,
-            MinimumSize = new Size(0, 34),
-            Margin = new Padding(0, 0, 0, 10),
             DropDownStyle = ComboBoxStyle.DropDownList,
-            AccessibleName = "ChatGPT 功能账号"
+            AccessibleName = "ChatGPT 功能账号",
+            Font = UiFontCache.Get(dialog.Font.FontFamily, 9.3F)
         };
         var currentBindingIndex = -1;
         var currentBindingKey = currentBinding == null
@@ -16660,14 +16914,23 @@ public partial class Form1 : Form
             picker.SelectedIndex = currentBindingIndex >= 0 ? currentBindingIndex : 0;
         }
         ThemeStyler.ApplyComboBox(picker, _palette);
-        layout.Controls.Add(picker, 0, 2);
+        var pickerShell = new ModernInputShell(picker)
+        {
+            Dock = DockStyle.Top,
+            Height = 44,
+            Margin = new Padding(0, 0, 0, 12),
+            Radius = 11,
+            Enabled = picker.Enabled
+        };
+        pickerShell.ApplyPalette(_palette);
+        layout.Controls.Add(pickerShell, 0, 2);
 
         var routingNote = new Label
         {
             Text = "下次从“语音 / 手机”启动时，普通模型请求将使用当前 PAT/API；" +
                    "语音实时会话可能使用所选 ChatGPT 账号的权益。当前运行中的 Codex 不会因绑定操作立即切换。",
             AutoSize = true,
-            MaximumSize = new Size(572, 0),
+            MaximumSize = new Size(maxTextWidth, 0),
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, 0, 10),
             UseMnemonic = false
@@ -16694,21 +16957,23 @@ public partial class Form1 : Form
             BackColor = Color.Transparent
         };
 
-        var cancel = new Button
+        var cancel = new ModernButton
         {
             Text = "取消",
-            Width = 96,
-            Height = 40,
+            Width = 104,
+            Height = 42,
+            Radius = 11,
             Margin = new Padding(8, 0, 0, 0),
             DialogResult = DialogResult.Cancel
         };
         ThemeStyler.ApplySoftButton(cancel, _palette);
 
-        var confirm = new Button
+        var confirm = new ModernButton
         {
             Text = "使用此账号",
-            Width = 112,
-            Height = 40,
+            Width = 124,
+            Height = 42,
+            Radius = 11,
             Margin = Padding.Empty,
             DialogResult = DialogResult.OK,
             Enabled = candidates.Count > 0
@@ -16716,11 +16981,12 @@ public partial class Form1 : Form
         ThemeStyler.ApplyPrimaryButton(confirm, _palette);
 
         var removeRequested = false;
-        var unbind = new Button
+        var unbind = new ModernButton
         {
             Text = "解除当前绑定",
-            Width = 126,
-            Height = 40,
+            Width = 136,
+            Height = 42,
+            Radius = 11,
             Margin = new Padding(8, 0, 0, 0),
             Enabled = hasSavedBinding
         };

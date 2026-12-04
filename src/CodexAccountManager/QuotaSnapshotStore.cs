@@ -74,7 +74,10 @@ internal sealed class QuotaSnapshotStore
             info.PlanType);
         lock (_gate)
         {
-            var file = LoadUnsafe();
+            if (!TryLoadForMutationUnsafe(out var file))
+            {
+                return;
+            }
             var existing = file.Accounts.FirstOrDefault(item =>
                 item.AccountKey.Equals(snapshot.AccountKey, StringComparison.Ordinal));
             if (existing != null && existing.ObservedAtUtc > snapshot.ObservedAtUtc)
@@ -95,12 +98,52 @@ internal sealed class QuotaSnapshotStore
         var accountKey = QuotaAccountIdentity.CreateKey(account);
         lock (_gate)
         {
-            var file = LoadUnsafe();
+            if (!TryLoadForMutationUnsafe(out var file))
+            {
+                return;
+            }
             if (file.Accounts.RemoveAll(item =>
                     item.AccountKey.Equals(accountKey, StringComparison.Ordinal)) > 0)
             {
                 SaveUnsafe(file);
             }
+        }
+    }
+
+    private SnapshotFile? _lastLoadedFile;
+
+    private bool TryLoadForMutationUnsafe(out SnapshotFile file)
+    {
+        if (!File.Exists(_path))
+        {
+            file = new SnapshotFile();
+            return true;
+        }
+
+        try
+        {
+            var raw = AtomicFilePersistence.ReadAllTextWithRetry(_path);
+            file = ParseAndNormalize(raw);
+            _lastLoadedFile = CloneSnapshotFile(file);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Never overwrite an existing multi-account snapshot file with a blank document
+            // when a transient external lock prevents reading it; reuse our last known state
+            // if available, or skip this optional cache write safely.
+            if (_lastLoadedFile != null)
+            {
+                file = CloneSnapshotFile(_lastLoadedFile);
+                return true;
+            }
+            file = new SnapshotFile();
+            return false;
+        }
+        catch
+        {
+            file = new SnapshotFile();
+            return true;
         }
     }
 
@@ -113,19 +156,14 @@ internal sealed class QuotaSnapshotStore
                 return new SnapshotFile();
             }
 
-            var file = JsonSerializer.Deserialize<SnapshotFile>(
-                           File.ReadAllText(_path),
-                           JsonOptions) ??
-                       new SnapshotFile();
-            file.Accounts ??= [];
-            file.Accounts = file.Accounts
-                .Where(item => !string.IsNullOrWhiteSpace(item.AccountKey) &&
-                               item.ObservedAtUtc > DateTimeOffset.MinValue)
-                .GroupBy(item => item.AccountKey, StringComparer.Ordinal)
-                .Select(group => group.OrderByDescending(item => item.ObservedAtUtc).First())
-                .ToList();
-            file.SchemaVersion = CurrentSchemaVersion;
+            var raw = AtomicFilePersistence.ReadAllTextWithRetry(_path);
+            var file = ParseAndNormalize(raw);
+            _lastLoadedFile = CloneSnapshotFile(file);
             return file;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return _lastLoadedFile != null ? CloneSnapshotFile(_lastLoadedFile) : new SnapshotFile();
         }
         catch
         {
@@ -135,36 +173,40 @@ internal sealed class QuotaSnapshotStore
         }
     }
 
+    private static SnapshotFile ParseAndNormalize(string raw)
+    {
+        var file = JsonSerializer.Deserialize<SnapshotFile>(
+                       raw,
+                       JsonOptions) ??
+                   new SnapshotFile();
+        file.Accounts ??= [];
+        file.Accounts = file.Accounts
+            .Where(item => !string.IsNullOrWhiteSpace(item.AccountKey) &&
+                           item.ObservedAtUtc > DateTimeOffset.MinValue)
+            .GroupBy(item => item.AccountKey, StringComparer.Ordinal)
+            .Select(group => group.OrderByDescending(item => item.ObservedAtUtc).First())
+            .ToList();
+        file.SchemaVersion = CurrentSchemaVersion;
+        return file;
+    }
+
+    private static SnapshotFile CloneSnapshotFile(SnapshotFile source) =>
+        new()
+        {
+            SchemaVersion = source.SchemaVersion,
+            Accounts = source.Accounts.ToList()
+        };
+
     private void SaveUnsafe(SnapshotFile file)
     {
         file.SchemaVersion = CurrentSchemaVersion;
         file.Accounts = file.Accounts
             .OrderBy(item => item.AccountKey, StringComparer.Ordinal)
             .ToList();
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(_path)!);
-        var temporaryPath = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(
-                temporaryPath,
-                JsonSerializer.Serialize(file, JsonOptions),
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            File.Move(temporaryPath, _path, overwrite: true);
-        }
-        finally
-        {
-            try
-            {
-                if (File.Exists(temporaryPath))
-                {
-                    File.Delete(temporaryPath);
-                }
-            }
-            catch
-            {
-                // A leftover temporary file is harmless.
-            }
-        }
+        AtomicFilePersistence.WriteAllText(
+            _path,
+            JsonSerializer.Serialize(file, JsonOptions));
+        _lastLoadedFile = CloneSnapshotFile(file);
     }
 
     internal static void ValidateAccountIsolation()

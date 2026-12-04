@@ -60,7 +60,8 @@ internal sealed class CustomCodexThemeDialog : Form
         AutoScaleDimensions = new SizeF(96F, 96F);
         ClientSize = new Size(1040, 790);
         MinimumSize = new Size(900, 720);
-        Font = new Font("Microsoft YaHei UI", 9F);
+        Font = UiFontCache.Get("Microsoft YaHei UI", 9F);
+        DoubleBuffered = true;
         Padding = new Padding(24);
         ThemeStyler.ApplyDialog(this, _palette);
 
@@ -81,64 +82,89 @@ internal sealed class CustomCodexThemeDialog : Form
             Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left,
             BackColor = Color.Transparent
         };
+        editor.HandleCreated += (_, _) => NativeWindowTheme.ApplyScrollable(editor, ThemeStyler.IsDark(_palette));
         Controls.Add(editor);
 
         AddFieldLabel(editor, "主题名称", 0);
-        _nameBox.SetBounds(0, 30, 346, 38);
-        _nameBox.Font = new Font(Font.FontFamily, 9.3F);
+        _nameBox.Font = UiFontCache.Get(Font.FontFamily, 9.3F);
         _nameBox.TextChanged += (_, _) => RefreshPreview();
         ThemeStyler.ApplyInput(_nameBox, _palette);
-        editor.Controls.Add(_nameBox);
+        var nameShell = new ModernInputShell(_nameBox) { Left = 0, Top = 28, Width = 346, Height = 42, Radius = 10 };
+        nameShell.ApplyPalette(_palette);
+        editor.Controls.Add(nameShell);
 
         AddFieldLabel(editor, "界面模式", 82);
-        _modeBox.SetBounds(0, 112, 346, 40);
         _modeBox.DropDownStyle = ComboBoxStyle.DropDownList;
         _modeBox.Items.AddRange(["深色", "浅色"]);
         _modeBox.SelectedIndexChanged += (_, _) => RefreshPreview();
         ThemeStyler.ApplyComboBox(_modeBox, _palette);
-        editor.Controls.Add(_modeBox);
+        var modeShell = new ModernInputShell(_modeBox) { Left = 0, Top = 110, Width = 346, Height = 42, Radius = 10 };
+        modeShell.ApplyPalette(_palette);
+        editor.Controls.Add(modeShell);
 
         AddFieldLabel(editor, "代码配色", 166);
-        _codeThemeBox.SetBounds(0, 196, 346, 40);
         _codeThemeBox.DropDownStyle = ComboBoxStyle.DropDownList;
         _codeThemeBox.Items.AddRange(CodeThemes.Select(theme => theme.Label).ToArray());
         _codeThemeBox.SelectedIndexChanged += (_, _) => RefreshPreview();
         ThemeStyler.ApplyComboBox(_codeThemeBox, _palette);
-        editor.Controls.Add(_codeThemeBox);
+        var codeThemeShell = new ModernInputShell(_codeThemeBox) { Left = 0, Top = 194, Width = 346, Height = 42, Radius = 10 };
+        codeThemeShell.ApplyPalette(_palette);
+        editor.Controls.Add(codeThemeShell);
 
         AddFieldLabel(editor, "背景照片", 250);
-        _backgroundThumbnail.SetBounds(0, 280, 74, 74);
-        _backgroundThumbnail.BorderStyle = BorderStyle.FixedSingle;
+        var thumbFrame = new RoundedPanel
+        {
+            Left = 0,
+            Top = 278,
+            Width = 78,
+            Height = 78,
+            Radius = 10,
+            Padding = new Padding(3),
+            BackColor = UiDesign.Blend(_palette.InputBackColor, _palette.FormBackColor, 0.12F),
+            BorderColor = UiDesign.Blend(_palette.BorderColor, _palette.PrimaryColor, 0.16F),
+            UseGradient = false,
+            ShadowColor = Color.Transparent,
+            Elevation = 0
+        };
+        _backgroundThumbnail.Dock = DockStyle.Fill;
+        _backgroundThumbnail.BorderStyle = BorderStyle.None;
         _backgroundThumbnail.SizeMode = PictureBoxSizeMode.Zoom;
-        _backgroundThumbnail.BackColor = UiDesign.Blend(_palette.InputBackColor, _palette.FormBackColor, 0.12F);
+        _backgroundThumbnail.BackColor = thumbFrame.BackColor;
         _backgroundThumbnail.AccessibleName = "背景照片缩略图";
-        editor.Controls.Add(_backgroundThumbnail);
+        thumbFrame.Controls.Add(_backgroundThumbnail);
+        editor.Controls.Add(thumbFrame);
 
-        _backgroundPathBox.SetBounds(84, 280, 262, 34);
         _backgroundPathBox.ReadOnly = true;
         _backgroundPathBox.PlaceholderText = "尚未选择照片";
         ThemeStyler.ApplyInput(_backgroundPathBox, _palette);
-        editor.Controls.Add(_backgroundPathBox);
+        var bgPathShell = new ModernInputShell(_backgroundPathBox) { Left = 86, Top = 278, Width = 260, Height = 38, Radius = 9 };
+        bgPathShell.ApplyPalette(_palette);
+        editor.Controls.Add(bgPathShell);
         _chooseBackgroundButton.Text = "选择照片";
-        _chooseBackgroundButton.SetBounds(84, 320, 126, 34);
+        _chooseBackgroundButton.SetBounds(86, 320, 126, 36);
+        _chooseBackgroundButton.Radius = 9;
         ThemeStyler.ApplySoftButton(_chooseBackgroundButton, _palette);
         _chooseBackgroundButton.Click += async (_, _) => await ChooseBackgroundImageAsync();
         editor.Controls.Add(_chooseBackgroundButton);
         _clearBackgroundButton.Text = "清除";
-        _clearBackgroundButton.SetBounds(220, 320, 126, 34);
+        _clearBackgroundButton.SetBounds(220, 320, 126, 36);
+        _clearBackgroundButton.Radius = 9;
         ThemeStyler.ApplySoftButton(_clearBackgroundButton, _palette);
         _clearBackgroundButton.Click += (_, _) => ClearBackgroundImage();
         editor.Controls.Add(_clearBackgroundButton);
 
         AddFieldLabel(editor, "对比度", 370);
-        _contrastBox.SetBounds(0, 400, 346, 38);
+        _contrastBox.BorderStyle = BorderStyle.None;
         _contrastBox.Minimum = 70;
         _contrastBox.Maximum = 100;
         _contrastBox.Increment = 1;
+        _contrastBox.Font = UiFontCache.Get(Font.FontFamily, 9.5F);
         _contrastBox.ValueChanged += (_, _) => RefreshPreview();
         _contrastBox.BackColor = _palette.InputBackColor;
         _contrastBox.ForeColor = _palette.TextColor;
-        editor.Controls.Add(_contrastBox);
+        var contrastShell = new ModernInputShell(_contrastBox) { Left = 0, Top = 398, Width = 346, Height = 42, Radius = 10 };
+        contrastShell.ApplyPalette(_palette);
+        editor.Controls.Add(contrastShell);
 
         AddColorRow(editor, "强调色", "accent", 454);
         AddColorRow(editor, "背景色", "surface", 504);
@@ -220,7 +246,7 @@ internal sealed class CustomCodexThemeDialog : Form
             Top = top,
             Width = width,
             Height = height,
-            Font = new Font(Font.FontFamily, size, bold ? FontStyle.Bold : FontStyle.Regular),
+            Font = UiFontCache.Get(Font.FontFamily, size, bold ? FontStyle.Bold : FontStyle.Regular),
             TextAlign = ContentAlignment.MiddleLeft,
             UseMnemonic = false
         };
@@ -777,9 +803,10 @@ internal sealed class CodexThemePreviewControl : Control
         using var codeAccentBrush = new SolidBrush(ResolveCodeAccent(CodeThemeId, AccentColor));
         using var inkBrush = new SolidBrush(InkColor);
         using var mutedBrush = new SolidBrush(Color.FromArgb(190, InkColor));
-        using var titleFont = new Font("Microsoft YaHei UI", 16F, FontStyle.Bold, GraphicsUnit.Pixel);
-        using var bodyFont = new Font("Microsoft YaHei UI", 13F, FontStyle.Regular, GraphicsUnit.Pixel);
-        using var smallFont = new Font("Microsoft YaHei UI", 11F, FontStyle.Regular, GraphicsUnit.Pixel);
+        var titleFont = UiFontCache.Get("Microsoft YaHei UI", 16F, FontStyle.Bold, GraphicsUnit.Pixel);
+        var bodyFont = UiFontCache.Get("Microsoft YaHei UI", 13F, FontStyle.Regular, GraphicsUnit.Pixel);
+        var smallFont = UiFontCache.Get("Microsoft YaHei UI", 11F, FontStyle.Regular, GraphicsUnit.Pixel);
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
         g.FillEllipse(accentBrush, 18, 14, 16, 16);
         g.DrawString("Codex", titleFont, inkBrush, 44, 9);
         g.DrawString(ThemeName, bodyFont, mutedBrush, 230, 13);

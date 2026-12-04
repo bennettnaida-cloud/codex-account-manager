@@ -18,6 +18,11 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
     private readonly ThemedComboBox _mode = new();
     private readonly ThemedComboBox _node = new();
     private readonly ThemedComboBox _fallback = new();
+    private ModernInputShell _accountShell = null!;
+    private ModernInputShell _modeShell = null!;
+    private ModernInputShell _nodeShell = null!;
+    private ModernInputShell _fallbackShell = null!;
+    private readonly RoundedPanel _nodesShell = new();
     private readonly ListView _nodes = new();
     private readonly Label _bindingHint = new();
     private readonly Label _metrics = new();
@@ -106,11 +111,29 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
         try { _metrics.Text = text; } catch (Exception) { /* metrics reporting must not fault a probe */ }
     }
 
+    private float DpiScale => Math.Max(1F, DeviceDpi / 96F);
+    private int S(int px) => Math.Max(1, (int)Math.Round(px * DpiScale));
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        if (IsUsable)
+        {
+            LayoutWorkspace();
+        }
+    }
+
     private void Build()
     {
         ConfigureCard(_bindingCard, "AccountProxyBindingCard");
         ConfigureCard(_nodesCard, "ProxyNodeLibraryCard");
         ConfigureCard(_metricsCard, "ProxyMetricsCard");
+        _nodesShell.Radius = 12;
+        _nodesShell.Padding = new Padding(2);
+        _nodesShell.Margin = Padding.Empty;
+        _nodesShell.ShadowColor = Color.Transparent;
+        _nodesShell.Elevation = 0;
+        _nodesShell.AccentWidth = 0;
         Controls.Add(_bindingCard);
         Controls.Add(_nodesCard);
 
@@ -132,17 +155,21 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
             _fallbackLabel]);
         _account.DropDownStyle = ComboBoxStyle.DropDownList;
         _account.SelectedIndexChanged += (_, _) => LoadBinding();
-        _bindingCard.Controls.Add(_account);
+        _accountShell = new ModernInputShell(_account) { Radius = 11 };
+        _bindingCard.Controls.Add(_accountShell);
         _mode.DropDownStyle = ComboBoxStyle.DropDownList;
         _mode.Items.AddRange(["继承全局代理", "固定绑定节点", "禁用代理（安全失败）"]);
         _mode.SelectedIndexChanged += (_, _) => UpdateBindingEditor();
-        _bindingCard.Controls.Add(_mode);
+        _modeShell = new ModernInputShell(_mode) { Radius = 11 };
+        _bindingCard.Controls.Add(_modeShell);
         _node.DropDownStyle = ComboBoxStyle.DropDownList;
         _node.SelectedIndexChanged += (_, _) => UpdateBindingEditor();
-        _bindingCard.Controls.Add(_node);
+        _nodeShell = new ModernInputShell(_node) { Radius = 11 };
+        _bindingCard.Controls.Add(_nodeShell);
         _fallback.DropDownStyle = ComboBoxStyle.DropDownList;
         _fallback.Items.AddRange(["故障时拒绝请求", "故障时继承全局代理"]);
-        _bindingCard.Controls.Add(_fallback);
+        _fallbackShell = new ModernInputShell(_fallback) { Radius = 11 };
+        _bindingCard.Controls.Add(_fallbackShell);
         ConfigureButton(_save, "保存账号绑定", primary: true);
         _save.Click += (_, _) => SaveBinding();
         _bindingCard.Controls.Add(_save);
@@ -158,22 +185,43 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
             10F,
             muted: true);
         _nodesCard.Controls.AddRange([_nodesTitle, _nodesSubtitle]);
+        _nodes.Dock = DockStyle.Fill;
         _nodes.View = View.Details;
         _nodes.FullRowSelect = true;
         _nodes.MultiSelect = false;
         _nodes.HideSelection = false;
         _nodes.HeaderStyle = ColumnHeaderStyle.Nonclickable;
-        _nodes.BorderStyle = BorderStyle.FixedSingle;
-        _nodes.GridLines = true;
-        _nodes.Font = UiFontCache.Get("Microsoft YaHei UI", 10F);
+        _nodes.BorderStyle = BorderStyle.None;
+        _nodes.GridLines = false;
+        _nodes.OwnerDraw = true;
+        _nodes.Font = UiFontCache.Get("Microsoft YaHei UI", 9.5F);
+        typeof(Control).GetProperty(
+            "DoubleBuffered",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?.SetValue(_nodes, true);
         _nodes.HandleCreated += (_, _) => ApplyScrollableTheme();
+        _nodes.DrawColumnHeader += DrawNodesColumnHeader;
+        _nodes.DrawItem += (_, _) => { };
+        _nodes.DrawSubItem += DrawNodesSubItem;
+        _nodes.DoubleClick += (_, _) =>
+        {
+            if (SelectedNode() is { } selected)
+            {
+                EditNode(selected);
+            }
+        };
         _nodes.Columns.Add("节点名称");
         _nodes.Columns.Add("协议");
         _nodes.Columns.Add("地址");
         _nodes.Columns.Add("延迟");
         _nodes.Columns.Add("出口 IP");
-        _nodes.SelectedIndexChanged += (_, _) => UpdateNodeMetrics();
-        _nodesCard.Controls.Add(_nodes);
+        _nodes.SelectedIndexChanged += (_, _) =>
+        {
+            UpdateNodeMetrics();
+            _nodes.Invalidate();
+        };
+        _nodesShell.Controls.Add(_nodes);
+        _nodesCard.Controls.Add(_nodesShell);
 
         ConfigureButton(_add, "添加节点");
         ConfigureButton(_edit, "编辑");
@@ -247,26 +295,26 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
 
     private void LayoutWorkspace()
     {
-        var availableWidth = Math.Max(320, ClientSize.Width - Padding.Horizontal);
+        var availableWidth = Math.Max(S(320), ClientSize.Width - Padding.Horizontal);
         var left = Padding.Left;
         var top = Padding.Top;
-        const int gap = 16;
-        if (availableWidth >= 980)
+        var gap = S(16);
+        if (availableWidth >= S(980))
         {
-            var bindingWidth = Math.Clamp((int)Math.Round(availableWidth * 0.36D), 390, 520);
-            var nodesWidth = Math.Max(420, availableWidth - bindingWidth - gap);
+            var bindingWidth = Math.Clamp((int)Math.Round(availableWidth * 0.36D), S(390), S(520));
+            var nodesWidth = Math.Max(S(420), availableWidth - bindingWidth - gap);
             // Leave enough room for the node table, action rows and the metrics
             // card even on a compact window.  The parent workspace can scroll
             // vertically; clipping the metrics card is much harder to diagnose.
-            var cardHeight = Math.Max(760, ClientSize.Height - Padding.Vertical - 4);
+            var cardHeight = Math.Max(S(760), ClientSize.Height - Padding.Vertical - S(4));
             _bindingCard.SetBounds(left, top, bindingWidth, cardHeight);
             _nodesCard.SetBounds(left + bindingWidth + gap, top, nodesWidth, cardHeight);
             AutoScrollMinSize = new Size(0, cardHeight + Padding.Vertical);
         }
         else
         {
-            var bindingHeight = 640;
-            var nodesHeight = 760;
+            var bindingHeight = S(640);
+            var nodesHeight = S(760);
             _bindingCard.SetBounds(left, top, availableWidth, bindingHeight);
             _nodesCard.SetBounds(left, top + bindingHeight + gap, availableWidth, nodesHeight);
             AutoScrollMinSize = new Size(0, bindingHeight + nodesHeight + gap + Padding.Vertical);
@@ -283,19 +331,20 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
             return;
         }
 
-        var width = Math.Max(220, _bindingCard.ClientSize.Width - 48);
-        _bindingTitle.SetBounds(24, 20, width, 38);
-        _bindingSubtitle.SetBounds(24, 60, width, 52);
-        _accountLabel.SetBounds(24, 120, width, 28);
-        _account.SetBounds(24, 150, width, 42);
-        _modeLabel.SetBounds(24, 204, width, 28);
-        _mode.SetBounds(24, 234, width, 42);
-        _nodeLabel.SetBounds(24, 288, width, 28);
-        _node.SetBounds(24, 318, width, 42);
-        _fallbackLabel.SetBounds(24, 372, width, 28);
-        _fallback.SetBounds(24, 402, width, 42);
-        _save.SetBounds(24, 458, width, 46);
-        _bindingHint.SetBounds(24, 520, width, Math.Max(70, _bindingCard.ClientSize.Height - 544));
+        var padX = S(24);
+        var width = Math.Max(S(220), _bindingCard.ClientSize.Width - padX * 2);
+        _bindingTitle.SetBounds(padX, S(20), width, S(38));
+        _bindingSubtitle.SetBounds(padX, S(60), width, S(52));
+        _accountLabel.SetBounds(padX, S(120), width, S(28));
+        _accountShell.SetBounds(padX, S(150), width, S(44));
+        _modeLabel.SetBounds(padX, S(204), width, S(28));
+        _modeShell.SetBounds(padX, S(234), width, S(44));
+        _nodeLabel.SetBounds(padX, S(288), width, S(28));
+        _nodeShell.SetBounds(padX, S(318), width, S(44));
+        _fallbackLabel.SetBounds(padX, S(372), width, S(28));
+        _fallbackShell.SetBounds(padX, S(402), width, S(44));
+        _save.SetBounds(padX, S(460), width, S(46));
+        _bindingHint.SetBounds(padX, S(520), width, Math.Max(S(70), _bindingCard.ClientSize.Height - S(544)));
     }
 
     private void LayoutNodesCard()
@@ -305,38 +354,42 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
             return;
         }
 
-        var width = Math.Max(320, _nodesCard.ClientSize.Width - 48);
-        _nodesTitle.SetBounds(24, 20, width, 38);
-        _nodesSubtitle.SetBounds(24, 60, width, 36);
-        var listHeight = Math.Max(210, _nodesCard.ClientSize.Height - 372);
-        _nodes.SetBounds(24, 108, width, listHeight);
+        var padX = S(24);
+        var width = Math.Max(S(320), _nodesCard.ClientSize.Width - padX * 2);
+        _nodesTitle.SetBounds(padX, S(20), width, S(38));
+        _nodesSubtitle.SetBounds(padX, S(60), width, S(36));
+        var btnHeight = S(44);
+        var listHeight = Math.Max(S(210), _nodesCard.ClientSize.Height - S(372));
+        _nodesShell.SetBounds(padX, S(108), width, listHeight);
+        _nodesShell.PerformLayout();
 
-        var firstTop = _nodes.Bottom + 14;
-        var firstGap = 8;
-        var firstButtonWidth = Math.Max(74, (width - firstGap * 3) / 4);
-        _add.SetBounds(24, firstTop, firstButtonWidth, 44);
-        _edit.SetBounds(_add.Right + firstGap, firstTop, firstButtonWidth, 44);
-        _remove.SetBounds(_edit.Right + firstGap, firstTop, firstButtonWidth, 44);
-        _toggle.SetBounds(_remove.Right + firstGap, firstTop, Math.Max(74, width - firstButtonWidth * 3 - firstGap * 3), 44);
+        var firstTop = _nodesShell.Bottom + S(14);
+        var firstGap = S(8);
+        var firstButtonWidth = Math.Max(S(64), (width - firstGap * 3) / 4);
+        _add.SetBounds(padX, firstTop, firstButtonWidth, btnHeight);
+        _edit.SetBounds(_add.Right + firstGap, firstTop, firstButtonWidth, btnHeight);
+        _remove.SetBounds(_edit.Right + firstGap, firstTop, firstButtonWidth, btnHeight);
+        _toggle.SetBounds(_remove.Right + firstGap, firstTop, Math.Max(S(64), width - firstButtonWidth * 3 - firstGap * 3), btnHeight);
 
-        var secondTop = firstTop + 50;
-        var importWidth = Math.Max(140, (int)Math.Round(width * 0.28D));
-        var testWidth = Math.Max(130, (int)Math.Round(width * 0.21D));
-        var continuousWidth = Math.Max(150, (int)Math.Round(width * 0.27D));
-        var allWidth = Math.Max(130, width - importWidth - testWidth - continuousWidth - firstGap * 3);
-        _import.SetBounds(24, secondTop, importWidth, 44);
-        _test.SetBounds(_import.Right + firstGap, secondTop, testWidth, 44);
-        _continuous.SetBounds(_test.Right + firstGap, secondTop, continuousWidth, 44);
-        _testAll.SetBounds(_continuous.Right + firstGap, secondTop, allWidth, 44);
+        var secondTop = firstTop + btnHeight + S(8);
+        var usableSecondWidth = Math.Max(S(240), width - firstGap * 3);
+        var importWidth = (int)Math.Round(usableSecondWidth * 0.28D);
+        var testWidth = (int)Math.Round(usableSecondWidth * 0.22D);
+        var continuousWidth = (int)Math.Round(usableSecondWidth * 0.27D);
+        var allWidth = Math.Max(S(60), usableSecondWidth - importWidth - testWidth - continuousWidth);
+        _import.SetBounds(padX, secondTop, importWidth, btnHeight);
+        _test.SetBounds(_import.Right + firstGap, secondTop, testWidth, btnHeight);
+        _continuous.SetBounds(_test.Right + firstGap, secondTop, continuousWidth, btnHeight);
+        _testAll.SetBounds(_continuous.Right + firstGap, secondTop, allWidth, btnHeight);
 
-        var metricsTop = secondTop + 58;
-        var metricsHeight = Math.Max(128, _nodesCard.ClientSize.Height - metricsTop - 20);
-        _metricsCard.SetBounds(24, metricsTop, width, metricsHeight);
+        var metricsTop = secondTop + btnHeight + S(14);
+        var metricsHeight = Math.Max(S(120), _nodesCard.ClientSize.Height - metricsTop - S(20));
+        _metricsCard.SetBounds(padX, metricsTop, width, metricsHeight);
         _metrics.SetBounds(
-            16,
-            10,
-            Math.Max(120, _metricsCard.ClientSize.Width - 32),
-            Math.Max(88, _metricsCard.ClientSize.Height - 20));
+            S(16),
+            S(10),
+            Math.Max(S(120), _metricsCard.ClientSize.Width - S(32)),
+            Math.Max(S(80), _metricsCard.ClientSize.Height - S(20)));
 
         // Keep the human-readable node name prominent and make the technical endpoint
         // compact.  Calculate against the actual ListView client width so the sum of
@@ -345,16 +398,16 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
         // Reserve the native vertical-scrollbar slot even before it becomes visible;
         // otherwise adding the final rows can shrink ClientSize and reintroduce a
         // horizontal scrollbar after the columns were measured.
-        var columnWidth = Math.Max(320, _nodes.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 4);
-        var protocolWidth = 72;
-        var latencyWidth = 92;
-        var exitIpWidth = 132;
-        var addressWidth = Math.Clamp((int)Math.Round(width * 0.16D), 140, 200);
-        var nameWidth = columnWidth - protocolWidth - latencyWidth - exitIpWidth - addressWidth - 4;
-        if (nameWidth < 260)
+        var columnWidth = Math.Max(S(280), _nodes.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - S(4));
+        var protocolWidth = S(68);
+        var latencyWidth = S(88);
+        var exitIpWidth = S(128);
+        var addressWidth = Math.Clamp((int)Math.Round(columnWidth * 0.22D), S(108), S(200));
+        var nameWidth = columnWidth - protocolWidth - latencyWidth - exitIpWidth - addressWidth - S(4);
+        if (nameWidth < S(160))
         {
-            nameWidth = 260;
-            addressWidth = Math.Max(120, columnWidth - protocolWidth - latencyWidth - exitIpWidth - nameWidth - 4);
+            nameWidth = Math.Max(S(110), columnWidth - protocolWidth - latencyWidth - exitIpWidth - S(96) - S(4));
+            addressWidth = Math.Max(S(88), columnWidth - protocolWidth - latencyWidth - exitIpWidth - nameWidth - S(4));
         }
         _nodes.Columns[0].Width = nameWidth;
         _nodes.Columns[1].Width = protocolWidth;
@@ -394,12 +447,20 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
         _metricsCard.ShadowColor = Color.Transparent;
         _metricsCard.AccentWidth = 0;
 
+        _nodesShell.BackColor = palette.InputBackColor;
+        _nodesShell.BorderColor = UiDesign.Blend(palette.BorderColor, palette.PrimaryColor, dark ? 0.24F : 0.14F);
+        _nodesShell.UseGradient = false;
+
         foreach (var child in Descendants(this))
         {
             child.ForeColor = palette.TextColor;
             if (child is Label label)
             {
                 ThemeStyler.ApplyLabel(label, palette, Equals(label.Tag, "muted"));
+            }
+            if (child is ModernInputShell inputShell)
+            {
+                inputShell.ApplyPalette(palette);
             }
             if (child is ComboBox combo)
             {
@@ -416,6 +477,143 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
         ApplyScrollableTheme();
         _nodes.Invalidate();
         UpdateBoundNodeHighlight();
+    }
+
+    private void DrawNodesColumnHeader(object? sender, DrawListViewColumnHeaderEventArgs e)
+    {
+        if (_palette == null)
+        {
+            e.DrawDefault = true;
+            return;
+        }
+
+        var dark = ThemeStyler.IsDark(_palette);
+        var headerBack = UiDesign.Blend(_palette.SurfaceAltColor, _palette.PrimaryColor, dark ? 0.08F : 0.04F);
+        using (var brush = new SolidBrush(headerBack))
+        {
+            e.Graphics.FillRectangle(brush, e.Bounds);
+        }
+        using (var borderPen = new Pen(UiDesign.Blend(_palette.BorderColor, _palette.PrimaryColor, 0.16F)))
+        {
+            e.Graphics.DrawLine(borderPen, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+            if (e.ColumnIndex > 0)
+            {
+                e.Graphics.DrawLine(borderPen, e.Bounds.Left, e.Bounds.Top + S(5), e.Bounds.Left, e.Bounds.Bottom - S(5));
+            }
+        }
+
+        var textBounds = new Rectangle(
+            e.Bounds.Left + S(8),
+            e.Bounds.Top,
+            Math.Max(1, e.Bounds.Width - S(14)),
+            e.Bounds.Height);
+        TextRenderer.DrawText(
+            e.Graphics,
+            e.Header?.Text ?? string.Empty,
+            UiFontCache.Get("Microsoft YaHei UI", 8.8F, FontStyle.Bold),
+            textBounds,
+            _palette.MutedTextColor,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+
+    private void DrawNodesSubItem(object? sender, DrawListViewSubItemEventArgs e)
+    {
+        if (_palette == null || e.Item == null || e.SubItem == null)
+        {
+            e.DrawDefault = true;
+            return;
+        }
+
+        var dark = ThemeStyler.IsDark(_palette);
+        var node = e.Item.Tag as ProxyNodeRecord;
+        var account = SelectedAccount();
+        var binding = account == null ? null : GetCachedBinding(AccountProxyResolver.AccountKeyFor(account));
+        var isBound = node != null &&
+                      binding?.Mode == ProxyBindingMode.FixedNode &&
+                      string.Equals(binding.NodeId, node.NodeId, StringComparison.OrdinalIgnoreCase);
+        var isSelected = e.Item.Selected;
+        var rowBack = isSelected
+            ? UiDesign.Blend(_nodes.BackColor, _palette.PrimaryColor, dark ? 0.28F : 0.15F)
+            : isBound
+                ? UiDesign.Blend(_nodes.BackColor, _palette.SuccessColor, dark ? 0.18F : 0.10F)
+                : (e.ItemIndex % 2 == 1
+                    ? UiDesign.Blend(_nodes.BackColor, _palette.SurfaceAltColor, dark ? 0.36F : 0.48F)
+                    : _nodes.BackColor);
+
+        using (var bgBrush = new SolidBrush(rowBack))
+        {
+            e.Graphics.FillRectangle(bgBrush, e.Bounds);
+        }
+        using (var sepPen = new Pen(Color.FromArgb(dark ? 28 : 22, _palette.BorderColor)))
+        {
+            e.Graphics.DrawLine(sepPen, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+        }
+
+        if (e.ColumnIndex == 0 && (isSelected || isBound))
+        {
+            var barColor = isSelected ? _palette.PrimaryColor : _palette.SuccessColor;
+            using var barBrush = new SolidBrush(barColor);
+            e.Graphics.FillRectangle(
+                barBrush,
+                e.Bounds.Left,
+                e.Bounds.Top + S(3),
+                Math.Max(2, S(3)),
+                Math.Max(4, e.Bounds.Height - S(6)));
+        }
+
+        var textColor = node is { Enabled: false } ? _palette.MutedTextColor : _palette.TextColor;
+        var font = _nodes.Font;
+        if (e.ColumnIndex == 0)
+        {
+            font = UiFontCache.Get(_nodes.Font.FontFamily, 9.3F, isSelected || isBound ? FontStyle.Bold : FontStyle.Regular);
+        }
+        else if (e.ColumnIndex == 1)
+        {
+            font = UiFontCache.Get(_nodes.Font.FontFamily, 8.7F, FontStyle.Bold);
+            textColor = node is { Enabled: false }
+                ? _palette.MutedTextColor
+                : (dark ? UiDesign.Blend(_palette.PrimaryColor, Color.White, 0.28F) : _palette.PrimaryColor);
+        }
+        else if (e.ColumnIndex == 3)
+        {
+            var text = e.SubItem.Text;
+            if (text == "失败")
+            {
+                textColor = _palette.DangerColor;
+                font = UiFontCache.Get(_nodes.Font.FontFamily, 8.9F, FontStyle.Bold);
+            }
+            else if (text is "已禁用" or "未检测")
+            {
+                textColor = _palette.MutedTextColor;
+            }
+            else if (node?.LastFirstResponseMilliseconds is { } ms)
+            {
+                textColor = ms <= 260
+                    ? _palette.SuccessColor
+                    : ms <= 600
+                        ? _palette.WarningColor
+                        : _palette.DangerColor;
+                font = UiFontCache.Get(_nodes.Font.FontFamily, 8.9F, FontStyle.Bold);
+            }
+        }
+        else if (e.ColumnIndex == 4 && e.SubItem.Text == "未检测")
+        {
+            textColor = _palette.MutedTextColor;
+        }
+
+        var insetLeft = e.ColumnIndex == 0 ? S(10) : S(8);
+        var textBounds = new Rectangle(
+            e.Bounds.Left + insetLeft,
+            e.Bounds.Top,
+            Math.Max(1, e.Bounds.Width - insetLeft - S(6)),
+            e.Bounds.Height);
+        TextRenderer.DrawText(
+            e.Graphics,
+            e.SubItem.Text,
+            font,
+            textBounds,
+            textColor,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
     private static IEnumerable<Control> Descendants(Control parent)
@@ -577,7 +775,13 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
     private void UpdateBindingEditor()
     {
         if (!IsUsable) return;
-        _node.Enabled = _mode.SelectedIndex == 1; _fallback.Enabled = _mode.SelectedIndex == 1;
+        var fixedNodeMode = _mode.SelectedIndex == 1;
+        _node.Enabled = fixedNodeMode;
+        _nodeShell.Enabled = fixedNodeMode;
+        _fallback.Enabled = fixedNodeMode;
+        _fallbackShell.Enabled = fixedNodeMode;
+        _nodeShell.Invalidate();
+        _fallbackShell.Invalidate();
         _bindingHint.Text = _mode.SelectedIndex switch { 0 => "未配置账号级策略，将使用系统配置中的全局代理。", 1 => "自动轮换时会与实际候选账号一起切换代理。", _ => "已禁用直连与代理回退，网关将安全失败。" };
     }
     private void UpdateNodeMetrics()
@@ -1179,43 +1383,101 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
 internal sealed class ProxyNodeEditDialog : Form
 {
     public ProxyNodeRecord? Node { get; private set; }
-    private readonly TextBox _name = new(), _scheme = new(), _address = new(), _port = new(), _user = new(), _password = new();
+    private readonly TextBox _name = new(), _address = new(), _port = new(), _user = new(), _password = new();
+    private readonly ThemedComboBox _scheme = new();
     public ProxyNodeEditDialog(ThemePalette palette, ProxyNodeRecord? existing)
     {
         Text = existing == null ? "添加代理节点" : "编辑代理节点";
-        ClientSize = new Size(620, 430);
-        MinimumSize = new Size(540, 390);
+        ClientSize = new Size(640, 468);
+        MinimumSize = new Size(560, 440);
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
+        ShowInTaskbar = false;
+        DoubleBuffered = true;
         AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96F, 96F);
         Font = UiFontCache.Get("Microsoft YaHei UI", 9F);
-        var fields = new[] { ("名称", _name), ("协议", _scheme), ("地址", _address), ("端口", _port), ("用户名", _user), ("密码", _password) };
+        ThemeStyler.ApplyDialog(this, palette);
+
+        var card = new RoundedPanel
+        {
+            Left = 20,
+            Top = 18,
+            Width = ClientSize.Width - 40,
+            Height = 366,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            Radius = 16,
+            BackColor = palette.SurfaceColor,
+            BorderColor = UiDesign.Blend(palette.BorderColor, palette.PrimaryColor, 0.14F),
+            UseGradient = true,
+            GradientColor = UiDesign.Blend(palette.SurfaceColor, palette.PrimaryColor, 0.02F),
+            ShadowColor = Color.FromArgb(24, palette.ShadowColor),
+            Elevation = 1
+        };
+        Controls.Add(card);
+
+        _scheme.DropDownStyle = ComboBoxStyle.DropDownList;
+        string[] standardSchemes = ["http", "https", "socks5"];
+        _scheme.Items.AddRange(standardSchemes);
+        var initialScheme = (existing?.Scheme ?? "http").Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(initialScheme) &&
+            !standardSchemes.Contains(initialScheme, StringComparer.OrdinalIgnoreCase))
+        {
+            _scheme.Items.Add(initialScheme);
+        }
+        ThemeStyler.ApplyComboBox(_scheme, palette);
+
+        var fields = new (string Label, Control Input)[]
+        {
+            ("名称", _name),
+            ("协议", _scheme),
+            ("地址", _address),
+            ("端口", _port),
+            ("用户名", _user),
+            ("密码", _password)
+        };
         for (var i = 0; i < fields.Length; i++)
         {
+            var rowTop = 18 + i * 56;
             var label = new Label
             {
-                Text = fields[i].Item1,
+                Text = fields[i].Label,
                 AutoSize = false,
                 TextAlign = ContentAlignment.MiddleLeft,
-                ForeColor = palette.TextColor,
-                BackColor = Color.Transparent,
-                Font = UiFontCache.Get("Microsoft YaHei UI", 9F, FontStyle.Bold)
+                Font = UiFontCache.Get("Microsoft YaHei UI", 9F, FontStyle.Bold),
+                UseMnemonic = false
             };
-            label.SetBounds(28, 26 + i * 48, 82, 34);
-            Controls.Add(label);
-            var input = fields[i].Item2;
-            input.SetBounds(122, 24 + i * 48, ClientSize.Width - 150, 38);
-            input.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            input.BackColor = palette.InputBackColor;
-            input.ForeColor = palette.TextColor;
-            input.Font = UiFontCache.Get("Microsoft YaHei UI", 9F);
-            Controls.Add(input);
+            ThemeStyler.ApplyLabel(label, palette);
+            label.SetBounds(22, rowTop + 4, 86, 36);
+            card.Controls.Add(label);
+
+            var input = fields[i].Input;
+            input.Font = UiFontCache.Get("Microsoft YaHei UI", 9.3F);
+            if (input is TextBox textBox)
+            {
+                ThemeStyler.ApplyInput(textBox, palette);
+            }
+            var shell = new ModernInputShell(input)
+            {
+                Left = 116,
+                Top = rowTop,
+                Width = card.ClientSize.Width - 138,
+                Height = 44,
+                Radius = 10,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+            shell.ApplyPalette(palette);
+            card.Controls.Add(shell);
         }
         _password.UseSystemPasswordChar = true;
+        _password.PlaceholderText = existing == null ? "选填（加密保存）" : "留空则保留原密码";
+        _user.PlaceholderText = "选填";
+        _address.PlaceholderText = "例如 127.0.0.1 或 proxy.example.com";
         _name.Text = existing?.Name ?? "新节点";
-        _scheme.Text = existing?.Scheme ?? "http";
+        _scheme.SelectedItem = initialScheme;
+        if (_scheme.SelectedIndex < 0) _scheme.SelectedIndex = 0;
         _address.Text = existing?.Address ?? "";
         _port.Text = existing?.Port.ToString() ?? "8080";
         _user.Text = existing?.Username ?? "";
@@ -1227,7 +1489,7 @@ internal sealed class ProxyNodeEditDialog : Form
             Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
             Radius = 11
         };
-        cancel.SetBounds(ClientSize.Width - 300, ClientSize.Height - 58, 110, 42);
+        cancel.SetBounds(ClientSize.Width - 294, ClientSize.Height - 62, 112, 42);
         ThemeStyler.ApplySoftButton(cancel, palette);
         Controls.Add(cancel);
 
@@ -1238,7 +1500,7 @@ internal sealed class ProxyNodeEditDialog : Form
             Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
             Radius = 11
         };
-        save.SetBounds(ClientSize.Width - 178, ClientSize.Height - 58, 150, 42);
+        save.SetBounds(ClientSize.Width - 170, ClientSize.Height - 62, 150, 42);
         ThemeStyler.ApplyPrimaryButton(save, palette);
         save.Click += (_, _) =>
         {
@@ -1258,7 +1520,7 @@ internal sealed class ProxyNodeEditDialog : Form
             }
             var node = existing ?? new ProxyNodeRecord();
             node.Name = _name.Text.Trim();
-            node.Scheme = _scheme.Text.Trim().ToLowerInvariant();
+            node.Scheme = (_scheme.SelectedItem?.ToString() ?? "http").Trim().ToLowerInvariant();
             node.Address = _address.Text.Trim();
             node.Port = port;
             node.Username = string.IsNullOrWhiteSpace(_user.Text) ? null : _user.Text.Trim();
@@ -1274,7 +1536,6 @@ internal sealed class ProxyNodeEditDialog : Form
         Controls.Add(save);
         AcceptButton = save;
         CancelButton = cancel;
-        ThemeStyler.ApplyDialog(this, palette);
     }
 }
 
@@ -1292,22 +1553,47 @@ internal sealed class ProxyImportDialog : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
+        ShowInTaskbar = false;
+        DoubleBuffered = true;
         AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96F, 96F);
         Font = UiFontCache.Get("Microsoft YaHei UI", 9F);
+        ThemeStyler.ApplyDialog(this, palette);
+
+        var idleBorderColor = UiDesign.Blend(palette.BorderColor, palette.PrimaryColor, 0.16F);
+        var textShell = new RoundedPanel
+        {
+            Left = 24,
+            Top = 24,
+            Width = ClientSize.Width - 48,
+            Height = ClientSize.Height - 142,
+            Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+            Radius = 12,
+            Padding = new Padding(12, 10, 12, 10),
+            BackColor = palette.InputBackColor,
+            BorderColor = idleBorderColor,
+            UseGradient = false,
+            ShadowColor = Color.Transparent,
+            Elevation = 0
+        };
         _text.Multiline = true;
+        _text.BorderStyle = BorderStyle.None;
+        _text.Dock = DockStyle.Fill;
         _text.ScrollBars = ScrollBars.Both;
         _text.AcceptsTab = true;
         _text.WordWrap = false;
-        _text.Font = UiFontCache.Get("Microsoft YaHei UI", 9.5F);
-        _text.SetBounds(24, 24, ClientSize.Width - 48, ClientSize.Height - 142);
-        _text.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+        _text.Font = UiFontCache.Get("Consolas", 9.5F);
         _text.BackColor = palette.InputBackColor;
         _text.ForeColor = palette.TextColor;
+        _text.GotFocus += (_, _) => { textShell.BorderColor = palette.PrimaryColor; textShell.Invalidate(); };
+        _text.LostFocus += (_, _) => { textShell.BorderColor = idleBorderColor; textShell.Invalidate(); };
         _text.HandleCreated += (_, _) => NativeWindowTheme.ApplyScrollable(_text, dark);
-        Controls.Add(_text);
+        textShell.Controls.Add(_text);
+        Controls.Add(textShell);
+
         var hint = new Label
         {
-            Text = "每行一个：http://、https://、socks5://；支持批量粘贴或订阅 URL。导入预览会隐藏密码。",
+            Text = "每行一个：http://、https://、socks5:// 或 VLESS/VMess/Trojan/SS/HY2 链接；支持批量粘贴或订阅 URL。导入预览会隐藏密码。",
             AutoSize = false,
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
@@ -1342,6 +1628,5 @@ internal sealed class ProxyImportDialog : Form
         Controls.Add(ok);
         AcceptButton = ok;
         CancelButton = cancel;
-        ThemeStyler.ApplyDialog(this, palette);
     }
 }

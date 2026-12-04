@@ -421,19 +421,27 @@ static class Program
             return RunResetCreditsRead(args);
         }
 
+        // Initialize PerMonitorV2 DPI scaling before any GUI dialog or window is created.
+        ApplicationConfiguration.Initialize();
+
         // Only the GUI branch is single-instance. Gateway, helper and self-test
         // arguments have all returned above and must remain runnable as child processes.
         Mutex? guiMutex = null;
+        EventWaitHandle? activateEvent = null;
+        RegisteredWaitHandle? activateRegistration = null;
         var guiMutexAcquired = false;
         try
         {
             var managerRoot = new AccountStore().RootPath;
+            var rootHash = Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(
+                    System.Text.Encoding.UTF8.GetBytes(managerRoot)))[..16];
             var mutexName = "Local\\CodexAccountManager.Gui." +
                             ReleaseConfiguration.Version + "." +
-                            Convert.ToHexString(
-                                System.Security.Cryptography.SHA256.HashData(
-                                    System.Text.Encoding.UTF8.GetBytes(managerRoot)))
-                                [..16];
+                            rootHash;
+            var activateEventName = "Local\\CodexAccountManager.Activate." +
+                                    ReleaseConfiguration.Version + "." +
+                                    rootHash;
             guiMutex = new Mutex(false, mutexName);
             try
             {
@@ -445,6 +453,22 @@ static class Program
             }
             if (!guiMutexAcquired)
             {
+                try
+                {
+                    if (EventWaitHandle.TryOpenExisting(activateEventName, out var existingActivate))
+                    {
+                        using (existingActivate)
+                        {
+                            existingActivate.Set();
+                        }
+                        return 0;
+                    }
+                }
+                catch
+                {
+                    // Fall back to explicit notification when the activation handle is unavailable.
+                }
+
                 MessageBox.Show(
                     "同一版本、同一数据目录的 Codex Account Manager 已经在运行。\n请先关闭已有管理器窗口，再启动此版本。",
                     "Codex Account Manager",
@@ -453,42 +477,77 @@ static class Program
                 return 0;
             }
 
-        var preserveExistingPatGateway = args.Contains(
-            AppUpdateService.PreserveExistingGatewayArgument,
-            StringComparer.OrdinalIgnoreCase);
-        var refreshNativeFastBridge = args.Contains(
-            AppUpdateService.RefreshNativeFastBridgeArgument,
-            StringComparer.OrdinalIgnoreCase);
-        ApplicationConfiguration.Initialize();
-        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-        _ = Task.Run(AppUpdateService.CleanupSuccessfulUpdate);
-        Application.ThreadException += OnApplicationThreadException;
-        AppDomain.CurrentDomain.UnhandledException += OnCurrentDomainUnhandledException;
-        TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
-        ManagerLifecycleDiagnostics.Write(
-            "manager-message-loop-started",
-            $"preserve_gateway={preserveExistingPatGateway}; refresh_bridge={refreshNativeFastBridge}");
-        try
-        {
-            var updated = new CodexCliService().SyncManagedCompactionSettings();
-            ManagerLifecycleDiagnostics.Write("native-compaction-configs-migrated", $"updated={updated}");
-        }
-        catch (Exception ex)
-        {
-            ManagerLifecycleDiagnostics.WriteException("native-compaction-config-migration-failed", ex);
-        }
-        try
-        {
-            Application.Run(new Form1(preserveExistingPatGateway, refreshNativeFastBridge));
+            var preserveExistingPatGateway = args.Contains(
+                AppUpdateService.PreserveExistingGatewayArgument,
+                StringComparer.OrdinalIgnoreCase);
+            var refreshNativeFastBridge = args.Contains(
+                AppUpdateService.RefreshNativeFastBridgeArgument,
+                StringComparer.OrdinalIgnoreCase);
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            _ = Task.Run(AppUpdateService.CleanupSuccessfulUpdate);
+            Application.ThreadException += OnApplicationThreadException;
+            AppDomain.CurrentDomain.UnhandledException += OnCurrentDomainUnhandledException;
+            TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+            ManagerLifecycleDiagnostics.Write(
+                "manager-message-loop-started",
+                $"preserve_gateway={preserveExistingPatGateway}; refresh_bridge={refreshNativeFastBridge}");
+            try
+            {
+                var updated = new CodexCliService().SyncManagedCompactionSettings();
+                ManagerLifecycleDiagnostics.Write("native-compaction-configs-migrated", $"updated={updated}");
+            }
+            catch (Exception ex)
+            {
+                ManagerLifecycleDiagnostics.WriteException("native-compaction-config-migration-failed", ex);
+            }
+            try
+            {
+                var mainForm = new Form1(preserveExistingPatGateway, refreshNativeFastBridge);
+                try
+                {
+                    activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, activateEventName);
+                    activateRegistration = ThreadPool.RegisterWaitForSingleObject(
+                        activateEvent,
+                        (state, timedOut) =>
+                        {
+                            if (timedOut || state is not Form1 targetForm || targetForm.IsDisposed)
+                            {
+                                return;
+                            }
+                            try
+                            {
+                                targetForm.BeginInvoke(new Action(targetForm.RestoreAndActivateWindow));
+                            }
+                            catch (InvalidOperationException)
+                            {
+                            }
+                        },
+                        mainForm,
+                        Timeout.Infinite,
+                        executeOnlyOnce: false);
+                }
+                catch
+                {
+                    // Single-instance mutex still protects state even if named event registration fails.
+                }
+                Application.Run(mainForm);
+            }
+            finally
+            {
+                ManagerLifecycleDiagnostics.Write("manager-message-loop-ended");
+            }
+            return 0;
         }
         finally
         {
-            ManagerLifecycleDiagnostics.Write("manager-message-loop-ended");
-        }
-        return 0;
-        }
-        finally
-        {
+            try
+            {
+                activateRegistration?.Unregister(null);
+            }
+            catch
+            {
+            }
+            activateEvent?.Dispose();
             if (guiMutexAcquired)
             {
                 try

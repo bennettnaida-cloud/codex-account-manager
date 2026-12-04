@@ -128,15 +128,11 @@ internal static class ChatSectionSynchronizationService
                 return ChatSectionSyncResult.Empty(profileAccounts.Count);
             }
 
-            var originalText = File.ReadAllText(globalStatePath, Encoding.UTF8);
-            var root = JsonNode.Parse(string.IsNullOrWhiteSpace(originalText) ? "{}" : originalText)
-                       as JsonObject
-                       ?? throw new InvalidOperationException("Codex 全局状态 JSON 格式无效。");
+            var (originalText, root) = ReadGlobalStateJsonWithRetry(globalStatePath);
             var containers = GetCompatibleProfileContainers(root);
             if (containers.Count == 0)
             {
-                ManagerLifecycleDiagnostics.Write("chat-section-sync-unsupported-schema",
-                    "Official sidebar schema is absent or changed; no state was overwritten.");
+                WriteUnsupportedSchemaDiagnosticOnce(globalStatePath);
                 return ChatSectionSyncResult.Empty(profileAccounts.Count);
             }
             var originalRoot = root.DeepClone();
@@ -223,7 +219,10 @@ internal static class ChatSectionSynchronizationService
 
             // Codex does not take our mutex. Avoid replacing a newer official write observed
             // while the projection was being computed. A later watcher pass can rebase it.
-            if (!string.Equals(File.ReadAllText(globalStatePath, Encoding.UTF8), originalText, StringComparison.Ordinal))
+            if (!string.Equals(
+                    AtomicFilePersistence.ReadAllTextWithRetry(globalStatePath, Encoding.UTF8),
+                    originalText,
+                    StringComparison.Ordinal))
                 return ChatSectionSyncResult.Empty(profileAccounts.Count);
             var backupPath = CreateBackup(globalStatePath);
             WriteTextAtomically(globalStatePath, projected);
@@ -1148,11 +1147,77 @@ internal static class ChatSectionSynchronizationService
     }
 
     private const int MaxSidebarSyncBackups = 10;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime LastWriteUtc)>
+        ReportedUnsupportedSchemaStamps = new(StringComparer.OrdinalIgnoreCase);
+
+    private static void WriteUnsupportedSchemaDiagnosticOnce(string globalStatePath)
+    {
+        try
+        {
+            var info = new FileInfo(globalStatePath);
+            var stamp = (info.Length, info.LastWriteTimeUtc);
+            if (ReportedUnsupportedSchemaStamps.TryGetValue(globalStatePath, out var last) &&
+                last == stamp)
+            {
+                return;
+            }
+            // Only log when the file size changes materially or on first observation, avoiding
+            // tens of thousands of duplicate entries when no custom sidebar sections exist.
+            var firstForPath = !ReportedUnsupportedSchemaStamps.ContainsKey(globalStatePath);
+            ReportedUnsupportedSchemaStamps[globalStatePath] = stamp;
+            if (!firstForPath)
+            {
+                return;
+            }
+        }
+        catch
+        {
+        }
+
+        ManagerLifecycleDiagnostics.Write(
+            "chat-section-sync-unsupported-schema",
+            "Official sidebar schema is absent or changed; no state was overwritten.");
+    }
+
+    private static (string OriginalText, JsonObject Root) ReadGlobalStateJsonWithRetry(string path)
+    {
+        Exception? lastError = null;
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            var raw = AtomicFilePersistence.ReadAllTextWithRetry(path, Encoding.UTF8);
+            if (raw.Length > 0 && raw[0] == '\0')
+            {
+                lastError = new InvalidOperationException("Codex 全局状态正在写入中。");
+                if (attempt < 3)
+                {
+                    Thread.Sleep(45 * (attempt + 1));
+                    continue;
+                }
+                throw lastError;
+            }
+
+            try
+            {
+                var parsed = JsonNode.Parse(string.IsNullOrWhiteSpace(raw) ? "{}" : raw) as JsonObject
+                             ?? throw new InvalidOperationException("Codex 全局状态 JSON 格式无效。");
+                return (raw, parsed);
+            }
+            catch (JsonException ex) when (attempt < 3)
+            {
+                // Electron non-atomic truncation/write in flight; wait briefly and re-read.
+                lastError = ex;
+                Thread.Sleep(45 * (attempt + 1));
+            }
+        }
+
+        throw lastError ?? new InvalidOperationException("Codex 全局状态 JSON 格式无效。");
+    }
 
     private static string CreateBackup(string path)
     {
-        var backupPath = path + ".sidebar-sync-" + DateTime.UtcNow.ToString("yyyyMMddHHmmssfff") + ".bak";
-        File.Copy(path, backupPath, overwrite: false);
+        var suffix = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff") + "-" + Guid.NewGuid().ToString("N")[..6];
+        var backupPath = path + ".sidebar-sync-" + suffix + ".bak";
+        File.Copy(path, backupPath, overwrite: true);
         PruneOldBackups(path, MaxSidebarSyncBackups);
         return backupPath;
     }

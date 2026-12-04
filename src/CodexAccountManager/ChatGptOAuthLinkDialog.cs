@@ -22,6 +22,7 @@ internal sealed class ChatGptOAuthLinkDialog : Form
         Text = "ChatGPT 官方网页登录";
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96F, 96F);
         ClientSize = new Size(720, 590);
         MinimumSize = new Size(660, 570);
         MaximizeBox = false;
@@ -43,8 +44,8 @@ internal sealed class ChatGptOAuthLinkDialog : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 74F));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30F));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 58F));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 50F));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42F));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 160F));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
@@ -88,18 +89,26 @@ internal sealed class ChatGptOAuthLinkDialog : Form
             Text = _loginUrl,
             ReadOnly = true,
             Dock = DockStyle.Fill,
-            Font = UiFontCache.Get("Consolas", 9F),
+            Font = UiFontCache.Get("Consolas", 9.2F),
             ShortcutsEnabled = true,
             TabStop = true
         };
         ThemeStyler.ApplyInput(_urlBox, palette);
-        layout.Controls.Add(_urlBox, 0, 3);
+        var urlShell = new ModernInputShell(_urlBox)
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 2, 0, 2),
+            Radius = 11
+        };
+        urlShell.ApplyPalette(palette);
+        layout.Controls.Add(urlShell, 0, 3);
 
         var copyUrl = new ModernButton
         {
             Text = "复制登录链接",
             Dock = DockStyle.Fill,
-            Margin = new Padding(10, 0, 0, 0)
+            Margin = new Padding(10, 2, 0, 2),
+            Radius = 11
         };
         ThemeStyler.ApplyPrimaryButton(copyUrl, palette);
         copyUrl.Click += (_, _) => CopyLoginUrl(showFailure: true);
@@ -137,7 +146,8 @@ internal sealed class ChatGptOAuthLinkDialog : Form
         {
             Text = "取消本次登录",
             Dock = DockStyle.Right,
-            Width = 160
+            Width = 160,
+            Radius = 11
         };
         ThemeStyler.ApplySoftButton(cancel, palette);
         cancel.Click += (_, _) => RequestCancellation();

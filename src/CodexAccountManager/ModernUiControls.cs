@@ -543,7 +543,10 @@ internal sealed class ModernButton : Button
 
         if (BorderColor.A > 0)
         {
-            using var borderPen = new Pen(BorderColor, 1F);
+            var effectiveBorder = Enabled && _hovered && FocusColor.A > 0
+                ? UiDesign.Blend(BorderColor, FocusColor, 0.34F)
+                : BorderColor;
+            using var borderPen = new Pen(effectiveBorder, 1F);
             graphics.DrawPath(borderPen, path);
         }
 
@@ -616,7 +619,6 @@ internal sealed class ModernButton : Button
             flags |= TextFormatFlags.Left;
         }
 
-        Font? fittedFont = null;
         var textFont = Font;
         if (AutoShrinkText && !string.IsNullOrEmpty(Text) && content.Width > 0)
         {
@@ -631,8 +633,7 @@ internal sealed class ModernButton : Button
                 var size = Math.Max(MinimumFontSize, Font.Size * content.Width / measured.Width * 0.94F);
                 if (size < Font.Size - 0.05F)
                 {
-                    fittedFont = new Font(Font.FontFamily, size, Font.Style, GraphicsUnit.Point);
-                    textFont = fittedFont;
+                    textFont = UiFontCache.Get(Font.FontFamily, size, Font.Style, GraphicsUnit.Point);
                 }
             }
         }
@@ -656,7 +657,6 @@ internal sealed class ModernButton : Button
                 measuredHeight);
         }
         TextRenderer.DrawText(graphics, Text, textFont, textBounds, textColor, flags);
-        fittedFont?.Dispose();
 
         if (Focused && ShowFocusCues && FocusColor.A > 0)
         {
@@ -997,6 +997,8 @@ internal sealed class ModernInputShell : Panel
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool ShowSearchGlyph { get; }
 
+    private bool _clearHovered;
+
     public ModernInputShell(Control input, bool showSearchGlyph = false)
     {
         _input = input;
@@ -1028,6 +1030,23 @@ internal sealed class ModernInputShell : Panel
             {
                 textBox.AutoSize = true;
             }
+            if (showSearchGlyph)
+            {
+                textBox.TextChanged += (_, _) =>
+                {
+                    LayoutInput();
+                    Invalidate();
+                };
+                textBox.KeyDown += (_, kevent) =>
+                {
+                    if (kevent.KeyCode == Keys.Escape && !string.IsNullOrEmpty(textBox.Text))
+                    {
+                        textBox.Clear();
+                        kevent.SuppressKeyPress = true;
+                        kevent.Handled = true;
+                    }
+                };
+            }
         }
         else if (input is ComboBox comboBox)
         {
@@ -1039,6 +1058,78 @@ internal sealed class ModernInputShell : Panel
         input.FontChanged += (_, _) => PerformLayout();
         Controls.Add(input);
         LayoutInput();
+    }
+
+    private bool ShowSearchClearGlyph =>
+        ShowSearchGlyph &&
+        _input is TextBox searchBox &&
+        !searchBox.ReadOnly &&
+        searchBox.Enabled &&
+        !string.IsNullOrEmpty(searchBox.Text);
+
+    private Rectangle GetSearchClearButtonBounds()
+    {
+        if (!ShowSearchClearGlyph || Width <= 24 || Height <= 12)
+        {
+            return Rectangle.Empty;
+        }
+        var dpiScale = Math.Max(1F, DeviceDpi / 96F);
+        var size = Math.Max(18, (int)Math.Round(20 * dpiScale));
+        var rightInset = Math.Max(6, (int)Math.Round(7 * dpiScale));
+        return new Rectangle(
+            Math.Max(0, Width - size - rightInset),
+            (Height - size) / 2,
+            size,
+            size);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (!ShowSearchClearGlyph)
+        {
+            if (_clearHovered)
+            {
+                _clearHovered = false;
+                Cursor = Cursors.Default;
+                Invalidate();
+            }
+            return;
+        }
+        var overClear = GetSearchClearButtonBounds().Contains(e.Location);
+        if (overClear != _clearHovered)
+        {
+            _clearHovered = overClear;
+            Cursor = overClear ? Cursors.Hand : Cursors.IBeam;
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_clearHovered)
+        {
+            _clearHovered = false;
+            Cursor = Cursors.Default;
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left &&
+            ShowSearchClearGlyph &&
+            GetSearchClearButtonBounds().Contains(e.Location) &&
+            _input is TextBox searchBox)
+        {
+            _clearHovered = false;
+            Cursor = Cursors.Default;
+            searchBox.Clear();
+            searchBox.Focus();
+            return;
+        }
+        base.OnMouseDown(e);
     }
 
     public void ApplyPalette(ThemePalette palette)
@@ -1089,7 +1180,10 @@ internal sealed class ModernInputShell : Panel
         try
         {
             var left = Math.Max(2, Padding.Left);
-            var right = Math.Max(2, Padding.Right);
+            var clearReserve = ShowSearchClearGlyph
+                ? Math.Max(22, (int)Math.Round(24 * Math.Max(1F, DeviceDpi / 96F)))
+                : 0;
+            var right = Math.Max(2, Padding.Right + clearReserve);
             var width = Math.Max(1, ClientSize.Width - left - right);
             var maximumHeight = Math.Max(1, ClientSize.Height - 4);
             var preferredHeight = _input switch
@@ -1205,6 +1299,30 @@ internal sealed class ModernInputShell : Panel
                 handleStartY,
                 handleStartX + (4.2F * dpiScale),
                 handleStartY + (4.2F * dpiScale));
+
+            if (ShowSearchClearGlyph)
+            {
+                var clearRect = GetSearchClearButtonBounds();
+                if (!clearRect.IsEmpty)
+                {
+                    using var pillBrush = new SolidBrush(Color.FromArgb(
+                        _clearHovered ? 56 : 26,
+                        _clearHovered ? FocusBorderColor : GlyphColor));
+                    e.Graphics.FillEllipse(pillBrush, clearRect);
+                    var crossHalf = Math.Max(3.0F, 3.3F * dpiScale);
+                    var cx = clearRect.Left + (clearRect.Width / 2F);
+                    var cy = clearRect.Top + (clearRect.Height / 2F);
+                    using var crossPen = new Pen(
+                        _clearHovered ? FocusBorderColor : GlyphColor,
+                        Math.Max(1.5F, 1.35F * dpiScale))
+                    {
+                        StartCap = LineCap.Round,
+                        EndCap = LineCap.Round
+                    };
+                    e.Graphics.DrawLine(crossPen, cx - crossHalf, cy - crossHalf, cx + crossHalf, cy + crossHalf);
+                    e.Graphics.DrawLine(crossPen, cx - crossHalf, cy + crossHalf, cx + crossHalf, cy - crossHalf);
+                }
+            }
         }
 
         base.OnPaint(e);
@@ -1225,6 +1343,7 @@ internal sealed class ModernInputShell : Panel
 internal sealed class ThemedComboBox : ComboBox
 {
     private const int WmPaint = 0x000F;
+    private const int WmPrintClient = 0x0318;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Color ItemBackColor { get; set; } = Color.White;
@@ -1325,14 +1444,16 @@ internal sealed class ThemedComboBox : ComboBox
     protected override void WndProc(ref Message m)
     {
         base.WndProc(ref m);
-        if (m.Msg == WmPaint &&
+        if ((m.Msg == WmPaint || (m.Msg == WmPrintClient && m.WParam != IntPtr.Zero)) &&
             Parent is ModernInputShell &&
             DropDownStyle == ComboBoxStyle.DropDownList &&
             Width > 12 &&
             Height > 8 &&
             IsHandleCreated)
         {
-            using var graphics = Graphics.FromHwnd(Handle);
+            using var graphics = m.Msg == WmPrintClient
+                ? Graphics.FromHdc(m.WParam)
+                : Graphics.FromHwnd(Handle);
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             var back = BackColor;
             using var maskPen = new Pen(back, 2F);
@@ -1978,7 +2099,6 @@ internal sealed class PillLabel : Label
             ContentAlignment.MiddleRight or ContentAlignment.TopRight or ContentAlignment.BottomRight => TextFormatFlags.Right,
             _ => TextFormatFlags.HorizontalCenter
         };
-        Font? fittedFont = null;
         var textFont = Font;
         var measured = TextRenderer.MeasureText(
             e.Graphics,
@@ -1991,14 +2111,12 @@ internal sealed class PillLabel : Label
             var size = Math.Max(7F, Font.Size * textRect.Width / measured.Width * 0.94F);
             if (size < Font.Size - 0.05F)
             {
-                fittedFont = new Font(Font.FontFamily, size, Font.Style, GraphicsUnit.Point);
-                textFont = fittedFont;
+                textFont = UiFontCache.Get(Font.FontFamily, size, Font.Style, GraphicsUnit.Point);
             }
         }
 
         var textBounds = UiDesign.CenterTextVertically(e.Graphics, Text, textFont, textRect);
         TextRenderer.DrawText(e.Graphics, Text, textFont, textBounds, ForeColor, flags);
-        fittedFont?.Dispose();
     }
 }
 

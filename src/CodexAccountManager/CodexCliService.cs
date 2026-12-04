@@ -12703,8 +12703,59 @@ public sealed partial class CodexCliService
         output.Add("enabled = false");
     }
 
+    private static bool ConfigTextSemanticallyEqual(string left, string right)
+    {
+        if (string.Equals(left, right, StringComparison.Ordinal))
+        {
+            return true;
+        }
+        var normalizedLeft = left.Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd('\n');
+        var normalizedRight = right.Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd('\n');
+        return string.Equals(normalizedLeft, normalizedRight, StringComparison.Ordinal);
+    }
+
+    private static void PruneManagedConfigBackups(string backupsRoot, string prefix, int keepNewest)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(backupsRoot) || !Directory.Exists(backupsRoot))
+            {
+                return;
+            }
+            var candidates = new DirectoryInfo(backupsRoot)
+                .GetDirectories(prefix + "*")
+                .Where(dir =>
+                {
+                    if (!dir.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                    var tail = dir.Name[prefix.Length..];
+                    return tail.Length == 32 && tail.All(Uri.IsHexDigit);
+                })
+                .OrderByDescending(dir => dir.LastWriteTimeUtc)
+                .ThenByDescending(dir => dir.Name, StringComparer.OrdinalIgnoreCase)
+                .Skip(Math.Max(1, keepNewest));
+            foreach (var stale in candidates)
+            {
+                try
+                {
+                    stale.Delete(recursive: true);
+                }
+                catch
+                {
+                }
+            }
+        }
+        catch
+        {
+            // Backup pruning is best-effort maintenance.
+        }
+    }
+
     private static string UpsertFeatureFlag(string config, string key, bool enabled)
     {
+        var newline = config.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var normalized = config.Replace("\r\n", "\n").Replace('\r', '\n');
         var lines = normalized.Split('\n').ToList();
         var featuresHeaderIndex = lines.FindIndex(line =>
@@ -12721,7 +12772,7 @@ public sealed partial class CodexCliService
             lines.Add("");
             lines.Add("[features]");
             lines.Add(valueLine);
-            return string.Join(Environment.NewLine, lines) + Environment.NewLine;
+            return string.Join(newline, lines) + newline;
         }
 
         var sectionEnd = lines.FindIndex(
@@ -12737,12 +12788,12 @@ public sealed partial class CodexCliService
             if (TomlKeyEquals(lines[index].Trim(), key))
             {
                 lines[index] = valueLine;
-                return string.Join(Environment.NewLine, lines).TrimEnd() + Environment.NewLine;
+                return string.Join(newline, lines).TrimEnd() + newline;
             }
         }
 
         lines.Insert(sectionEnd, valueLine);
-        return string.Join(Environment.NewLine, lines).TrimEnd() + Environment.NewLine;
+        return string.Join(newline, lines).TrimEnd() + newline;
     }
 
     private static string UpsertTomlSectionStringValue(

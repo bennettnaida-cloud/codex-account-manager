@@ -21,7 +21,9 @@ public sealed partial class AccountStore
             if (account.IsWebSession) continue;
             try
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(account.CodexHome, "auth.json")));
+                var authPath = Path.Combine(account.CodexHome, "auth.json");
+                if (!File.Exists(authPath)) continue;
+                using var doc = JsonDocument.Parse(AtomicFilePersistence.ReadAllTextWithRetry(authPath));
                 var root = doc.RootElement;
                 string identity;
                 if (account.IsOfficialOAuth && root.TryGetProperty("tokens", out var tokens))

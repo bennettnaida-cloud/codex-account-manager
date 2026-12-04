@@ -419,13 +419,14 @@ public partial class Form1
         bool filtered)
     {
         var accent = GetAccountRotationPoolColor(pool);
-        var countWidth = filtered ? 84 : 70;
-        var countLeft = Math.Max(210, width - countWidth - 14);
+        var countWidth = ScaleUi(filtered ? 88 : 74);
+        var countLeft = Math.Max(ScaleUi(210), width - countWidth - ScaleUi(14));
+        var headerHeight = ScaleUi(48);
         var panel = new RoundedPanel
         {
             Width = width,
-            Height = 46,
-            Radius = 11,
+            Height = headerHeight,
+            Radius = ScaleUi(11),
             BorderColor = GetFloatingCardBorderColor(accent, emphasized: true),
             BackColor = _palette.CardColor,
             SurfaceOpacity = GetFloatingCardOpacity(),
@@ -434,17 +435,17 @@ public partial class Form1
             AccentColor = accent,
             AccentWidth = 3,
             ShadowColor = GetFloatingCardShadowColor(),
-            Margin = new Padding(0, 2, 0, 8),
+            Margin = new Padding(0, ScaleUi(2), 0, ScaleUi(8)),
             AccessibleName = $"{title}，{totalCount} 个账号"
         };
 
         var titleLabel = new Label
         {
             Text = title,
-            Left = 20,
-            Top = 5,
-            Width = Math.Max(140, Math.Min(230, countLeft - 32)),
-            Height = 40,
+            Left = ScaleUi(20),
+            Top = ScaleUi(4),
+            Width = Math.Max(ScaleUi(140), Math.Min(ScaleUi(240), countLeft - ScaleUi(32))),
+            Height = headerHeight - ScaleUi(8),
             Font = UiFontCache.Get(Font.FontFamily, 9.6F, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleLeft,
             UseMnemonic = false
@@ -452,16 +453,17 @@ public partial class Form1
         ThemeStyler.ApplyLabel(titleLabel, _palette);
         panel.Controls.Add(titleLabel);
 
-        if (pool != AccountRotationPool.None && width >= 620)
+        if (pool != AccountRotationPool.None && width >= ScaleUi(620))
         {
             var cursorName = ResolveAccountRotationCursorName(cursorAccountKey);
+            var cursorLeft = titleLabel.Right + ScaleUi(12);
             var cursor = new Label
             {
                 Text = $"上次：{cursorName}",
-                Left = 250,
-                Top = 8,
-                Width = Math.Max(100, countLeft - 262),
-                Height = 34,
+                Left = cursorLeft,
+                Top = ScaleUi(6),
+                Width = Math.Max(ScaleUi(90), countLeft - cursorLeft - ScaleUi(12)),
+                Height = headerHeight - ScaleUi(12),
                 Font = UiFontCache.Get(Font.FontFamily, 8.4F),
                 TextAlign = ContentAlignment.MiddleRight,
                 AutoEllipsis = true,
@@ -473,37 +475,39 @@ public partial class Form1
         }
 
         var countText = filtered ? $"{visibleCount}/{totalCount}" : $"{totalCount} 个";
+        var badgeHeight = ScaleUi(28);
         var count = MakeBadge(
             countText,
             countLeft,
-            11,
+            (headerHeight - badgeHeight) / 2,
             Color.FromArgb(24, accent),
             accent);
         count.Width = countWidth;
-        count.Height = 28;
+        count.Height = badgeHeight;
         panel.Controls.Add(count);
         return panel;
     }
 
     private Control CreateAccountRotationEmptyRow(int width, string text)
     {
+        var rowHeight = ScaleUi(62);
         var panel = new RoundedPanel
         {
             Width = width,
-            Height = 62,
-            Radius = 12,
+            Height = rowHeight,
+            Radius = ScaleUi(12),
             BorderColor = _palette.BorderColor,
             BackColor = _palette.SurfaceAltColor,
             SurfaceOpacity = GetFloatingCardOpacity(),
-            Margin = new Padding(0, 0, 0, 12)
+            Margin = new Padding(0, 0, 0, ScaleUi(12))
         };
         var label = new Label
         {
             Text = text,
-            Left = 22,
-            Top = 10,
-            Width = Math.Max(160, width - 44),
-            Height = 40,
+            Left = ScaleUi(22),
+            Top = ScaleUi(10),
+            Width = Math.Max(ScaleUi(160), width - ScaleUi(44)),
+            Height = rowHeight - ScaleUi(20),
             Font = UiFontCache.Get(Font.FontFamily, 8.8F),
             TextAlign = ContentAlignment.MiddleLeft,
             UseMnemonic = false
@@ -521,14 +525,15 @@ public partial class Form1
         int width,
         AccountUsageSummary? quotaUsage)
     {
-        var horizontal = width >= AccountRotationHorizontalMinWidth;
+        var horizontal = width >= ScaleUi(AccountRotationHorizontalMinWidth);
         var accent = GetAccountRotationPoolColor(pool);
+        var btnHeight = ScaleUi(42);
 
         var row = new RoundedPanel
         {
             Width = width,
-            Height = horizontal ? 94 : 188,
-            Radius = 14,
+            Height = horizontal ? ScaleUi(94) : ScaleUi(188),
+            Radius = ScaleUi(14),
             BorderColor = GetFloatingCardBorderColor(
                 IsCurrentAccount(account) ? _palette.SuccessColor : accent,
                 emphasized: IsCurrentAccount(account)),
@@ -539,44 +544,41 @@ public partial class Form1
             AccentColor = accent,
             AccentWidth = 3,
             ShadowColor = GetFloatingCardShadowColor(emphasized: IsCurrentAccount(account)),
-            Margin = new Padding(0, 0, 0, 10),
+            Margin = new Padding(0, 0, 0, ScaleUi(10)),
             AccessibleName = $"{account.Name}，{GetAccountRotationPoolLabel(pool)}"
         };
 
         var orderBadge = MakeBadge(
             pool == AccountRotationPool.None ? "—" : $"#{index + 1}",
-            20,
-            15,
+            ScaleUi(20),
+            ScaleUi(15),
             Color.FromArgb(24, accent),
             accent);
-        orderBadge.Width = 46;
-        orderBadge.Height = 30;
+        orderBadge.Width = ScaleUi(48);
+        orderBadge.Height = ScaleUi(30);
         row.Controls.Add(orderBadge);
 
-        var arrowWidth = 42;
-        var gap = 8;
-        var noneButtonWidth = 92;
-        // Keep the primary action visually distinct from pool/order maintenance.  It
-        // arms the authenticated request-boundary route and never calls the destructive
-        // desktop profile switch used by the ordinary "启动" button.
-        var activeButtonWidth = 124;
+        var arrowWidth = ScaleUi(42);
+        var gap = ScaleUi(8);
+        var noneButtonWidth = ScaleUi(92);
+        var activeButtonWidth = ScaleUi(124);
         var measuredPoolWidth = MeasureAccountRotationPoolActionWidth();
         var poolButtonWidth = horizontal
-            ? Math.Max(176, measuredPoolWidth)
-            : Math.Max(150, measuredPoolWidth);
+            ? Math.Max(ScaleUi(176), measuredPoolWidth)
+            : Math.Max(ScaleUi(150), measuredPoolWidth);
         var controlsWidth = activeButtonWidth + poolButtonWidth + noneButtonWidth +
                             (arrowWidth * 2) + (gap * 4);
-        var maxControlsWidth = Math.Max(220, width - 44);
+        var maxControlsWidth = Math.Max(220, width - ScaleUi(44));
         if (!horizontal && controlsWidth > maxControlsWidth)
         {
             var fixedOther = activeButtonWidth + noneButtonWidth + (arrowWidth * 2) + (gap * 4);
-            if (maxControlsWidth - fixedOther >= 116)
+            if (maxControlsWidth - fixedOther >= ScaleUi(116))
             {
                 poolButtonWidth = maxControlsWidth - fixedOther;
             }
             else
             {
-                gap = 6;
+                gap = Math.Max(4, ScaleUi(6));
                 var scaleFactor = (double)(maxControlsWidth - (gap * 4)) /
                                   Math.Max(1, activeButtonWidth + poolButtonWidth + noneButtonWidth + (arrowWidth * 2));
                 arrowWidth = Math.Max(30, (int)Math.Floor(arrowWidth * scaleFactor));
@@ -590,16 +592,17 @@ public partial class Form1
                             (arrowWidth * 2) + (gap * 4);
         }
         var actionWidth = controlsWidth;
+        var textLeft = orderBadge.Right + ScaleUi(12);
         var summaryWidth = horizontal
-            ? Math.Max(180, width - 94 - actionWidth - 26)
-            : Math.Max(160, width - 98);
+            ? Math.Max(180, width - textLeft - actionWidth - ScaleUi(26))
+            : Math.Max(160, width - textLeft - ScaleUi(20));
         var name = new Label
         {
             Text = account.Name,
-            Left = 78,
-            Top = 10,
+            Left = textLeft,
+            Top = ScaleUi(10),
             Width = summaryWidth,
-            Height = 34,
+            Height = ScaleUi(34),
             Font = UiFontCache.Get(Font.FontFamily, 9.7F, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = true,
@@ -611,10 +614,10 @@ public partial class Form1
         var detail = new Label
         {
             Text = BuildAccountRotationAccountDetail(account, quotaUsage),
-            Left = 78,
-            Top = 44,
+            Left = textLeft,
+            Top = name.Bottom,
             Width = summaryWidth,
-            Height = 42,
+            Height = ScaleUi(42),
             Font = UiFontCache.Get(Font.FontFamily, 8.4F),
             TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = false,
@@ -628,11 +631,11 @@ public partial class Form1
         _accountRotationRows[accountKey] = row;
 
         var controlsLeft = horizontal
-            ? width - 22 - controlsWidth
-            : Math.Max(22, (width - controlsWidth) / 2);
+            ? width - ScaleUi(22) - controlsWidth
+            : Math.Max(ScaleUi(22), (width - controlsWidth) / 2);
         var controlsTop = horizontal
-            ? Math.Max(26, (row.Height - 42) / 2)
-            : 132;
+            ? Math.Max(ScaleUi(20), (row.Height - btnHeight) / 2)
+            : detail.Bottom + ScaleUi(10);
 
         var activeButton = MakeActionButton(
             "主动切换",
@@ -640,7 +643,7 @@ public partial class Form1
             controlsTop,
             activeButtonWidth,
             primary: IsCurrentAccount(account));
-        activeButton.Height = 42;
+        activeButton.Height = btnHeight;
         var canActivelyRotate = !IsCurrentAccount(account) &&
                                 pool != AccountRotationPool.None &&
                                 AccountRotationConfiguration.IsEnabled(_appSettings) &&
@@ -673,7 +676,7 @@ public partial class Form1
             controlsTop,
             poolButtonWidth,
             primary: pool != AccountRotationPool.Backup);
-        poolButton.Height = 42;
+        poolButton.Height = btnHeight;
         poolButton.AccessibleName =
             $"将 {account.Name} 切换到{GetAccountRotationPoolLabel(poolToggleTarget)}";
         _toolTip.SetToolTip(poolButton, pool == AccountRotationPool.None
@@ -691,7 +694,7 @@ public partial class Form1
             controlsTop,
             noneButtonWidth,
             primary: false);
-        noneButton.Height = 42;
+        noneButton.Height = btnHeight;
         noneButton.Enabled = pool != AccountRotationPool.None;
         noneButton.AccessibleName = pool == AccountRotationPool.None
             ? $"{account.Name} 当前不参与账号轮换"
@@ -715,6 +718,7 @@ public partial class Form1
             arrowWidth,
             "上移",
             canMove && index > 0);
+        up.Height = btnHeight;
         up.Click += (_, _) => MoveAccountRotationAccount(account, -1);
         row.Controls.Add(up);
 
@@ -725,6 +729,7 @@ public partial class Form1
             arrowWidth,
             "下移",
             canMove && index >= 0 && index < count - 1);
+        down.Height = btnHeight;
         down.Click += (_, _) => MoveAccountRotationAccount(account, 1);
         row.Controls.Add(down);
 
@@ -738,11 +743,14 @@ public partial class Form1
             row.SuspendLayout();
             try
             {
-                name.Height = Math.Max(34, name.GetPreferredSize(new Size(name.Width, 0)).Height);
+                name.Height = Math.Max(ScaleUi(34), name.GetPreferredSize(new Size(name.Width, 0)).Height);
                 detail.Top = name.Bottom;
-                detail.Height = Math.Max(42, detail.GetPreferredSize(new Size(detail.Width, 0)).Height + 8);
-                row.Height = horizontal ? Math.Max(94, detail.Bottom + 12) : Math.Max(188, detail.Bottom + 62);
-                var top = horizontal ? (row.Height - 42) / 2 : detail.Bottom + 10;
+                detail.Height = Math.Max(ScaleUi(42), detail.GetPreferredSize(new Size(detail.Width, 0)).Height + ScaleUi(8));
+                var bottomPad = Math.Max(12, ScaleUi(14));
+                row.Height = horizontal
+                    ? Math.Max(ScaleUi(94), Math.Max(detail.Bottom + bottomPad, btnHeight + ScaleUi(24)))
+                    : Math.Max(ScaleUi(188), detail.Bottom + ScaleUi(10) + btnHeight + bottomPad);
+                var top = horizontal ? (row.Height - btnHeight) / 2 : detail.Bottom + ScaleUi(10);
                 foreach (var button in row.Controls.OfType<Button>()) button.Top = top;
             }
             finally

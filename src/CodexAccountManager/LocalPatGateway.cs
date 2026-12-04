@@ -267,13 +267,13 @@ internal static class LocalPatGateway
                         "请保留网关运行并重新打开新版管理器后再试。");
                 }
                 if (!TryLoadLegacyControlSecret(out var legacySecret) ||
-                    !await ShutdownWithSecretAsync(legacySecret, cancellationToken))
+                    !await ShutdownWithSecretAsync(legacySecret, cancellationToken).ConfigureAwait(false))
                 {
                     throw new InvalidOperationException(
                         "检测到旧版本启动的本地 PAT 网关，但无法安全关闭；请退出旧版管理器后重试。");
                 }
 
-                await Task.Delay(120, cancellationToken);
+                await Task.Delay(120, cancellationToken).ConfigureAwait(false);
                 health = GatewayHealth.Unavailable;
             }
             if (health == GatewayHealth.ProxyMismatch)
@@ -287,13 +287,13 @@ internal static class LocalPatGateway
                 }
                 // A gateway is a long-lived child process, so it may have inherited an
                 // older proxy choice. Restart it before any PAT-bearing request is sent.
-                if (!await ShutdownIfRunningAsync(cancellationToken))
+                if (!await ShutdownIfRunningAsync(cancellationToken).ConfigureAwait(false))
                 {
                     throw new InvalidOperationException(
                         "本地 PAT 网关使用了旧的代理配置，且无法安全重启；请关闭后重试。");
                 }
 
-                await Task.Delay(120, cancellationToken);
+                await Task.Delay(120, cancellationToken).ConfigureAwait(false);
                 health = GatewayHealth.Unavailable;
             }
             if (health == GatewayHealth.UpgradeRequired)
@@ -304,13 +304,13 @@ internal static class LocalPatGateway
                     // active. The next explicit PAT launch upgrades it at a safe boundary.
                     return health;
                 }
-                if (!await ShutdownIfRunningAsync(cancellationToken))
+                if (!await ShutdownIfRunningAsync(cancellationToken).ConfigureAwait(false))
                 {
                     throw new InvalidOperationException(
                         "当前账号网关需要升级以支持新的请求兼容处理，但无法安全升级；请退出旧版管理器后重试。");
                 }
 
-                await Task.Delay(120, cancellationToken);
+                await Task.Delay(120, cancellationToken).ConfigureAwait(false);
                 health = GatewayHealth.Unavailable;
             }
             if (health == GatewayHealth.Ready)
@@ -369,13 +369,13 @@ internal static class LocalPatGateway
     {
         return await ShutdownWithSecretAsync(
             LocalPatGatewayControl.LoadOrCreateSecret(),
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
     }
 
     internal static async Task<bool> ShutdownOwnedGatewayAsync(
         CancellationToken cancellationToken = default)
     {
-        var health = await ProbeAsync(cancellationToken);
+        var health = await ProbeAsync(cancellationToken).ConfigureAwait(false);
         if (health == GatewayHealth.Unavailable)
         {
             return true;
@@ -383,7 +383,7 @@ internal static class LocalPatGateway
         if (health is GatewayHealth.Ready or GatewayHealth.ProxyMissing or
             GatewayHealth.ProxyMismatch or GatewayHealth.UpgradeRequired)
         {
-            return await ShutdownIfRunningAsync(cancellationToken);
+            return await ShutdownIfRunningAsync(cancellationToken).ConfigureAwait(false);
         }
         if (health != GatewayHealth.LegacyRootMismatch ||
             !TryLoadLegacyControlSecret(out var legacySecret))
@@ -391,7 +391,7 @@ internal static class LocalPatGateway
             return false;
         }
 
-        return await ShutdownWithSecretAsync(legacySecret, cancellationToken);
+        return await ShutdownWithSecretAsync(legacySecret, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -655,7 +655,7 @@ internal static class LocalPatGateway
                     LocalPatGatewayControl.LoadOrCreateSecret(),
                     challenge,
                     "rotation-clear"));
-            using var response = await SharedLoopbackClient.SendAsync(request, requestTimeout.Token);
+            using var response = await SharedLoopbackClient.SendAsync(request, requestTimeout.Token).ConfigureAwait(false);
             if (!HasExpectedMarker(response))
             {
                 return false;
@@ -848,7 +848,7 @@ internal static class LocalPatGateway
             request.Headers.TryAddWithoutValidation(
                 LocalPatGatewayControl.ProofHeader,
                 LocalPatGatewayControl.CreateShutdownProof(secret, challenge));
-            using var response = await SharedLoopbackClient.SendAsync(request, requestTimeout.Token);
+            using var response = await SharedLoopbackClient.SendAsync(request, requestTimeout.Token).ConfigureAwait(false);
             return HasExpectedMarker(response) && response.IsSuccessStatusCode;
         }
         catch (Exception ex) when (
@@ -918,7 +918,7 @@ internal static class LocalPatGateway
             request.Headers.TryAddWithoutValidation(
                 LocalPatGatewayControl.ChallengeHeader,
                 challenge);
-            using var response = await SharedLoopbackClient.SendAsync(request, requestTimeout.Token);
+            using var response = await SharedLoopbackClient.SendAsync(request, requestTimeout.Token).ConfigureAwait(false);
             if (!HasExpectedMarker(response))
             {
                 return GatewayHealth.ForeignListener;
@@ -1115,7 +1115,7 @@ internal static class LocalPatGateway
             request.Headers.TryAddWithoutValidation(
                 LocalPatGatewayControl.ChallengeHeader,
                 challenge);
-            using var response = await SharedLoopbackClient.SendAsync(request, requestTimeout.Token);
+            using var response = await SharedLoopbackClient.SendAsync(request, requestTimeout.Token).ConfigureAwait(false);
             return response.IsSuccessStatusCode &&
                    HasExpectedMarker(response) &&
                    HasExpectedControlProof(response, challenge) &&
@@ -3214,7 +3214,10 @@ internal sealed partial class LocalPatGatewayHost
                 // so unmodified compressed official requests can forward their original wire
                 // bytes without inflation, while modified bodies are re-compressed cleanly.
                 var bodyContentModified = replayableBody?.WasCompanionNormalized == true;
-                var fingerprintPlan = ResolveCodexFingerprintPlan(credential, context.Request);
+                var fingerprintPlan = ResolveCodexFingerprintPlan(
+                    credential,
+                    context.Request,
+                    hasDecodedReplayableBody: replayableBody != null);
                 if (credential.IsCompatibleApi && isModelRequest)
                 {
                     try
@@ -4187,6 +4190,29 @@ internal sealed partial class LocalPatGatewayHost
                     {
                         completedCompactionResult = compactAttempt;
                     }
+                    else if (outboundPayload.WasAutoCompressed &&
+                             !compactAttempt.SawSubstantiveNonFailureEvent &&
+                             compactAttempt.SawTerminalFailure &&
+                             !triedEncodings.Contains("identity") &&
+                             IsAutoCompressRejectedSseFailure(
+                                 compactAttempt.ErrorCode,
+                                 compactAttempt.ErrorType,
+                                 compactAttempt.TerminalErrorMessage) &&
+                             !requestCancellationToken.IsCancellationRequested)
+                    {
+                        attemptResponse.Dispose();
+                        _compatibleApiIdentityOnlyAccounts[attemptCompressionKey] = 0;
+                        accountEncodingOverrides[attemptCompressionKey] = new OutboundRequestBody(
+                            requestBody,
+                            ContentEncoding: null,
+                            WasAutoCompressed: false);
+                        ManagerLifecycleDiagnostics.Write(
+                            "pat-gateway-auto-compress-fallback-identity",
+                            $"rejected_encoding={outboundPayload.ContentEncoding}; " +
+                            $"status=200_sse; error={SanitizeNetworkError(compactAttempt.TerminalErrorMessage ?? "")}; " +
+                            "path=compact_v2");
+                        continue;
+                    }
                     else if (compactAttempt.CanRetry &&
                              compactionV2RetryCount < CompactionV2MaxRetries &&
                              !requestCancellationToken.IsCancellationRequested)
@@ -4207,9 +4233,14 @@ internal sealed partial class LocalPatGatewayHost
                     }
                     else
                     {
+                        var hasEncryptedInput = HasEncryptedInputMarker(requestBody);
                         ManagerLifecycleDiagnostics.Write(
                             "pat-gateway-compact-v2-failed",
-                            $"reason={compactAttempt.FailureReason}; retries={compactionV2RetryCount}");
+                            $"reason={compactAttempt.FailureReason}; retries={compactionV2RetryCount}; " +
+                            $"code={compactAttempt.ErrorCode ?? ""}; type={compactAttempt.ErrorType ?? ""}; " +
+                            $"was_auto_compressed={outboundPayload.WasAutoCompressed}; " +
+                            $"has_encrypted_input={hasEncryptedInput}; " +
+                            $"error={SanitizeNetworkError(compactAttempt.TerminalErrorMessage ?? "")}");
                         completedCompactionResult = compactAttempt;
                     }
                 }
@@ -4237,6 +4268,31 @@ internal sealed partial class LocalPatGatewayHost
                         throw;
                     }
 
+                    if (outboundPayload.WasAutoCompressed &&
+                        preludePeek.SawTerminalFailure &&
+                        !preludePeek.CanRetryPreOutput &&
+                        !triedEncodings.Contains("identity") &&
+                        IsAutoCompressRejectedSseFailure(
+                            preludePeek.ErrorCode,
+                            preludePeek.ErrorType,
+                            preludePeek.ErrorMessage) &&
+                        !requestCancellationToken.IsCancellationRequested)
+                    {
+                        await candidateSseStream.DisposeAsync();
+                        attemptResponse.Dispose();
+                        _compatibleApiIdentityOnlyAccounts[attemptCompressionKey] = 0;
+                        accountEncodingOverrides[attemptCompressionKey] = new OutboundRequestBody(
+                            requestBody,
+                            ContentEncoding: null,
+                            WasAutoCompressed: false);
+                        ManagerLifecycleDiagnostics.Write(
+                            "pat-gateway-auto-compress-fallback-identity",
+                            $"rejected_encoding={outboundPayload.ContentEncoding}; " +
+                            $"status=200_sse; error={SanitizeNetworkError(preludePeek.ErrorMessage ?? "")}; " +
+                            "downstream_bytes=0");
+                        continue;
+                    }
+
                     if (preludePeek.CanRetryPreOutput &&
                         compatiblePreOutputRetryCount < CompatiblePreOutputMaxRetries &&
                         !requestCancellationToken.IsCancellationRequested)
@@ -4256,6 +4312,18 @@ internal sealed partial class LocalPatGatewayHost
                         }
                         await Task.Delay(preOutputDelay, requestCancellationToken);
                         continue;
+                    }
+
+                    if (preludePeek.SawTerminalFailure)
+                    {
+                        var hasEncryptedInput = HasEncryptedInputMarker(requestBody);
+                        ManagerLifecycleDiagnostics.Write(
+                            "pat-gateway-compatible-sse-failed",
+                            $"code={preludePeek.ErrorCode ?? ""}; type={preludePeek.ErrorType ?? ""}; " +
+                            $"retries={compatiblePreOutputRetryCount}; " +
+                            $"was_auto_compressed={outboundPayload.WasAutoCompressed}; " +
+                            $"has_encrypted_input={hasEncryptedInput}; " +
+                            $"error={SanitizeNetworkError(preludePeek.ErrorMessage ?? "")}");
                     }
 
                     peekedUpstreamStream = candidateSseStream;
@@ -4520,7 +4588,8 @@ internal sealed partial class LocalPatGatewayHost
             ObjectDisposedException or
             InvalidOperationException or
             InvalidDataException or
-            JsonException)
+            JsonException or
+            System.ComponentModel.Win32Exception)
         {
             if (!response.OutputStream.CanWrite)
             {
@@ -5858,7 +5927,8 @@ internal sealed partial class LocalPatGatewayHost
 
     private CodexFingerprintPlan ResolveCodexFingerprintPlan(
         GatewayCredential credential,
-        HttpListenerRequest incoming)
+        HttpListenerRequest incoming,
+        bool hasDecodedReplayableBody = false)
     {
         if (string.IsNullOrWhiteSpace(credential.AccountKey))
         {
@@ -5875,11 +5945,14 @@ internal sealed partial class LocalPatGatewayHost
             credential.AccountKey);
         var contentEncoding = incoming.Headers["Content-Encoding"]?.Trim();
         if (CodexFingerprintConvergence.RequiresSeed(mode) &&
+            incoming.HasEntityBody &&
+            !hasDecodedReplayableBody &&
             !string.IsNullOrWhiteSpace(contentEncoding) &&
             !contentEncoding.Equals("identity", StringComparison.OrdinalIgnoreCase))
         {
-            // Rewriting only the headers of a compressed body would expose two different
-            // identities. Fail closed to the historical gateway behavior for this attempt.
+            // Rewriting only the headers of an opaque compressed body would expose two different
+            // identities. When the gateway has already decoded the body into replayable UTF-8 JSON,
+            // both headers and body are rewritten coherently and re-compressed on egress.
             mode = CodexFingerprintMode.GatewayDefault;
         }
         var plan = CodexFingerprintConvergence.CreatePlan(

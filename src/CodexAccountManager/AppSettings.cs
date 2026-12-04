@@ -637,7 +637,7 @@ internal static class ThemeStyler
         var softHover = UiDesign.Blend(
             palette.SoftButtonHoverColor,
             palette.PrimaryColor,
-            dark ? 0.15F : 0.10F);
+            dark ? 0.16F : 0.14F);
         var softPressed = UiDesign.Blend(softHover, palette.PrimaryColor, 0.16F);
         button.FlatStyle = FlatStyle.Flat;
         button.FlatAppearance.BorderSize = 1;

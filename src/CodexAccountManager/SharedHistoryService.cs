@@ -586,12 +586,13 @@ public sealed class SharedHistoryService
 
         try
         {
-            var ids = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(path)) ?? [];
+            var ids = JsonSerializer.Deserialize<List<string>>(
+                          AtomicFilePersistence.ReadAllTextWithRetry(path)) ?? [];
             return ids
                 .Where(id => Guid.TryParse(id, out _))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         }

@@ -122,7 +122,7 @@ public sealed class AccountDialog : Form
             Top = 9,
             Width = 520,
             Height = 20,
-            Font = new Font(Font.FontFamily, 7.5F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 7.5F, FontStyle.Bold),
             ForeColor = palette.HeroMutedTextColor,
             BackColor = Color.Transparent,
             UseMnemonic = false
@@ -137,7 +137,7 @@ public sealed class AccountDialog : Form
             Top = 35,
             Width = 520,
             Height = 38,
-            Font = new Font(Font.FontFamily, 13.5F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 13.5F, FontStyle.Bold),
             ForeColor = palette.HeroTextColor,
             BackColor = Color.Transparent,
             TextAlign = ContentAlignment.MiddleLeft,
@@ -155,7 +155,7 @@ public sealed class AccountDialog : Form
             Width = 164,
             Height = 34,
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            Font = new Font(Font.FontFamily, 8.3F, FontStyle.Bold),
+            Font = UiFontCache.Get(Font.FontFamily, 8.3F, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleCenter,
             FillColor = Color.FromArgb(38, Color.White),
             StrokeColor = Color.FromArgb(78, Color.White),
@@ -295,7 +295,7 @@ public sealed class AccountDialog : Form
         _oauthStatusBadge.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         _oauthStatusBadge.TextAlign = ContentAlignment.MiddleLeft;
         _oauthStatusBadge.Padding = new Padding(16, 0, 16, 0);
-        _oauthStatusBadge.Font = new Font(Font.FontFamily, 9F, FontStyle.Bold);
+        _oauthStatusBadge.Font = UiFontCache.Get(Font.FontFamily, 9F, FontStyle.Bold);
         _oauthStatusBadge.FillColor = UiDesign.Blend(palette.SurfaceAltColor, palette.PrimaryColor, 0.05F);
         _oauthStatusBadge.StrokeColor = UiDesign.Blend(palette.BorderColor, palette.PrimaryColor, 0.24F);
         _oauthStatusBadge.ForeColor = palette.MutedTextColor;
@@ -308,7 +308,7 @@ public sealed class AccountDialog : Form
         _formCard.Controls.Add(_oauthCallbackInput);
 
         _secretLabel.SetBounds(22, 247, 130, 38);
-        _secretLabel.Font = new Font(Font.FontFamily, 9F, FontStyle.Bold);
+        _secretLabel.Font = UiFontCache.Get(Font.FontFamily, 9F, FontStyle.Bold);
         _secretLabel.TextAlign = ContentAlignment.MiddleLeft;
         ThemeStyler.ApplyLabel(_secretLabel, palette);
         _formCard.Controls.Add(_secretLabel);
@@ -348,7 +348,7 @@ public sealed class AccountDialog : Form
 
         _secretNote.Dock = DockStyle.Fill;
         _secretNote.Padding = new Padding(14, 10, 14, 10);
-        _secretNote.Font = new Font(Font.FontFamily, 8.5F);
+        _secretNote.Font = UiFontCache.Get(Font.FontFamily, 8.5F);
         _secretNote.AutoEllipsis = false;
         _secretNote.TextAlign = ContentAlignment.MiddleLeft;
         _secretNote.UseCompatibleTextRendering = true;
@@ -394,7 +394,7 @@ public sealed class AccountDialog : Form
         _apiNote.Text = "兼容 API 会写入该账号目录的 config.toml，并把 API Key 保存到该目录的 auth.json。";
         _apiNote.Dock = DockStyle.Fill;
         _apiNote.Padding = new Padding(14, 9, 14, 9);
-        _apiNote.Font = new Font(Font.FontFamily, 8.5F);
+        _apiNote.Font = UiFontCache.Get(Font.FontFamily, 8.5F);
         _apiNote.AutoEllipsis = false;
         _apiNote.TextAlign = ContentAlignment.MiddleLeft;
         _apiNote.UseCompatibleTextRendering = true;
@@ -862,7 +862,7 @@ public sealed class AccountDialog : Form
 
     private ModernInputShell MakeInputShell(Control input, int left, int top, int width)
     {
-        input.Font = new Font(Font.FontFamily, 9.4F);
+        input.Font = UiFontCache.Get(Font.FontFamily, 9.4F);
         var shell = new ModernInputShell(input)
         {
             Left = left,
@@ -931,7 +931,7 @@ public sealed class AccountDialog : Form
         button.Tag = "dialog-tonal";
         button.Radius = 12;
         button.Padding = new Padding(12, 0, 12, 0);
-        button.Font = new Font(Font.FontFamily, 8.9F, FontStyle.Bold);
+        button.Font = UiFontCache.Get(Font.FontFamily, 8.9F, FontStyle.Bold);
         button.UseMnemonic = false;
         button.AutoShrinkText = false;
         button.BaseBackColor = baseColor;

@@ -660,8 +660,11 @@ public sealed class PassiveQuotaMonitoringService
         return preferredQuotaKind != null && estimate.QuotaKind == preferredQuotaKind;
     }
 
+    private bool _lastLoadFailedTransientIo;
+
     private MonitoringFile LoadUnsafe()
     {
+        _lastLoadFailedTransientIo = false;
         if (!File.Exists(_path))
         {
             _cachedFile = null;
@@ -675,7 +678,8 @@ public sealed class PassiveQuotaMonitoringService
             var info = new FileInfo(_path);
             var stamp = (info.Length, info.LastWriteTimeUtc);
             if (_cachedFile != null && _cachedFileStamp == stamp) return _cachedFile;
-            var file = JsonSerializer.Deserialize<MonitoringFile>(File.ReadAllText(_path), JsonOptions) ??
+            var raw = AtomicFilePersistence.ReadAllTextWithRetry(_path);
+            var file = JsonSerializer.Deserialize<MonitoringFile>(raw, JsonOptions) ??
                        new MonitoringFile();
             file.Accounts ??= [];
             foreach (var account in file.Accounts)
@@ -692,6 +696,17 @@ public sealed class PassiveQuotaMonitoringService
             _cachedFileStamp = stamp;
             return file;
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Preserve the last verified in-memory document during a transient sharing lock
+            // so callers never clobber all other accounts' monitoring calibration on disk.
+            if (_cachedFile != null)
+            {
+                return _cachedFile;
+            }
+            _lastLoadFailedTransientIo = true;
+            return new MonitoringFile();
+        }
         catch
         {
             _cachedFile = null;
@@ -702,6 +717,23 @@ public sealed class PassiveQuotaMonitoringService
 
     private void SaveUnsafe(MonitoringFile file)
     {
+        if (_lastLoadFailedTransientIo && File.Exists(_path))
+        {
+            try
+            {
+                if (new FileInfo(_path).Length > 2)
+                {
+                    // Refuse to overwrite an existing non-empty monitoring file with a
+                    // partial blank document produced during an uncached transient read lock.
+                    return;
+                }
+            }
+            catch
+            {
+                return;
+            }
+        }
+
         // A failed save must never leave an unpersisted mutable document cached.
         _cachedFile = null;
         file.SchemaVersion = CurrentSchemaVersion;
@@ -709,33 +741,13 @@ public sealed class PassiveQuotaMonitoringService
             .OrderBy(item => item.AccountName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(item => item.AccountKey, StringComparer.Ordinal)
             .ToList();
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(_path)!);
-        var temporaryPath = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(
-                temporaryPath,
-                JsonSerializer.Serialize(file, JsonOptions),
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            File.Move(temporaryPath, _path, overwrite: true);
-            var info = new FileInfo(_path);
-            _cachedFileStamp = (info.Length, info.LastWriteTimeUtc);
-            _cachedFile = file;
-        }
-        finally
-        {
-            try
-            {
-                if (File.Exists(temporaryPath))
-                {
-                    File.Delete(temporaryPath);
-                }
-            }
-            catch
-            {
-                // A leftover temporary cache is harmless and must not mask the save result.
-            }
-        }
+        AtomicFilePersistence.WriteAllText(
+            _path,
+            JsonSerializer.Serialize(file, JsonOptions));
+        var info = new FileInfo(_path);
+        _cachedFileStamp = (info.Length, info.LastWriteTimeUtc);
+        _cachedFile = file;
+        _lastLoadFailedTransientIo = false;
     }
 
     private static StoredAccountState? FindAccount(MonitoringFile file, string accountKey) =>

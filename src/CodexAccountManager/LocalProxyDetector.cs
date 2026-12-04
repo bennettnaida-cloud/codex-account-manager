@@ -118,23 +118,30 @@ internal static class LocalProxyDetector
         using var targetListener = new TcpListener(IPAddress.Loopback, 0);
         using var client = new TcpClient();
         Task<TcpClient>? acceptTask = null;
+        TcpClient? acceptedClient = null;
         try
         {
             targetListener.Start();
             var targetPort = ((IPEndPoint)targetListener.LocalEndpoint).Port;
             acceptTask = targetListener.AcceptTcpClientAsync();
-            await client.ConnectAsync(IPAddress.Loopback, port).WaitAsync(
-                TimeSpan.FromMilliseconds(ProbeTimeoutMilliseconds),
-                cancellationToken);
+            using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                connectCts.CancelAfter(ProbeTimeoutMilliseconds);
+                await client.ConnectAsync(IPAddress.Loopback, port, connectCts.Token).ConfigureAwait(false);
+            }
             using var stream = client.GetStream();
             var request = Encoding.ASCII.GetBytes(
                 $"CONNECT 127.0.0.1:{targetPort} HTTP/1.1\r\n" +
                 $"Host: 127.0.0.1:{targetPort}\r\n" +
                 "Proxy-Connection: keep-alive\r\n\r\n");
-            await stream.WriteAsync(request, cancellationToken);
-            await stream.FlushAsync(cancellationToken);
+            using (var writeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                writeCts.CancelAfter(ProbeTimeoutMilliseconds);
+                await stream.WriteAsync(request, writeCts.Token).ConfigureAwait(false);
+                await stream.FlushAsync(writeCts.Token).ConfigureAwait(false);
+            }
 
-            var response = await ReadHttpHeadersAsync(stream, cancellationToken);
+            var response = await ReadHttpHeadersAsync(stream, cancellationToken).ConfigureAwait(false);
             if (response == null)
             {
                 return null;
@@ -150,26 +157,34 @@ internal static class LocalProxyDetector
                 return null;
             }
 
-            var targetClient = await acceptTask.WaitAsync(
+            acceptedClient = await acceptTask.WaitAsync(
                 TimeSpan.FromMilliseconds(ProbeTimeoutMilliseconds),
-                cancellationToken);
-            using (targetClient)
+                cancellationToken).ConfigureAwait(false);
+            using (acceptedClient)
             {
-                using var targetStream = targetClient.GetStream();
-                await stream.WriteAsync(ProbePayload, cancellationToken);
-                await stream.FlushAsync(cancellationToken);
+                using var targetStream = acceptedClient.GetStream();
+                using (var payloadWriteCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                {
+                    payloadWriteCts.CancelAfter(ProbeTimeoutMilliseconds);
+                    await stream.WriteAsync(ProbePayload, payloadWriteCts.Token).ConfigureAwait(false);
+                    await stream.FlushAsync(payloadWriteCts.Token).ConfigureAwait(false);
+                }
 
                 var received = new byte[ProbePayload.Length];
-                if (!await ReadExactlyAsync(targetStream, received, cancellationToken) ||
+                if (!await ReadExactlyAsync(targetStream, received, cancellationToken).ConfigureAwait(false) ||
                     !received.AsSpan().SequenceEqual(ProbePayload))
                 {
                     return null;
                 }
 
-                await targetStream.WriteAsync(received, cancellationToken);
-                await targetStream.FlushAsync(cancellationToken);
+                using (var echoWriteCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                {
+                    echoWriteCts.CancelAfter(ProbeTimeoutMilliseconds);
+                    await targetStream.WriteAsync(received, echoWriteCts.Token).ConfigureAwait(false);
+                    await targetStream.FlushAsync(echoWriteCts.Token).ConfigureAwait(false);
+                }
                 var echoed = new byte[ProbePayload.Length];
-                if (!await ReadExactlyAsync(stream, echoed, cancellationToken) ||
+                if (!await ReadExactlyAsync(stream, echoed, cancellationToken).ConfigureAwait(false) ||
                     !echoed.AsSpan().SequenceEqual(ProbePayload))
                 {
                     return null;
@@ -197,11 +212,15 @@ internal static class LocalProxyDetector
         finally
         {
             targetListener.Stop();
-            if (acceptTask is { IsCompleted: false })
+            if (acceptTask != null)
             {
                 try
                 {
-                    await acceptTask;
+                    var pendingAccepted = await acceptTask.ConfigureAwait(false);
+                    if (!ReferenceEquals(pendingAccepted, acceptedClient))
+                    {
+                        pendingAccepted.Dispose();
+                    }
                 }
                 catch
                 {
@@ -219,9 +238,9 @@ internal static class LocalProxyDetector
         var one = new byte[1];
         while (bytes.Count < ProbeHeaderLimit)
         {
-            var read = await stream.ReadAsync(one.AsMemory(), cancellationToken).AsTask().WaitAsync(
-                TimeSpan.FromMilliseconds(ProbeTimeoutMilliseconds),
-                cancellationToken);
+            using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            readCts.CancelAfter(ProbeTimeoutMilliseconds);
+            var read = await stream.ReadAsync(one.AsMemory(), readCts.Token).ConfigureAwait(false);
             if (read == 0)
             {
                 return null;
@@ -249,9 +268,9 @@ internal static class LocalProxyDetector
         var offset = 0;
         while (offset < buffer.Length)
         {
-            var read = await stream.ReadAsync(buffer.AsMemory(offset), cancellationToken).AsTask().WaitAsync(
-                TimeSpan.FromMilliseconds(ProbeTimeoutMilliseconds),
-                cancellationToken);
+            using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            readCts.CancelAfter(ProbeTimeoutMilliseconds);
+            var read = await stream.ReadAsync(buffer.AsMemory(offset), readCts.Token).ConfigureAwait(false);
             if (read == 0)
             {
                 return false;

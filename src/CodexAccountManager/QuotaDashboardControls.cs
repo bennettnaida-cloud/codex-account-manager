@@ -4128,7 +4128,7 @@ internal static class QuotaDashboardDrawing
 
         for (var pointSize = maximum; pointSize >= minimumPointSize; pointSize -= 0.5F)
         {
-            var candidate = new Font(baseFont.FontFamily, pointSize, style, GraphicsUnit.Point);
+            var candidate = UiFontCache.Get(baseFont.FontFamily, pointSize, style, GraphicsUnit.Point);
             var measured = allowWrap
                 ? graphics.MeasureString(text, candidate, new SizeF(bounds.Width, bounds.Height), format)
                 : graphics.MeasureString(text, candidate, int.MaxValue, format);
@@ -4139,15 +4139,13 @@ internal static class QuotaDashboardDrawing
                 selectedFont = candidate;
                 break;
             }
-            candidate.Dispose();
         }
 
-        selectedFont ??= new Font(
+        selectedFont ??= UiFontCache.Get(
             baseFont.FontFamily,
             Math.Max(4F, minimumPointSize),
             style,
             GraphicsUnit.Point);
-        using (selectedFont)
         using (var brush = new SolidBrush(color))
         {
             var finalMeasurement = allowWrap

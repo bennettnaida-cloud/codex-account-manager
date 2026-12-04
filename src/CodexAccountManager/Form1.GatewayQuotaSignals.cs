@@ -502,8 +502,9 @@ public partial class Form1
         {
             // The durable file and official quota monitor remain independent fallbacks.
             // A transient loopback read must never escape the WinForms timer.
-            ManagerLifecycleDiagnostics.Write(
+            ManagerLifecycleDiagnostics.WriteException(
                 "pat-gateway-activity-monitor-error",
+                ex,
                 $"type={ex.GetType().Name}");
         }
         finally

@@ -33,20 +33,78 @@ public partial class Form1
             if (_formClosed || IsDisposed) return;
 
             var dark = ThemeStyler.IsDark(_palette);
+            var s = DpiScaleFactor;
+            int S(int px) => Math.Max(1, (int)Math.Round(px * s));
             using var preview = new Form
             {
-                Text = "文件导入预览", Width = 840, Height = 570, MinimumSize = new Size(640, 420),
-                StartPosition = FormStartPosition.CenterParent, Font = Font,
-                AutoScaleMode = AutoScaleMode.Dpi, MinimizeBox = false, MaximizeBox = false
+                Text = "文件导入预览",
+                ClientSize = new Size(S(840), S(540)),
+                MinimumSize = new Size(S(640), S(420)),
+                StartPosition = FormStartPosition.CenterParent,
+                Font = Font,
+                AutoScaleMode = AutoScaleMode.None,
+                MinimizeBox = false,
+                MaximizeBox = false
             };
-            var note = new Label { Dock = DockStyle.Top, Height = 74, Padding = new Padding(14),
-                Text = $"识别到 {batch.Entries.Count} 个账号，{batch.Problems.Count} 项无法导入。重复凭据将跳过，同名账号自动重命名。\n支持 sub2api、CPA Codex、官方 OAuth auth.json、PAT 和兼容 API。" };
+            var note = new Label
+            {
+                Dock = DockStyle.Top,
+                Height = S(78),
+                Padding = new Padding(S(16), S(12), S(16), S(10)),
+                Text = $"识别到 {batch.Entries.Count} 个账号，{batch.Problems.Count} 项无法导入。重复凭据将跳过，同名账号自动重命名。\n支持 sub2api、CPA Codex、官方 OAuth auth.json、PAT 和兼容 API。"
+            };
             ThemeStyler.ApplyLabel(note, _palette);
-            var list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true,
-                GridLines = true, HideSelection = false, BackColor = _palette.InputBackColor, ForeColor = _palette.TextColor };
+            var list = new ListView
+            {
+                Dock = DockStyle.Fill,
+                View = View.Details,
+                FullRowSelect = true,
+                BorderStyle = BorderStyle.None,
+                GridLines = false,
+                HideSelection = false,
+                OwnerDraw = true,
+                BackColor = _palette.InputBackColor,
+                ForeColor = _palette.TextColor
+            };
+            typeof(Control).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.SetValue(list, true);
             list.HandleCreated += (_, _) => NativeWindowTheme.ApplyScrollable(list, dark);
-            list.Columns.Add("账号 / 来源", 290);
-            list.Columns.Add("识别结果", 480);
+            list.Columns.Add("账号 / 来源", S(300));
+            list.Columns.Add("识别结果", S(500));
+            list.DrawColumnHeader += (_, args) =>
+            {
+                using var bg = new SolidBrush(_palette.SurfaceAltColor);
+                args.Graphics.FillRectangle(bg, args.Bounds);
+                using var linePen = new Pen(_palette.BorderColor, 1F);
+                args.Graphics.DrawLine(linePen, args.Bounds.Left, args.Bounds.Bottom - 1, args.Bounds.Right, args.Bounds.Bottom - 1);
+                var headerRect = Rectangle.Inflate(args.Bounds, -S(8), 0);
+                TextRenderer.DrawText(
+                    args.Graphics,
+                    args.Header?.Text ?? string.Empty,
+                    UiFontCache.Get(Font.FontFamily, 8.8F, FontStyle.Bold),
+                    headerRect,
+                    _palette.MutedTextColor,
+                    TextFormatFlags.SingleLine | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            };
+            list.DrawItem += (_, _) => { };
+            list.DrawSubItem += (_, args) =>
+            {
+                var selected = args.Item?.Selected == true;
+                var rowFill = selected
+                    ? UiDesign.Blend(_palette.PrimaryColor, _palette.InputBackColor, dark ? 0.65F : 0.82F)
+                    : (args.ItemIndex % 2 == 1 ? UiDesign.Blend(_palette.InputBackColor, _palette.SurfaceAltColor, 0.35F) : _palette.InputBackColor);
+                using var bg = new SolidBrush(rowFill);
+                args.Graphics.FillRectangle(bg, args.Bounds);
+                var isProblem = args.ColumnIndex == 1 && (args.SubItem?.Text?.StartsWith("跳过：", StringComparison.Ordinal) == true);
+                var fg = isProblem ? _palette.WarningColor : _palette.TextColor;
+                var cellRect = Rectangle.Inflate(args.Bounds, -S(8), 0);
+                TextRenderer.DrawText(
+                    args.Graphics,
+                    args.SubItem?.Text ?? string.Empty,
+                    Font,
+                    cellRect,
+                    fg,
+                    TextFormatFlags.SingleLine | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            };
             foreach (var entry in batch.Entries)
                 list.Items.Add(new ListViewItem(new[] { entry.Name, entry.AuthKind switch
                 {
@@ -55,12 +113,26 @@ public partial class Form1
                 } }));
             foreach (var problem in batch.Problems)
                 list.Items.Add(new ListViewItem(new[] { problem.Source, "跳过：" + problem.Reason }));
-            var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 62,
-                FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(12), BackColor = _palette.SurfaceColor };
-            var cancel = new ModernButton { Text = "取消", DialogResult = DialogResult.Cancel, Width = 104, Height = 38 };
+            var buttons = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = S(66),
+                FlowDirection = FlowDirection.RightToLeft,
+                Padding = new Padding(S(14), S(12), S(14), S(12)),
+                BackColor = _palette.SurfaceColor
+            };
+            var cancel = new ModernButton { Text = "取消", DialogResult = DialogResult.Cancel, Width = S(108), Height = S(40), Radius = S(10) };
             ThemeStyler.ApplySoftButton(cancel, _palette);
-            var import = new ModernButton { Text = "导入有效账号", DialogResult = DialogResult.OK, Width = 148, Height = 38,
-                Enabled = batch.Entries.Count > 0 };
+            var import = new ModernButton
+            {
+                Text = "导入有效账号",
+                DialogResult = DialogResult.OK,
+                Width = S(156),
+                Height = S(40),
+                Radius = S(10),
+                Enabled = batch.Entries.Count > 0,
+                Margin = new Padding(0, 0, S(10), 0)
+            };
             ThemeStyler.ApplyPrimaryButton(import, _palette);
             buttons.Controls.Add(cancel);
             buttons.Controls.Add(import);

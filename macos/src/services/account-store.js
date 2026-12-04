@@ -35,7 +35,7 @@ function slugify(value) {
 
 function atomicWriteJson(filePath, value, mode = 0o600) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomUUID()}.tmp`;
   fs.writeFileSync(tempPath, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode });
   fs.renameSync(tempPath, filePath);
   try {
@@ -47,7 +47,7 @@ function atomicWriteJson(filePath, value, mode = 0o600) {
 
 function atomicWriteText(filePath, text, mode = 0o600) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomUUID()}.tmp`;
   fs.writeFileSync(tempPath, text, { encoding: 'utf8', mode });
   fs.renameSync(tempPath, filePath);
   try {

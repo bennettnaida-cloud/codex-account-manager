@@ -314,13 +314,190 @@ internal sealed partial class LocalPatGatewayHost
     private static bool FrameHasSubstantiveProgress(ReadOnlySpan<byte> frame) =>
         !IsKeepAliveSseFrame(frame);
 
+    private static bool EndsWithSseFrameBoundary(List<byte> frame)
+    {
+        var count = frame.Count;
+        if (count < 2)
+        {
+            return false;
+        }
+
+        var last = frame[count - 1];
+        var prev = frame[count - 2];
+        if (last == (byte)'\n' && prev == (byte)'\n')
+        {
+            return true;
+        }
+        if (last == (byte)'\r' && prev == (byte)'\r')
+        {
+            return true;
+        }
+        if (count >= 3 &&
+            last == (byte)'\n' &&
+            prev == (byte)'\r' &&
+            frame[count - 3] == (byte)'\n')
+        {
+            // Mixed boundary: LF line ending followed by CRLF blank line ("\n\r\n").
+            return true;
+        }
+        if (count >= 4 &&
+            last == (byte)'\n' &&
+            prev == (byte)'\r' &&
+            frame[count - 3] == (byte)'\n' &&
+            frame[count - 4] == (byte)'\r')
+        {
+            return true;
+        }
+        return false;
+    }
+
+    private static bool HasNonWhitespaceEncryptedContent(JsonElement item) =>
+        item.ValueKind == JsonValueKind.Object &&
+        item.TryGetProperty("encrypted_content", out var enc) &&
+        enc.ValueKind == JsonValueKind.String &&
+        !string.IsNullOrWhiteSpace(enc.GetString());
+
+    private static readonly byte[] EncryptedContentMarkerBytes =
+        Encoding.UTF8.GetBytes("\"encrypted_content\"");
+
+    internal static bool HasEncryptedInputMarker(ReadOnlySpan<byte> bodyBytes) =>
+        !bodyBytes.IsEmpty && bodyBytes.IndexOf(EncryptedContentMarkerBytes) >= 0;
+
+    internal static bool IsAutoCompressRejectedSseFailure(
+        string? errorCode,
+        string? errorType,
+        string? errorMessage)
+    {
+        var code = (errorCode ?? string.Empty).Trim().ToLowerInvariant();
+        var type = (errorType ?? string.Empty).Trim().ToLowerInvariant();
+        var msg = (errorMessage ?? string.Empty).Trim().ToLowerInvariant();
+
+        // Never mistake semantic model/auth/quota/encrypted-content errors for gzip rejection.
+        if (code is "invalid_encrypted_content" or "context_length_exceeded" or
+            "invalid_api_key" or "invalid_token" or "token_expired" or
+            "authentication_error" or "permission_error" or "insufficient_quota" or
+            "usage_limit_reached" or "model_not_found" or "content_policy_violation" ||
+            type is "authentication_error" or "permission_error" ||
+            msg.Contains("encrypted content", StringComparison.Ordinal) ||
+            msg.Contains("decrypted", StringComparison.Ordinal) ||
+            msg.Contains("context_length", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (msg.Contains("http 415", StringComparison.Ordinal) ||
+            msg.Contains("unsupported media type", StringComparison.Ordinal) ||
+            msg.Contains("content-encoding", StringComparison.Ordinal) ||
+            msg.Contains("decompress", StringComparison.Ordinal) ||
+            msg.Contains("gzip", StringComparison.Ordinal) ||
+            msg.Contains("invalid json", StringComparison.Ordinal) ||
+            code is "invalid_json" or "unsupported_media_type")
+        {
+            return true;
+        }
+
+        // Streaming relays like pool_forward.py collapse upstream 400/415 rejections
+        // of compressed bodies into `code=upstream_error, message="CPA upstream HTTP 400"`.
+        // Falling back once to identity is safe when zero substantive output was emitted.
+        if (code == "upstream_error" &&
+            (msg.Contains("http 400", StringComparison.Ordinal) ||
+             msg.Contains("http 415", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static List<byte[]> ExtractSseFrameJsonPayloads(ReadOnlySpan<byte> rawFrame)
+    {
+        var dataLines = new List<byte[]>(2);
+        var remaining = rawFrame;
+        while (!remaining.IsEmpty)
+        {
+            var nl = remaining.IndexOfAny((byte)'\n', (byte)'\r');
+            ReadOnlySpan<byte> line;
+            if (nl >= 0)
+            {
+                line = remaining[..nl];
+                var step = 1;
+                if (remaining[nl] == (byte)'\r' &&
+                    nl + 1 < remaining.Length &&
+                    remaining[nl + 1] == (byte)'\n')
+                {
+                    step = 2;
+                }
+                remaining = remaining[(nl + step)..];
+            }
+            else
+            {
+                line = remaining;
+                remaining = ReadOnlySpan<byte>.Empty;
+            }
+
+            if (!line.StartsWith("data:"u8))
+            {
+                continue;
+            }
+
+            var dataSpan = line["data:".Length..];
+            if (!dataSpan.IsEmpty && dataSpan[0] == (byte)' ')
+            {
+                dataSpan = dataSpan[1..];
+            }
+            if (dataSpan.IsEmpty || dataSpan.SequenceEqual("[DONE]"u8))
+            {
+                continue;
+            }
+            dataLines.Add(dataSpan.ToArray());
+        }
+
+        if (dataLines.Count <= 1)
+        {
+            return dataLines;
+        }
+
+        // Per WHATWG SSE spec, multiple `data:` lines within one event block are joined by LF.
+        var totalLen = dataLines.Count - 1;
+        for (var i = 0; i < dataLines.Count; i++)
+        {
+            totalLen += dataLines[i].Length;
+        }
+        var combined = new byte[totalLen];
+        var pos = 0;
+        for (var i = 0; i < dataLines.Count; i++)
+        {
+            if (i > 0)
+            {
+                combined[pos++] = (byte)'\n';
+            }
+            Buffer.BlockCopy(dataLines[i], 0, combined, pos, dataLines[i].Length);
+            pos += dataLines[i].Length;
+        }
+
+        try
+        {
+            using var _ = JsonDocument.Parse(combined);
+            return new List<byte[]>(1) { combined };
+        }
+        catch (JsonException)
+        {
+            // Non-standard relays sometimes concatenate two frames with single LF;
+            // fall back to individual data lines.
+            return dataLines;
+        }
+    }
+
     internal sealed record CompactionSseAttemptResult(
         bool IsCompleteCompaction,
         bool CanRetry,
         string FailureReason,
         byte[] FilteredStreamBytes,
         bool SawTerminalFailure,
-        string? TerminalErrorMessage);
+        string? TerminalErrorMessage,
+        bool SawSubstantiveNonFailureEvent = false,
+        string? ErrorCode = null,
+        string? ErrorType = null);
 
     internal static async Task<CompactionSseAttemptResult> BufferAndValidateCompactionSseAsync(
         Stream upstreamStream,
@@ -337,10 +514,14 @@ internal sealed partial class LocalPatGatewayHost
         var sawCompleted = false;
         var hasCompactionOutput = false;
         var sawTerminalFailure = false;
+        var sawSubstantiveNonFailureEvent = false;
         var retryableStreamError = false;
         string? terminalErrorMessage = null;
+        string? terminalErrorCode = null;
+        string? terminalErrorType = null;
         var lastProgressTick = Environment.TickCount64;
         var overflowed = false;
+        var prevWasCarriageReturn = false;
 
         void ProcessFrame(ReadOnlySpan<byte> rawFrame)
         {
@@ -350,50 +531,28 @@ internal sealed partial class LocalPatGatewayHost
             }
 
             Volatile.Write(ref lastProgressTick, Environment.TickCount64);
-            if (filteredOutput.Length + rawFrame.Length > CompactionSseBufferMaxBytes)
+            var missingTrailingLfCount = rawFrame.Length >= 2 &&
+                                         rawFrame[^1] == (byte)'\n' &&
+                                         rawFrame[^2] == (byte)'\n'
+                ? 0
+                : rawFrame[^1] == (byte)'\n' ? 1 : 2;
+            if (filteredOutput.Length + rawFrame.Length + missingTrailingLfCount > CompactionSseBufferMaxBytes)
             {
                 overflowed = true;
                 return;
             }
             filteredOutput.Write(rawFrame);
-
-            var remaining = rawFrame;
-            while (!remaining.IsEmpty)
+            for (var pad = 0; pad < missingTrailingLfCount; pad++)
             {
-                var nl = remaining.IndexOf((byte)'\n');
-                ReadOnlySpan<byte> line;
-                if (nl >= 0)
-                {
-                    line = remaining[..nl];
-                    remaining = remaining[(nl + 1)..];
-                }
-                else
-                {
-                    line = remaining;
-                    remaining = ReadOnlySpan<byte>.Empty;
-                }
-                if (!line.IsEmpty && line[^1] == (byte)'\r')
-                {
-                    line = line[..^1];
-                }
-                if (!line.StartsWith("data:"u8))
-                {
-                    continue;
-                }
+                filteredOutput.WriteByte((byte)'\n');
+            }
 
-                var dataSpan = line["data:".Length..];
-                while (!dataSpan.IsEmpty && dataSpan[0] == (byte)' ')
-                {
-                    dataSpan = dataSpan[1..];
-                }
-                if (dataSpan.IsEmpty || dataSpan.SequenceEqual("[DONE]"u8))
-                {
-                    continue;
-                }
-
+            var payloads = ExtractSseFrameJsonPayloads(rawFrame);
+            foreach (var payloadBytes in payloads)
+            {
                 try
                 {
-                    using var doc = JsonDocument.Parse(dataSpan.ToArray());
+                    using var doc = JsonDocument.Parse(payloadBytes);
                     var root = doc.RootElement;
                     if (root.ValueKind != JsonValueKind.Object)
                     {
@@ -405,20 +564,20 @@ internal sealed partial class LocalPatGatewayHost
                     if (string.Equals(type, "response.output_item.done", StringComparison.Ordinal) ||
                         string.Equals(type, "response.output_item.added", StringComparison.Ordinal))
                     {
+                        sawSubstantiveNonFailureEvent = true;
                         if (root.TryGetProperty("item", out var item) &&
                             item.ValueKind == JsonValueKind.Object &&
                             item.TryGetProperty("type", out var itemType) &&
                             itemType.ValueKind == JsonValueKind.String &&
                             string.Equals(itemType.GetString(), "compaction", StringComparison.Ordinal) &&
-                            item.TryGetProperty("encrypted_content", out var enc) &&
-                            enc.ValueKind == JsonValueKind.String &&
-                            !string.IsNullOrEmpty(enc.GetString()))
+                            HasNonWhitespaceEncryptedContent(item))
                         {
                             hasCompactionOutput = true;
                         }
                     }
                     else if (string.Equals(type, "response.completed", StringComparison.Ordinal))
                     {
+                        sawSubstantiveNonFailureEvent = true;
                         sawCompleted = true;
                         if (root.TryGetProperty("response", out var resp) &&
                             resp.ValueKind == JsonValueKind.Object &&
@@ -430,7 +589,8 @@ internal sealed partial class LocalPatGatewayHost
                                 if (outItem.ValueKind == JsonValueKind.Object &&
                                     outItem.TryGetProperty("type", out var outType) &&
                                     outType.ValueKind == JsonValueKind.String &&
-                                    string.Equals(outType.GetString(), "compaction", StringComparison.Ordinal))
+                                    string.Equals(outType.GetString(), "compaction", StringComparison.Ordinal) &&
+                                    HasNonWhitespaceEncryptedContent(outItem))
                                 {
                                     hasCompactionOutput = true;
                                     break;
@@ -467,17 +627,37 @@ internal sealed partial class LocalPatGatewayHost
                                      m.ValueKind == JsonValueKind.String
                             ? m.GetString()
                             : null;
+                        terminalErrorCode = errCode;
+                        terminalErrorType = errType;
                         terminalErrorMessage = string.IsNullOrWhiteSpace(errMsg) ? type : errMsg;
                         if (IsRetryablePreOutputSseFailure(errCode, errType, errMsg))
                         {
                             retryableStreamError = true;
                         }
                     }
+                    else if (!string.IsNullOrWhiteSpace(type))
+                    {
+                        sawSubstantiveNonFailureEvent = true;
+                    }
                 }
                 catch (JsonException)
                 {
                 }
             }
+        }
+
+        bool AppendNormalizedByteAndCheckFrame(byte normalizedLfOrByte)
+        {
+            pending.Add(normalizedLfOrByte);
+            if (pending.Count >= 2 &&
+                pending[^1] == (byte)'\n' &&
+                pending[^2] == (byte)'\n')
+            {
+                ProcessFrame(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(pending));
+                pending.Clear();
+                return overflowed;
+            }
+            return false;
         }
 
         try
@@ -494,7 +674,8 @@ internal sealed partial class LocalPatGatewayHost
                         FailureReason: "stalled_idle",
                         FilteredStreamBytes: Array.Empty<byte>(),
                         SawTerminalFailure: false,
-                        TerminalErrorMessage: "上游远程压缩长时间无实质进展，网关已自动中止。");
+                        TerminalErrorMessage: "上游远程压缩长时间无实质进展，网关已自动中止。",
+                        SawSubstantiveNonFailureEvent: sawSubstantiveNonFailureEvent);
                 }
 
                 using var readCts = CancellationTokenSource.CreateLinkedTokenSource(attemptCts.Token);
@@ -516,29 +697,16 @@ internal sealed partial class LocalPatGatewayHost
                         SawTerminalFailure: false,
                         TerminalErrorMessage: reason == "attempt_timeout"
                             ? "上游远程压缩超过等待上限，网关已自动中止。"
-                            : "上游远程压缩长时间无实质进展，网关已自动中止。");
+                            : "上游远程压缩长时间无实质进展，网关已自动中止。",
+                        SawSubstantiveNonFailureEvent: sawSubstantiveNonFailureEvent);
                 }
 
                 if (read == 0)
                 {
-                    break;
-                }
-
-                for (var i = 0; i < read; i++)
-                {
-                    var b = buffer[i];
-                    if (b == (byte)'\r')
+                    if (prevWasCarriageReturn)
                     {
-                        continue;
-                    }
-                    pending.Add(b);
-                    if (pending.Count >= 2 &&
-                        pending[^1] == (byte)'\n' &&
-                        pending[^2] == (byte)'\n')
-                    {
-                        ProcessFrame(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(pending));
-                        pending.Clear();
-                        if (overflowed)
+                        prevWasCarriageReturn = false;
+                        if (AppendNormalizedByteAndCheckFrame((byte)'\n'))
                         {
                             return new CompactionSseAttemptResult(
                                 IsCompleteCompaction: false,
@@ -548,6 +716,41 @@ internal sealed partial class LocalPatGatewayHost
                                 SawTerminalFailure: true,
                                 TerminalErrorMessage: "远程压缩响应体积超出安全缓冲上限。");
                         }
+                    }
+                    break;
+                }
+
+                for (var i = 0; i < read; i++)
+                {
+                    var b = buffer[i];
+                    if (prevWasCarriageReturn)
+                    {
+                        prevWasCarriageReturn = false;
+                        if (b != (byte)'\n' && AppendNormalizedByteAndCheckFrame((byte)'\n'))
+                        {
+                            return new CompactionSseAttemptResult(
+                                IsCompleteCompaction: false,
+                                CanRetry: false,
+                                FailureReason: "buffer_overflow",
+                                FilteredStreamBytes: Array.Empty<byte>(),
+                                SawTerminalFailure: true,
+                                TerminalErrorMessage: "远程压缩响应体积超出安全缓冲上限。");
+                        }
+                    }
+                    if (b == (byte)'\r')
+                    {
+                        prevWasCarriageReturn = true;
+                        continue;
+                    }
+                    if (AppendNormalizedByteAndCheckFrame(b))
+                    {
+                        return new CompactionSseAttemptResult(
+                            IsCompleteCompaction: false,
+                            CanRetry: false,
+                            FailureReason: "buffer_overflow",
+                            FilteredStreamBytes: Array.Empty<byte>(),
+                            SawTerminalFailure: true,
+                            TerminalErrorMessage: "远程压缩响应体积超出安全缓冲上限。");
                     }
                 }
 
@@ -571,13 +774,24 @@ internal sealed partial class LocalPatGatewayHost
                 FailureReason: "transport_disconnected",
                 FilteredStreamBytes: Array.Empty<byte>(),
                 SawTerminalFailure: false,
-                TerminalErrorMessage: "上游远程压缩连接意外中断：" + SanitizeNetworkError(ex.Message));
+                TerminalErrorMessage: "上游远程压缩连接意外中断：" + SanitizeNetworkError(ex.Message),
+                SawSubstantiveNonFailureEvent: sawSubstantiveNonFailureEvent);
         }
 
         if (pending.Count > 0)
         {
             ProcessFrame(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(pending));
             pending.Clear();
+            if (overflowed)
+            {
+                return new CompactionSseAttemptResult(
+                    IsCompleteCompaction: false,
+                    CanRetry: false,
+                    FailureReason: "buffer_overflow",
+                    FilteredStreamBytes: Array.Empty<byte>(),
+                    SawTerminalFailure: true,
+                    TerminalErrorMessage: "远程压缩响应体积超出安全缓冲上限。");
+            }
         }
 
         if (sawCompleted && hasCompactionOutput && !sawTerminalFailure)
@@ -588,7 +802,8 @@ internal sealed partial class LocalPatGatewayHost
                 FailureReason: "",
                 FilteredStreamBytes: filteredOutput.ToArray(),
                 SawTerminalFailure: false,
-                TerminalErrorMessage: null);
+                TerminalErrorMessage: null,
+                SawSubstantiveNonFailureEvent: true);
         }
 
         if (sawTerminalFailure)
@@ -599,7 +814,10 @@ internal sealed partial class LocalPatGatewayHost
                 FailureReason: retryableStreamError ? "retryable_stream_error" : "terminal_stream_error",
                 FilteredStreamBytes: filteredOutput.ToArray(),
                 SawTerminalFailure: true,
-                TerminalErrorMessage: terminalErrorMessage);
+                TerminalErrorMessage: terminalErrorMessage,
+                SawSubstantiveNonFailureEvent: sawSubstantiveNonFailureEvent,
+                ErrorCode: terminalErrorCode,
+                ErrorType: terminalErrorType);
         }
 
         if (!sawCompleted)
@@ -610,7 +828,8 @@ internal sealed partial class LocalPatGatewayHost
                 FailureReason: "incomplete_stream",
                 FilteredStreamBytes: Array.Empty<byte>(),
                 SawTerminalFailure: false,
-                TerminalErrorMessage: "上游远程压缩流在 response.completed 之前意外断开。");
+                TerminalErrorMessage: "上游远程压缩流在 response.completed 之前意外断开。",
+                SawSubstantiveNonFailureEvent: sawSubstantiveNonFailureEvent);
         }
 
         return new CompactionSseAttemptResult(
@@ -619,7 +838,8 @@ internal sealed partial class LocalPatGatewayHost
             FailureReason: "missing_compaction_output",
             FilteredStreamBytes: filteredOutput.ToArray(),
             SawTerminalFailure: false,
-            TerminalErrorMessage: "上游返回了 response.completed，但缺少 compaction 压缩输出项。");
+            TerminalErrorMessage: "上游返回了 response.completed，但缺少 compaction 压缩输出项。",
+            SawSubstantiveNonFailureEvent: sawSubstantiveNonFailureEvent);
     }
 
     private static bool IsCompatibleTransientHttpStatus(HttpStatusCode statusCode) =>
@@ -710,7 +930,10 @@ internal sealed partial class LocalPatGatewayHost
         string FailureReason,
         string? ErrorMessage,
         byte[] BufferedBytes,
-        bool UpstreamReachedEof);
+        bool UpstreamReachedEof,
+        bool SawTerminalFailure = false,
+        string? ErrorCode = null,
+        string? ErrorType = null);
 
     /// <summary>
     /// Peeks the SSE prelude of a compatible API 200 stream before any downstream
@@ -731,9 +954,12 @@ internal sealed partial class LocalPatGatewayHost
         var frameBuf = new List<byte>(4096);
         var readBuf = new byte[16 * 1024];
         var sawSubstantiveFrame = false;
+        var sawTerminalFailure = false;
         var retryableFailure = false;
         string failureReason = "";
         string? errorMessage = null;
+        string? errorCode = null;
+        string? errorType = null;
 
         // Returns true when we have reached a definitive decision and should stop peeking.
         bool InspectCompletedFrame(ReadOnlySpan<byte> rawFrame)
@@ -744,43 +970,12 @@ internal sealed partial class LocalPatGatewayHost
             }
 
             sawSubstantiveFrame = true;
-            var remaining = rawFrame;
-            while (!remaining.IsEmpty)
+            var payloads = ExtractSseFrameJsonPayloads(rawFrame);
+            foreach (var payloadBytes in payloads)
             {
-                var nl = remaining.IndexOf((byte)'\n');
-                ReadOnlySpan<byte> line;
-                if (nl >= 0)
-                {
-                    line = remaining[..nl];
-                    remaining = remaining[(nl + 1)..];
-                }
-                else
-                {
-                    line = remaining;
-                    remaining = ReadOnlySpan<byte>.Empty;
-                }
-                if (!line.IsEmpty && line[^1] == (byte)'\r')
-                {
-                    line = line[..^1];
-                }
-                if (!line.StartsWith("data:"u8))
-                {
-                    continue;
-                }
-
-                var dataSpan = line["data:".Length..];
-                while (!dataSpan.IsEmpty && dataSpan[0] == (byte)' ')
-                {
-                    dataSpan = dataSpan[1..];
-                }
-                if (dataSpan.IsEmpty || dataSpan.SequenceEqual("[DONE]"u8))
-                {
-                    continue;
-                }
-
                 try
                 {
-                    using var doc = JsonDocument.Parse(dataSpan.ToArray());
+                    using var doc = JsonDocument.Parse(payloadBytes);
                     var root = doc.RootElement;
                     if (root.ValueKind != JsonValueKind.Object)
                     {
@@ -792,6 +987,7 @@ internal sealed partial class LocalPatGatewayHost
                     if (string.Equals(eventType, "response.failed", StringComparison.Ordinal) ||
                         string.Equals(eventType, "error", StringComparison.Ordinal))
                     {
+                        sawTerminalFailure = true;
                         var errObj = root.TryGetProperty("error", out var directErr) &&
                                      directErr.ValueKind == JsonValueKind.Object
                             ? directErr
@@ -816,6 +1012,8 @@ internal sealed partial class LocalPatGatewayHost
                                      m.ValueKind == JsonValueKind.String
                             ? m.GetString()
                             : null;
+                        errorCode = errCode;
+                        errorType = errType;
                         errorMessage = errMsg;
                         if (IsRetryablePreOutputSseFailure(errCode, errType, errMsg))
                         {
@@ -881,7 +1079,10 @@ internal sealed partial class LocalPatGatewayHost
                         FailureReason: failureReason,
                         ErrorMessage: errorMessage,
                         BufferedBytes: buffered.ToArray(),
-                        UpstreamReachedEof: true);
+                        UpstreamReachedEof: true,
+                        SawTerminalFailure: sawTerminalFailure,
+                        ErrorCode: errorCode,
+                        ErrorType: errorType);
                 }
 
                 buffered.Write(readBuf, 0, read);
@@ -891,13 +1092,7 @@ internal sealed partial class LocalPatGatewayHost
                 {
                     var b = readBuf[i];
                     frameBuf.Add(b);
-                    if (frameBuf.Count >= 2 &&
-                        frameBuf[^1] == (byte)'\n' &&
-                        (frameBuf[^2] == (byte)'\n' ||
-                         (frameBuf.Count >= 4 &&
-                          frameBuf[^2] == (byte)'\r' &&
-                          frameBuf[^3] == (byte)'\n' &&
-                          frameBuf[^4] == (byte)'\r')))
+                    if (EndsWithSseFrameBoundary(frameBuf))
                     {
                         if (InspectCompletedFrame(
                                 System.Runtime.InteropServices.CollectionsMarshal.AsSpan(frameBuf)))
@@ -916,7 +1111,10 @@ internal sealed partial class LocalPatGatewayHost
                         FailureReason: failureReason,
                         ErrorMessage: errorMessage,
                         BufferedBytes: buffered.ToArray(),
-                        UpstreamReachedEof: false);
+                        UpstreamReachedEof: false,
+                        SawTerminalFailure: sawTerminalFailure,
+                        ErrorCode: errorCode,
+                        ErrorType: errorType);
                 }
 
                 if (buffered.Length >= CompatibleSsePreludeMaxBytes)
@@ -947,7 +1145,10 @@ internal sealed partial class LocalPatGatewayHost
                 FailureReason: failureReason,
                 ErrorMessage: errorMessage,
                 BufferedBytes: buffered.ToArray(),
-                UpstreamReachedEof: true);
+                UpstreamReachedEof: true,
+                SawTerminalFailure: sawTerminalFailure,
+                ErrorCode: errorCode,
+                ErrorType: errorType);
         }
     }
 
@@ -955,40 +1156,53 @@ internal sealed partial class LocalPatGatewayHost
     {
         private readonly List<byte> _frame = new(1024);
         private long _lastProgressTick = Environment.TickCount64;
+        private bool _prevWasCr;
 
         internal long LastProgressTick => Volatile.Read(ref _lastProgressTick);
+
+        private void AppendNormalized(byte b)
+        {
+            if (_frame.Count < 64 * 1024)
+            {
+                _frame.Add(b);
+            }
+            if (_frame.Count >= 2 &&
+                _frame[^1] == (byte)'\n' &&
+                _frame[^2] == (byte)'\n')
+            {
+                if (FrameHasSubstantiveProgress(
+                        System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_frame)))
+                {
+                    Volatile.Write(ref _lastProgressTick, Environment.TickCount64);
+                }
+                _frame.Clear();
+            }
+            else if (_frame.Count >= 64 * 1024)
+            {
+                Volatile.Write(ref _lastProgressTick, Environment.TickCount64);
+                _frame.Clear();
+            }
+        }
 
         internal void Observe(ReadOnlySpan<byte> chunk)
         {
             for (var i = 0; i < chunk.Length; i++)
             {
                 var b = chunk[i];
+                if (_prevWasCr)
+                {
+                    _prevWasCr = false;
+                    if (b != (byte)'\n')
+                    {
+                        AppendNormalized((byte)'\n');
+                    }
+                }
                 if (b == (byte)'\r')
                 {
+                    _prevWasCr = true;
                     continue;
                 }
-                if (_frame.Count < 64 * 1024)
-                {
-                    _frame.Add(b);
-                }
-                if (_frame.Count >= 2 &&
-                    _frame[^1] == (byte)'\n' &&
-                    _frame[^2] == (byte)'\n')
-                {
-                    if (FrameHasSubstantiveProgress(
-                            System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_frame)))
-                    {
-                        Volatile.Write(ref _lastProgressTick, Environment.TickCount64);
-                    }
-                    _frame.Clear();
-                }
-                else if (_frame.Count >= 64 * 1024)
-                {
-                    // A 64 KiB single SSE frame is guaranteed to be a substantive payload
-                    // (e.g. an encrypted compaction item or large delta), not a keepalive.
-                    Volatile.Write(ref _lastProgressTick, Environment.TickCount64);
-                    _frame.Clear();
-                }
+                AppendNormalized(b);
             }
         }
     }
@@ -1227,10 +1441,67 @@ internal sealed partial class LocalPatGatewayHost
             clientErrorStream,
             TimeSpan.FromSeconds(5),
             CancellationToken.None).GetAwaiter().GetResult();
-        if (clientErrorPeek.CanRetryPreOutput)
+        if (clientErrorPeek.CanRetryPreOutput || !clientErrorPeek.SawTerminalFailure)
         {
             throw new InvalidOperationException(
                 "SSE prelude peeker must NOT retry deterministic client errors such as HTTP 400.");
+        }
+
+        // 10. Mixed LF/CRLF ("\n\r\n") framing, multiline data: JSON, trailing EOF LF padding,
+        // empty encrypted_content rejection, and auto-compressed SSE 400/415 fallback detection.
+        var mixedBoundary503 =
+            "event: response.failed\n" +
+            "data: {\"type\":\"response.failed\",\n" +
+            "data: \"response\":{\"status\":\"failed\",\"error\":{\"code\":\"upstream_error\",\"message\":\"CPA upstream HTTP 503\"}}}\n\r\n";
+        using var mixedStream = new MemoryStream(Encoding.UTF8.GetBytes(mixedBoundary503));
+        var mixedPeek = PeekCompatibleSsePreludeAsync(
+            mixedStream,
+            TimeSpan.FromMilliseconds(500),
+            CancellationToken.None).GetAwaiter().GetResult();
+        if (!mixedPeek.CanRetryPreOutput || mixedPeek.ErrorCode != "upstream_error")
+        {
+            throw new InvalidOperationException(
+                "Mixed LF/CRLF boundary or multiline data: SSE failed to trigger pre-output retry.");
+        }
+
+        var singleLfEofCompact =
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[{\"type\":\"compaction\",\"encrypted_content\":\"enc_valid\"}]}}\n";
+        using var singleLfStream = new MemoryStream(Encoding.UTF8.GetBytes(singleLfEofCompact));
+        var singleLfResult = BufferAndValidateCompactionSseAsync(
+            singleLfStream,
+            TimeSpan.FromSeconds(2),
+            TimeSpan.FromSeconds(5),
+            CancellationToken.None).GetAwaiter().GetResult();
+        if (!singleLfResult.IsCompleteCompaction ||
+            !Encoding.UTF8.GetString(singleLfResult.FilteredStreamBytes).EndsWith("\n\n", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "Compaction tail frame missing trailing blank line must be padded to valid SSE '\\n\\n'.");
+        }
+
+        var emptyEncCompact =
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r2\",\"output\":[{\"type\":\"compaction\",\"encrypted_content\":\"   \"}]}}\n\n";
+        using var emptyEncStream = new MemoryStream(Encoding.UTF8.GetBytes(emptyEncCompact));
+        var emptyEncResult = BufferAndValidateCompactionSseAsync(
+            emptyEncStream,
+            TimeSpan.FromSeconds(2),
+            TimeSpan.FromSeconds(5),
+            CancellationToken.None).GetAwaiter().GetResult();
+        if (emptyEncResult.IsCompleteCompaction ||
+            !emptyEncResult.CanRetry ||
+            emptyEncResult.FailureReason != "missing_compaction_output")
+        {
+            throw new InvalidOperationException(
+                "Compaction output with empty encrypted_content must be rejected as missing_compaction_output.");
+        }
+
+        if (!IsAutoCompressRejectedSseFailure("upstream_error", null, "CPA upstream HTTP 400") ||
+            !IsAutoCompressRejectedSseFailure("upstream_error", null, "CPA upstream HTTP 415") ||
+            IsAutoCompressRejectedSseFailure("invalid_encrypted_content", "invalid_request_error", "Encrypted content could not be decrypted") ||
+            IsAutoCompressRejectedSseFailure("context_length_exceeded", null, "HTTP 400 context_length_exceeded"))
+        {
+            throw new InvalidOperationException(
+                "Auto-compress SSE fallback classifier misclassified rejection.");
         }
     }
 

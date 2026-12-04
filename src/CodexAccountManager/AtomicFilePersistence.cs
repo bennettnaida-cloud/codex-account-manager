@@ -9,7 +9,7 @@ namespace CodexAccountManager;
 /// </summary>
 internal static class AtomicFilePersistence
 {
-    internal const int DefaultAttempts = 5;
+    internal const int DefaultAttempts = 7;
 
     internal static string ReadAllTextWithRetry(
         string path,

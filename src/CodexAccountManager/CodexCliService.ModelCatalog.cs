@@ -119,16 +119,20 @@ public sealed partial class CodexCliService
             foreach (var home in homes.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 var path = Path.Combine(home, ConfigFileName);
+                var backupsRoot = Path.Combine(home, "backups");
+                PruneManagedConfigBackups(backupsRoot, "model-catalog-", keepNewest: 10);
                 if (!File.Exists(path)) continue;
-                var original = File.ReadAllText(path);
+                var original = AtomicFilePersistence.ReadAllTextWithRetry(path);
+                var newline = original.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
                 var cleaned = RemoveManagedModelCatalog(original);
                 if (HasTopLevelModelCatalog(cleaned)) continue;
-                var projected = "model_catalog_json = " + TomlString(catalog) + ManagedModelCatalogMarker + Environment.NewLine + cleaned;
-                if (projected == original) continue;
-                var backup = Path.Combine(home, "backups", "model-catalog-" + Guid.NewGuid().ToString("N"));
+                var projected = "model_catalog_json = " + TomlString(catalog) + ManagedModelCatalogMarker + newline + cleaned;
+                if (ConfigTextSemanticallyEqual(projected, original)) continue;
+                var backup = Path.Combine(backupsRoot, "model-catalog-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(backup);
                 BackupFileIfPresent(path, backup);
                 WriteTextAtomically(path, projected);
+                PruneManagedConfigBackups(backupsRoot, "model-catalog-", keepNewest: 10);
                 updated++;
             }
         }
@@ -232,18 +236,22 @@ public sealed partial class CodexCliService
             foreach (var home in homes.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 var path = Path.Combine(home, ConfigFileName);
+                var backupsRoot = Path.Combine(home, "backups");
+                PruneManagedConfigBackups(backupsRoot, "model-catalog-", keepNewest: 10);
                 if (!File.Exists(path)) continue;
-                var original = File.ReadAllText(path);
+                var original = AtomicFilePersistence.ReadAllTextWithRetry(path);
+                var newline = original.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
                 var cleaned = RemoveManagedModelCatalog(original);
                 // A user-authored catalog always wins over manager projection.
                 if (HasTopLevelModelCatalog(cleaned)) continue;
                 var projected = "model_catalog_json = " + TomlString(catalog) +
-                                ManagedModelCatalogMarker + Environment.NewLine + cleaned;
-                if (projected == original) continue;
-                var backup = Path.Combine(home, "backups", "model-catalog-" + Guid.NewGuid().ToString("N"));
+                                ManagedModelCatalogMarker + newline + cleaned;
+                if (ConfigTextSemanticallyEqual(projected, original)) continue;
+                var backup = Path.Combine(backupsRoot, "model-catalog-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(backup);
                 BackupFileIfPresent(path, backup);
                 WriteTextAtomically(path, projected);
+                PruneManagedConfigBackups(backupsRoot, "model-catalog-", keepNewest: 10);
                 updated++;
             }
         }

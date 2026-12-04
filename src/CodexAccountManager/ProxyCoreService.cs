@@ -354,7 +354,7 @@ internal sealed class ProxyCoreService : IDisposable
                 localProxy = new Uri($"http://127.0.0.1:{port}");
                 return true;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
             {
                 error = "原生代理核心启动失败。";
                 return false;

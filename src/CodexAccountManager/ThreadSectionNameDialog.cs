@@ -47,9 +47,10 @@ internal sealed class ThreadSectionNameDialog : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96F, 96F);
         ClientSize = new Size(640, 338);
         MinimumSize = new Size(656, 377);
-        Font = new Font("Microsoft YaHei UI", 9.25F);
+        Font = UiFontCache.Get("Microsoft YaHei UI", 9.25F);
         DoubleBuffered = true;
         ThemeStyler.ApplyDialog(this, palette);
 
@@ -61,7 +62,7 @@ internal sealed class ThreadSectionNameDialog : Form
         _heading.Text = Text;
         _heading.SetBounds(28, 18, 584, 42);
         _heading.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        _heading.Font = new Font(Font.FontFamily, 13F, FontStyle.Bold);
+        _heading.Font = UiFontCache.Get(Font.FontFamily, 13F, FontStyle.Bold);
         _heading.TextAlign = ContentAlignment.MiddleLeft;
         _heading.AutoEllipsis = true;
         _heading.UseCompatibleTextRendering = true;
@@ -72,7 +73,7 @@ internal sealed class ThreadSectionNameDialog : Form
         _description.Text = "目录名称会显示在 Codex 左侧栏，也会用于聊天记录页的折叠分组。";
         _description.SetBounds(28, 62, 584, 30);
         _description.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        _description.Font = new Font(Font.FontFamily, 8.6F);
+        _description.Font = UiFontCache.Get(Font.FontFamily, 8.6F);
         _description.TextAlign = ContentAlignment.MiddleLeft;
         _description.AutoEllipsis = true;
         _description.UseCompatibleTextRendering = true;
@@ -96,7 +97,7 @@ internal sealed class ThreadSectionNameDialog : Form
         _nameLabel.Text = "聊天目录名称";
         _nameLabel.SetBounds(20, 10, 560, 28);
         _nameLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        _nameLabel.Font = new Font(Font.FontFamily, 8.8F, FontStyle.Bold);
+        _nameLabel.Font = UiFontCache.Get(Font.FontFamily, 8.8F, FontStyle.Bold);
         _nameLabel.TextAlign = ContentAlignment.MiddleLeft;
         _nameLabel.UseCompatibleTextRendering = true;
         _nameLabel.UseMnemonic = false;
@@ -104,7 +105,7 @@ internal sealed class ThreadSectionNameDialog : Form
         _card.Controls.Add(_nameLabel);
 
         _nameBox.Text = normalizedInitialName;
-        _nameBox.Font = new Font(Font.FontFamily, 9.5F);
+        _nameBox.Font = UiFontCache.Get(Font.FontFamily, 9.5F);
         _nameBox.MaxLength = MaximumNameLength;
         _nameBox.PlaceholderText = "输入目录名称";
         _nameBox.AccessibleName = "聊天目录名称";
@@ -123,7 +124,7 @@ internal sealed class ThreadSectionNameDialog : Form
 
         _validationLabel.SetBounds(20, 96, 560, 30);
         _validationLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        _validationLabel.Font = new Font(Font.FontFamily, 8.2F);
+        _validationLabel.Font = UiFontCache.Get(Font.FontFamily, 8.2F);
         _validationLabel.TextAlign = ContentAlignment.MiddleLeft;
         _validationLabel.AutoEllipsis = true;
         _validationLabel.UseCompatibleTextRendering = true;

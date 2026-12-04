@@ -77,8 +77,17 @@ internal static class LocalProxyBridgeService
     private static bool IsListening(string address, int port)
     {
         using var client = new TcpClient();
-        try { return client.ConnectAsync(address, port).Wait(250) && client.Connected; }
-        catch { return false; }
+        using var cts = new CancellationTokenSource(250);
+        try
+        {
+            var connectTask = client.ConnectAsync(address, port, cts.Token).AsTask();
+            connectTask.GetAwaiter().GetResult();
+            return client.Connected;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static void StartHidden(string script)
