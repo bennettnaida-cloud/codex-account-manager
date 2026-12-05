@@ -71,6 +71,10 @@ internal sealed class CodexAppServerClient
                     ["limit"] = PageSize,
                     ["sortKey"] = "recency_at",
                     ["sortDirection"] = "desc",
+                    // An empty provider list instructs app-server to include threads across all
+                    // recorded model_provider values ("openai", "codex_official_https",
+                    // "codex_account_manager", and any third-party relay provider IDs).
+                    ["modelProviders"] = new JsonArray(),
                     // The desktop UI uses the state database for its fast sidebar path. Avoid
                     // rescanning multi-gigabyte rollout directories on every manager refresh.
                     ["useStateDbOnly"] = true

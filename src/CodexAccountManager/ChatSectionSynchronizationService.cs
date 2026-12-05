@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Data.Sqlite;
 
 namespace CodexAccountManager;
 
@@ -28,8 +29,11 @@ internal readonly record struct ChatSectionSyncResult(
 internal static class ChatSectionSynchronizationService
 {
     private const string GlobalStateFileName = ".codex-global-state.json";
+    private const string GlobalStateSqliteFileName = ".codex-global-state.sqlite";
     private const string PersistedStateName = "electron-persisted-atom-state";
+    private const string AtomScopeName = "atom";
     private const string OwnerStatePrefix = "electron-owner-atoms:";
+    private const string SignedOutOwnerScopeName = "electron-owner-atoms:signed-out";
     private const string ProfilesStateName = "sidebar-custom-sections-v3";
     // Codex uses this literal profile key while auth_mode=apikey. PAT and compatible
     // API launches therefore never select their whoami GUID bucket in the renderer.
@@ -103,8 +107,12 @@ internal static class ChatSectionSynchronizationService
             return ChatSectionSyncResult.Empty();
         }
 
-        var globalStatePath = Path.Combine(Path.GetFullPath(codexHome), GlobalStateFileName);
-        if (!File.Exists(globalStatePath))
+        var normalizedCodexHome = Path.GetFullPath(codexHome);
+        var globalStatePath = Path.Combine(normalizedCodexHome, GlobalStateFileName);
+        var globalStateSqlitePath = Path.Combine(normalizedCodexHome, GlobalStateSqliteFileName);
+        var jsonExists = File.Exists(globalStatePath);
+        var sqliteExists = File.Exists(globalStateSqlitePath);
+        if (!jsonExists && !sqliteExists)
         {
             // A newly created profile has no sidebar state yet.  Once Codex writes
             // the file, the next LoadAccounts call will initialize the new bucket.
@@ -128,45 +136,435 @@ internal static class ChatSectionSynchronizationService
                 return ChatSectionSyncResult.Empty(profileAccounts.Count);
             }
 
-            var (originalText, root) = ReadGlobalStateJsonWithRetry(globalStatePath);
-            var containers = GetCompatibleProfileContainers(root);
-            if (containers.Count == 0)
+            var deletedThreadIds = SharedHistoryService.LoadDeletedThreadIds(normalizedCodexHome);
+            var officialSnapshot = LoadOfficialSectionSnapshot(normalizedCodexHome);
+            var availableThreadKeys = TryLoadLocalThreadKeys(normalizedCodexHome, out var localThreadKeys)
+                ? localThreadKeys
+                : null;
+            var activeId = TryReadIdentity(new AccountRecord { CodexHome = normalizedCodexHome }, out var activeIdentity)
+                ? activeIdentity.AccountId
+                : LocalProfileAccountId;
+
+            Dictionary<string, TemplateProfile>? jsonDiscoveredProfiles = null;
+            var jsonResult = ChatSectionSyncResult.Empty(profileAccounts.Count);
+            if (jsonExists)
             {
-                WriteUnsupportedSchemaDiagnosticOnce(globalStatePath);
+                jsonResult = SynchronizeJsonGlobalState(
+                    globalStatePath,
+                    profileAccounts,
+                    preferredAccountName,
+                    activeId,
+                    deletedThreadIds,
+                    officialSnapshot,
+                    availableThreadKeys,
+                    out jsonDiscoveredProfiles);
+            }
+
+            var sqliteResult = ChatSectionSyncResult.Empty(profileAccounts.Count);
+            if (sqliteExists)
+            {
+                sqliteResult = SynchronizeSqliteGlobalState(
+                    globalStateSqlitePath,
+                    profileAccounts,
+                    preferredAccountName,
+                    activeId,
+                    deletedThreadIds,
+                    officialSnapshot,
+                    availableThreadKeys,
+                    jsonDiscoveredProfiles);
+            }
+
+            if (!jsonResult.Changed && !sqliteResult.Changed)
+            {
+                return new ChatSectionSyncResult(
+                    profileAccounts.Count,
+                    0,
+                    0,
+                    0,
+                    false,
+                    sqliteResult.TemplateAccountId ?? jsonResult.TemplateAccountId,
+                    null);
+            }
+
+            return new ChatSectionSyncResult(
+                profileAccounts.Count,
+                jsonResult.UpdatedProfiles + sqliteResult.UpdatedProfiles,
+                jsonResult.AddedSections + sqliteResult.AddedSections,
+                jsonResult.AddedItems + sqliteResult.AddedItems,
+                true,
+                sqliteResult.TemplateAccountId ?? jsonResult.TemplateAccountId,
+                sqliteResult.BackupPath ?? jsonResult.BackupPath)
+            {
+                ActiveProfileChanged = jsonResult.ActiveProfileChanged || sqliteResult.ActiveProfileChanged
+            };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or SqliteException)
+        {
+            // Sidebar synchronization is best-effort.  A locked or partially-written
+            // Codex state file must never stop account loading or gateway startup.
+            ManagerLifecycleDiagnostics.WriteException(
+                "chat-section-sync-failed",
+                ex,
+                $"accounts={profileAccounts.Count}");
+            return ChatSectionSyncResult.Empty(profileAccounts.Count);
+        }
+        finally
+        {
+            if (mutexAcquired)
+            {
+                try
+                {
+                    SyncMutex.ReleaseMutex();
+                }
+                catch (ApplicationException)
+                {
+                    // The mutex can be abandoned while the manager is shutting down.
+                }
+            }
+        }
+    }
+
+    private sealed record ProfileContainer(string Key, JsonObject Profiles, bool OwnerScoped);
+
+    private static ChatSectionSyncResult SynchronizeJsonGlobalState(
+        string globalStatePath,
+        IReadOnlyList<OAuthIdentity> profileAccounts,
+        string? preferredAccountName,
+        string activeId,
+        IReadOnlySet<string> deletedThreadIds,
+        OfficialSectionSnapshot officialSnapshot,
+        IReadOnlySet<string>? availableThreadKeys,
+        out Dictionary<string, TemplateProfile>? discoveredProfiles)
+    {
+        discoveredProfiles = null;
+        var (originalText, root) = ReadGlobalStateJsonWithRetry(globalStatePath);
+        var containers = GetCompatibleProfileContainers(root);
+        if (containers.Count == 0)
+        {
+            WriteUnsupportedSchemaDiagnosticOnce(globalStatePath);
+            return ChatSectionSyncResult.Empty(profileAccounts.Count);
+        }
+
+        var originalRoot = root.DeepClone();
+        var originalSignedOutLocalProfile = root[SignedOutOwnerScopeName] is JsonObject existingSignedOut &&
+                                            existingSignedOut[ProfilesStateName] is JsonObject existingSignedOutProfiles
+            ? existingSignedOutProfiles[LocalProfileAccountId]?.DeepClone()
+            : null;
+        var originalActiveProfiles = containers.Select(container =>
+            container.Profiles[activeId]?.DeepClone()).ToList();
+
+        var normalizedProfiles = new HashSet<JsonObject>();
+        foreach (var container in containers)
+        foreach (var target in profileAccounts)
+        {
+            if (container.Profiles[target.AccountId] is JsonObject existing &&
+                MergeDuplicateLocalSections(existing))
+            {
+                normalizedProfiles.Add(existing);
+            }
+        }
+
+        var profileByAccountId = containers
+            .SelectMany(container => ReadProfiles(container.Profiles).Values)
+            .GroupBy(profile => profile.AccountId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                group => group.Key,
+                group => group
+                    .OrderByDescending(profile => profile.Sections.Sum(section => section.ItemKeys.Count))
+                    .ThenByDescending(profile => profile.Sections.Count)
+                    .First(),
+                StringComparer.OrdinalIgnoreCase);
+        discoveredProfiles = profileByAccountId;
+
+        var template = SelectTemplate(profileAccounts, profileByAccountId, preferredAccountName);
+        if ((template == null || template.Sections.Count == 0) &&
+            (!officialSnapshot.Available || officialSnapshot.Sections.Count == 0) &&
+            normalizedProfiles.Count == 0)
+        {
+            return ChatSectionSyncResult.Empty(profileAccounts.Count);
+        }
+
+        // API-key and compatible-relay sessions authenticate with null ChatGPT owner in
+        // Codex 26.1201+, which resolves to "electron-owner-atoms:signed-out" + "__local__".
+        // Materialize that exact bucket when owner-scoped state is in use so a newly installed
+        // relay user immediately sees all folders previously created under an official account.
+        var hasLocalTarget = profileAccounts.Any(target =>
+            target.AccountId.Equals(LocalProfileAccountId, StringComparison.OrdinalIgnoreCase));
+        if (hasLocalTarget &&
+            containers.Any(container => container.OwnerScoped) &&
+            containers.All(container => !container.Key.Equals(SignedOutOwnerScopeName, StringComparison.Ordinal)))
+        {
+            if (root[SignedOutOwnerScopeName] is null)
+            {
+                var signedOutProfiles = new JsonObject();
+                root[SignedOutOwnerScopeName] = new JsonObject
+                {
+                    [ProfilesStateName] = signedOutProfiles
+                };
+                containers.Add(new ProfileContainer(SignedOutOwnerScopeName, signedOutProfiles, OwnerScoped: true));
+            }
+            else if (root[SignedOutOwnerScopeName] is JsonObject signedOutObj &&
+                     !signedOutObj.Any(pair =>
+                         pair.Key.StartsWith("sidebar-custom-sections-v", StringComparison.Ordinal) &&
+                         pair.Key != ProfilesStateName) &&
+                     signedOutObj[ProfilesStateName] is null)
+            {
+                var signedOutProfiles = new JsonObject();
+                signedOutObj[ProfilesStateName] = signedOutProfiles;
+                containers.Add(new ProfileContainer(SignedOutOwnerScopeName, signedOutProfiles, OwnerScoped: true));
+            }
+        }
+
+        var updatedProfiles = 0;
+        var addedSections = 0;
+        var addedItems = 0;
+        foreach (var container in containers)
+        foreach (var target in profileAccounts)
+        {
+            var canMaterializeMissingBucket =
+                !container.OwnerScoped ||
+                (container.Key.Equals(SignedOutOwnerScopeName, StringComparison.Ordinal) &&
+                 target.AccountId.Equals(LocalProfileAccountId, StringComparison.OrdinalIgnoreCase));
+            if (!canMaterializeMissingBucket && container.Profiles[target.AccountId] is not JsonObject)
+            {
+                continue;
+            }
+
+            var targetProfile = GetOrCreateProfile(container.Profiles, target.AccountId);
+            var changed = normalizedProfiles.Contains(targetProfile);
+            if (template != null && template.Sections.Count > 0)
+            {
+                changed |= MergeProfile(
+                    targetProfile,
+                    template,
+                    deletedThreadIds,
+                    availableThreadKeys,
+                    ref addedSections,
+                    ref addedItems);
+            }
+            if (officialSnapshot.Available)
+            {
+                changed |= ReconcileOfficialProfile(
+                    targetProfile,
+                    officialSnapshot,
+                    deletedThreadIds,
+                    ref addedSections,
+                    ref addedItems);
+            }
+            if (changed)
+            {
+                updatedProfiles++;
+            }
+        }
+
+        var projected = root.ToJsonString(CompactJson);
+        if (JsonNode.DeepEquals(originalRoot, root))
+        {
+            return new ChatSectionSyncResult(
+                profileAccounts.Count,
+                0,
+                0,
+                0,
+                false,
+                template?.AccountId,
+                null);
+        }
+
+        // Codex does not take our mutex. Avoid replacing a newer official write observed
+        // while the projection was being computed. A later watcher pass can rebase it.
+        if (!string.Equals(
+                AtomicFilePersistence.ReadAllTextWithRetry(globalStatePath, Encoding.UTF8),
+                originalText,
+                StringComparison.Ordinal))
+        {
+            return ChatSectionSyncResult.Empty(profileAccounts.Count);
+        }
+
+        var backupPath = CreateBackup(globalStatePath);
+        WriteTextAtomically(globalStatePath, projected);
+        var currentSignedOutLocalProfile = root[SignedOutOwnerScopeName] is JsonObject updatedSignedOut &&
+                                           updatedSignedOut[ProfilesStateName] is JsonObject updatedSignedOutProfiles
+            ? updatedSignedOutProfiles[LocalProfileAccountId]
+            : null;
+        var activeProfileChanged = containers
+            .Take(originalActiveProfiles.Count)
+            .Where((container, index) =>
+                !JsonNode.DeepEquals(originalActiveProfiles[index], container.Profiles[activeId]))
+            .Any() ||
+            (activeId.Equals(LocalProfileAccountId, StringComparison.OrdinalIgnoreCase) &&
+             !JsonNode.DeepEquals(originalSignedOutLocalProfile, currentSignedOutLocalProfile));
+        return new ChatSectionSyncResult(
+            profileAccounts.Count,
+            updatedProfiles,
+            addedSections,
+            addedItems,
+            true,
+            template?.AccountId,
+            backupPath)
+        {
+            ActiveProfileChanged = activeProfileChanged
+        };
+    }
+
+    private static ChatSectionSyncResult SynchronizeSqliteGlobalState(
+        string sqlitePath,
+        IReadOnlyList<OAuthIdentity> profileAccounts,
+        string? preferredAccountName,
+        string activeId,
+        IReadOnlySet<string> deletedThreadIds,
+        OfficialSectionSnapshot officialSnapshot,
+        IReadOnlySet<string>? availableThreadKeys,
+        Dictionary<string, TemplateProfile>? fallbackProfiles)
+    {
+        try
+        {
+            CodexCliService.EnsureSqliteProvider();
+            var builder = new SqliteConnectionStringBuilder
+            {
+                DataSource = sqlitePath,
+                Mode = SqliteOpenMode.ReadWrite,
+                Cache = SqliteCacheMode.Private,
+                Pooling = false,
+                DefaultTimeout = 2
+            };
+            using var connection = new SqliteConnection(builder.ToString());
+            connection.Open();
+            using (var busy = connection.CreateCommand())
+            {
+                busy.CommandText = "PRAGMA busy_timeout = 2000;";
+                busy.ExecuteNonQuery();
+            }
+
+            if (!SqliteSettingsTableIsCompatible(connection))
+            {
                 return ChatSectionSyncResult.Empty(profileAccounts.Count);
             }
-            var originalRoot = root.DeepClone();
-            var activeId = TryReadIdentity(new AccountRecord { CodexHome = codexHome }, out var activeIdentity)
-                ? activeIdentity.AccountId : LocalProfileAccountId;
-            var originalActiveProfiles = containers.Select(container =>
-                container.Profiles[activeId]?.DeepClone()).ToList();
-            // Owner hashes cannot be derived from account IDs. Only legacy state may
-            // materialize missing buckets; owner containers retain their exact key set.
+
+            var unsupportedScopes = new HashSet<string>(StringComparer.Ordinal);
+            using (var checkUnsupported = connection.CreateCommand())
+            {
+                checkUnsupported.CommandText = """
+                    SELECT DISTINCT scope
+                    FROM settings
+                    WHERE key LIKE 'sidebar-custom-sections-v%'
+                      AND key <> $expectedKey;
+                    """;
+                checkUnsupported.Parameters.AddWithValue("$expectedKey", ProfilesStateName);
+                using var reader = checkUnsupported.ExecuteReader();
+                while (reader.Read())
+                {
+                    if (!reader.IsDBNull(0))
+                    {
+                        unsupportedScopes.Add(reader.GetString(0));
+                    }
+                }
+            }
+
+            var hasAnyOwnerScopeInDb = false;
+            using (var checkOwners = connection.CreateCommand())
+            {
+                checkOwners.CommandText = "SELECT 1 FROM settings WHERE scope LIKE 'electron-owner-atoms:%' LIMIT 1;";
+                hasAnyOwnerScopeInDb = checkOwners.ExecuteScalar() != null;
+            }
+
+            var containers = new List<ProfileContainer>();
+            var originalByScope = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
+            using (var cmd = connection.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT scope, value
+                    FROM settings
+                    WHERE key = $key
+                      AND (scope = $atomScope OR scope LIKE 'electron-owner-atoms:%');
+                    """;
+                cmd.Parameters.AddWithValue("$key", ProfilesStateName);
+                cmd.Parameters.AddWithValue("$atomScope", AtomScopeName);
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    var scope = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
+                    var rawValue = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
+                    if (string.IsNullOrWhiteSpace(scope) || unsupportedScopes.Contains(scope))
+                    {
+                        continue;
+                    }
+
+                    JsonObject? parsedProfiles;
+                    try
+                    {
+                        parsedProfiles = JsonNode.Parse(string.IsNullOrWhiteSpace(rawValue) ? "{}" : rawValue) as JsonObject;
+                    }
+                    catch (JsonException)
+                    {
+                        continue;
+                    }
+
+                    if (parsedProfiles == null || !IsValidProfilesMap(parsedProfiles))
+                    {
+                        continue;
+                    }
+
+                    originalByScope[scope] = parsedProfiles.DeepClone();
+                    containers.Add(new ProfileContainer(
+                        scope,
+                        parsedProfiles,
+                        OwnerScoped: !scope.Equals(AtomScopeName, StringComparison.Ordinal)));
+                }
+            }
+
+            if (containers.Count == 0 && (fallbackProfiles == null || fallbackProfiles.Count == 0) &&
+                (!officialSnapshot.Available || officialSnapshot.Sections.Count == 0))
+            {
+                return ChatSectionSyncResult.Empty(profileAccounts.Count);
+            }
+
             var normalizedProfiles = new HashSet<JsonObject>();
             foreach (var container in containers)
             foreach (var target in profileAccounts)
             {
                 if (container.Profiles[target.AccountId] is JsonObject existing &&
                     MergeDuplicateLocalSections(existing))
+                {
                     normalizedProfiles.Add(existing);
+                }
             }
-            var profileByAccountId = containers
+
+            var allCandidateProfiles = containers
                 .SelectMany(container => ReadProfiles(container.Profiles).Values)
+                .ToList();
+            if (fallbackProfiles != null)
+            {
+                allCandidateProfiles.AddRange(fallbackProfiles.Values);
+            }
+
+            var profileByAccountId = allCandidateProfiles
                 .GroupBy(profile => profile.AccountId, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(group => group.Key, group => group
-                    .OrderByDescending(profile => profile.Sections.Sum(section => section.ItemKeys.Count))
-                    .ThenByDescending(profile => profile.Sections.Count).First(),
+                .ToDictionary(
+                    group => group.Key,
+                    group => group
+                        .OrderByDescending(profile => profile.Sections.Sum(section => section.ItemKeys.Count))
+                        .ThenByDescending(profile => profile.Sections.Count)
+                        .First(),
                     StringComparer.OrdinalIgnoreCase);
-            var deletedThreadIds = SharedHistoryService.LoadDeletedThreadIds(codexHome);
-            var officialSnapshot = LoadOfficialSectionSnapshot(codexHome);
-            var availableThreadKeys = TryLoadLocalThreadKeys(codexHome, out var localThreadKeys)
-                ? localThreadKeys
-                : null;
+
             var template = SelectTemplate(profileAccounts, profileByAccountId, preferredAccountName);
             if ((template == null || template.Sections.Count == 0) &&
-                (!officialSnapshot.Available || officialSnapshot.Sections.Count == 0))
+                (!officialSnapshot.Available || officialSnapshot.Sections.Count == 0) &&
+                normalizedProfiles.Count == 0)
             {
                 return ChatSectionSyncResult.Empty(profileAccounts.Count);
+            }
+
+            var hasLocalTarget = profileAccounts.Any(target =>
+                target.AccountId.Equals(LocalProfileAccountId, StringComparison.OrdinalIgnoreCase));
+            if (hasLocalTarget &&
+                (hasAnyOwnerScopeInDb || containers.Count == 0) &&
+                !unsupportedScopes.Contains(SignedOutOwnerScopeName) &&
+                containers.All(container => !container.Key.Equals(SignedOutOwnerScopeName, StringComparison.Ordinal)))
+            {
+                var signedOutProfiles = new JsonObject();
+                originalByScope[SignedOutOwnerScopeName] = null;
+                containers.Add(new ProfileContainer(SignedOutOwnerScopeName, signedOutProfiles, OwnerScoped: true));
             }
 
             var updatedProfiles = 0;
@@ -175,8 +573,15 @@ internal static class ChatSectionSynchronizationService
             foreach (var container in containers)
             foreach (var target in profileAccounts)
             {
-                if (container.OwnerScoped && container.Profiles[target.AccountId] is not JsonObject)
+                var canMaterializeMissingBucket =
+                    !container.OwnerScoped ||
+                    (container.Key.Equals(SignedOutOwnerScopeName, StringComparison.Ordinal) &&
+                     target.AccountId.Equals(LocalProfileAccountId, StringComparison.OrdinalIgnoreCase));
+                if (!canMaterializeMissingBucket && container.Profiles[target.AccountId] is not JsonObject)
+                {
                     continue;
+                }
+
                 var targetProfile = GetOrCreateProfile(container.Profiles, target.AccountId);
                 var changed = normalizedProfiles.Contains(targetProfile);
                 if (template != null && template.Sections.Count > 0)
@@ -204,8 +609,13 @@ internal static class ChatSectionSynchronizationService
                 }
             }
 
-            var projected = root.ToJsonString(CompactJson);
-            if (JsonNode.DeepEquals(originalRoot, root))
+            var changedScopes = containers
+                .Where(container =>
+                    !originalByScope.TryGetValue(container.Key, out var originalNode) ||
+                    originalNode == null ||
+                    !JsonNode.DeepEquals(originalNode, container.Profiles))
+                .ToList();
+            if (changedScopes.Count == 0)
             {
                 return new ChatSectionSyncResult(
                     profileAccounts.Count,
@@ -217,15 +627,35 @@ internal static class ChatSectionSynchronizationService
                     null);
             }
 
-            // Codex does not take our mutex. Avoid replacing a newer official write observed
-            // while the projection was being computed. A later watcher pass can rebase it.
-            if (!string.Equals(
-                    AtomicFilePersistence.ReadAllTextWithRetry(globalStatePath, Encoding.UTF8),
-                    originalText,
-                    StringComparison.Ordinal))
-                return ChatSectionSyncResult.Empty(profileAccounts.Count);
-            var backupPath = CreateBackup(globalStatePath);
-            WriteTextAtomically(globalStatePath, projected);
+            var backupPath = CreateSqliteBackup(connection, sqlitePath);
+            using (var transaction = connection.BeginTransaction())
+            {
+                using var upsert = connection.CreateCommand();
+                upsert.Transaction = transaction;
+                upsert.CommandText = """
+                    INSERT INTO settings (scope, key, value)
+                    VALUES ($scope, $key, $value)
+                    ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value;
+                    """;
+                var scopeParam = upsert.Parameters.Add("$scope", SqliteType.Text);
+                upsert.Parameters.AddWithValue("$key", ProfilesStateName);
+                var valueParam = upsert.Parameters.Add("$value", SqliteType.Text);
+                foreach (var changedScope in changedScopes)
+                {
+                    scopeParam.Value = changedScope.Key;
+                    valueParam.Value = changedScope.Profiles.ToJsonString(CompactJson);
+                    upsert.ExecuteNonQuery();
+                }
+                transaction.Commit();
+            }
+
+            var activeProfileChanged = changedScopes.Any(container =>
+            {
+                var beforeActive = originalByScope.GetValueOrDefault(container.Key) is JsonObject beforeObj
+                    ? beforeObj[activeId]
+                    : null;
+                return !JsonNode.DeepEquals(beforeActive, container.Profiles[activeId]);
+            });
             return new ChatSectionSyncResult(
                 profileAccounts.Count,
                 updatedProfiles,
@@ -235,37 +665,51 @@ internal static class ChatSectionSynchronizationService
                 template?.AccountId,
                 backupPath)
             {
-                ActiveProfileChanged = containers.Where((container, index) =>
-                    !JsonNode.DeepEquals(originalActiveProfiles[index], container.Profiles[activeId])).Any()
+                ActiveProfileChanged = activeProfileChanged
             };
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
         {
-            // Sidebar synchronization is best-effort.  A locked or partially-written
-            // Codex state file must never stop account loading or gateway startup.
-            ManagerLifecycleDiagnostics.WriteException(
-                "chat-section-sync-failed",
-                ex,
-                $"accounts={profileAccounts.Count}");
+            ManagerLifecycleDiagnostics.WriteException("chat-section-sqlite-sync-skipped", ex);
             return ChatSectionSyncResult.Empty(profileAccounts.Count);
-        }
-        finally
-        {
-            if (mutexAcquired)
-            {
-                try
-                {
-                    SyncMutex.ReleaseMutex();
-                }
-                catch (ApplicationException)
-                {
-                    // The mutex can be abandoned while the manager is shutting down.
-                }
-            }
         }
     }
 
-    private sealed record ProfileContainer(JsonObject Profiles, bool OwnerScoped);
+    private static bool SqliteSettingsTableIsCompatible(SqliteConnection connection)
+    {
+        using var check = connection.CreateCommand();
+        check.CommandText = "PRAGMA table_info(settings);";
+        var cols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var reader = check.ExecuteReader();
+        while (reader.Read())
+        {
+            if (!reader.IsDBNull(1))
+            {
+                cols.Add(reader.GetString(1));
+            }
+        }
+        return cols.Contains("scope") && cols.Contains("key") && cols.Contains("value");
+    }
+
+    private static string CreateSqliteBackup(SqliteConnection source, string sqlitePath)
+    {
+        var suffix = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff") + "-" + Guid.NewGuid().ToString("N")[..6];
+        var backupPath = sqlitePath + ".sidebar-sync-" + suffix + ".bak";
+        var destBuilder = new SqliteConnectionStringBuilder
+        {
+            DataSource = backupPath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Cache = SqliteCacheMode.Private,
+            Pooling = false
+        };
+        using (var destination = new SqliteConnection(destBuilder.ToString()))
+        {
+            destination.Open();
+            source.BackupDatabase(destination);
+        }
+        PruneOldBackups(sqlitePath, MaxSidebarSyncBackups);
+        return backupPath;
+    }
 
     private static List<ProfileContainer> GetCompatibleProfileContainers(JsonObject root)
     {
@@ -277,7 +721,7 @@ internal static class ChatSectionSynchronizationService
             if ((pair.Key == PersistedStateName || ownerScoped) &&
                 pair.Value is JsonObject container &&
                 TryGetCompatibleProfiles(container, out var profiles))
-                result.Add(new ProfileContainer(profiles, ownerScoped));
+                result.Add(new ProfileContainer(pair.Key, profiles, ownerScoped));
         }
         return result;
     }
@@ -287,7 +731,18 @@ internal static class ChatSectionSynchronizationService
         profiles = null!;
         if (persisted.Any(pair => pair.Key.StartsWith("sidebar-custom-sections-v", StringComparison.Ordinal) &&
                                   pair.Key != ProfilesStateName) ||
-            persisted[ProfilesStateName] is not JsonObject candidates) return false;
+            persisted[ProfilesStateName] is not JsonObject candidates ||
+            !IsValidProfilesMap(candidates))
+        {
+            return false;
+        }
+
+        profiles = candidates;
+        return true;
+    }
+
+    private static bool IsValidProfilesMap(JsonObject candidates)
+    {
         foreach (var pair in candidates)
         {
             if (pair.Value is not JsonObject profile) return false;
@@ -299,7 +754,6 @@ internal static class ChatSectionSynchronizationService
                     obj[HostSectionIdsStateName] != null && obj[HostSectionIdsStateName] is not JsonObject))
                 return false;
         }
-        profiles = candidates;
         return true;
     }
 
@@ -1389,6 +1843,7 @@ internal static class ChatSectionSynchronizationService
                 throw new InvalidOperationException("Changed official section shape was overwritten.");
 
             ValidateOwnerContainers(root, accounts, templateId.ToString("D"), targetId.ToString("D"));
+            ValidateSqliteGlobalStateForRelayInstall(root, templateId.ToString("D"));
             ValidateOfficialMembershipProjection();
             ValidateDuplicateLocalSections();
         }
@@ -1402,6 +1857,110 @@ internal static class ChatSectionSynchronizationService
             {
                 // Best-effort cleanup for the temporary self-test directory.
             }
+        }
+    }
+
+    private static void ValidateSqliteGlobalStateForRelayInstall(string root, string existingOfficialGuid)
+    {
+        var sqliteHome = Path.Combine(root, "sqlite-relay-install");
+        var relayHome = Path.Combine(root, "relay-only-account");
+        Directory.CreateDirectory(sqliteHome);
+        Directory.CreateDirectory(relayHome);
+
+        var sqlitePath = Path.Combine(sqliteHome, GlobalStateSqliteFileName);
+        var sectionId = Guid.NewGuid().ToString("D");
+        var threadKey = ToLocalThreadKey(Guid.NewGuid().ToString("D"));
+        var ownerScope = OwnerStatePrefix + "ee0a8e487dbb61c680469f8f1bc10901d1393145fef4dbe93212c899f6c99ba9";
+        var preExistingProfiles = new JsonObject
+        {
+            [existingOfficialGuid] = new JsonObject
+            {
+                [SectionsStateName] = new JsonArray(new JsonObject
+                {
+                    ["id"] = sectionId,
+                    ["name"] = "原有项目分类",
+                    [ItemKeysStateName] = new JsonArray(threadKey)
+                }),
+                [SectionOrderStateName] = new JsonArray("custom:" + sectionId),
+                [CollapsedSectionIdsStateName] = new JsonArray()
+            }
+        };
+
+        CodexCliService.EnsureSqliteProvider();
+        using (var db = new SqliteConnection("Data Source=" + sqlitePath))
+        {
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE settings (
+                    scope TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    PRIMARY KEY (scope, key)
+                ) WITHOUT ROWID;
+                INSERT INTO settings (scope, key, value) VALUES ($ownerScope, $profilesKey, $profilesJson);
+                INSERT INTO settings (scope, key, value) VALUES ('electron-owner-atoms:signed-out', 'flat-project-sidebar-preferences-v1', '{"mode":"project"}');
+                """;
+            cmd.Parameters.AddWithValue("$ownerScope", ownerScope);
+            cmd.Parameters.AddWithValue("$profilesKey", ProfilesStateName);
+            cmd.Parameters.AddWithValue("$profilesJson", preExistingProfiles.ToJsonString(CompactJson));
+            cmd.ExecuteNonQuery();
+        }
+
+        // Simulate a brand-new CAM user who has ONLY added a compatible API relay account
+        // (zero OfficialOAuth accounts registered in CAM).
+        var relayOnlyAccounts = new List<AccountRecord>
+        {
+            new()
+            {
+                Name = "中转站账号",
+                CodexHome = relayHome,
+                AuthKind = AccountAuthKind.CompatibleApi,
+                ApiBaseUrl = "https://relay.example.invalid/v1",
+                ApiModel = "gpt-5.4"
+            }
+        };
+
+        var first = Synchronize(relayOnlyAccounts, sqliteHome, "中转站账号", sqliteHome);
+        if (!first.Changed || !first.ActiveProfileChanged || first.AddedSections < 1 || first.AddedItems < 1)
+        {
+            throw new InvalidOperationException("Relay-only install did not synchronize SQLite custom chat sections into signed-out/__local__.");
+        }
+
+        using (var verifyDb = new SqliteConnection("Data Source=" + sqlitePath))
+        {
+            verifyDb.Open();
+            using var readSignedOut = verifyDb.CreateCommand();
+            readSignedOut.CommandText = "SELECT value FROM settings WHERE scope = $scope AND key = $key;";
+            readSignedOut.Parameters.AddWithValue("$scope", SignedOutOwnerScopeName);
+            readSignedOut.Parameters.AddWithValue("$key", ProfilesStateName);
+            var signedOutJson = Convert.ToString(readSignedOut.ExecuteScalar()) ?? "";
+            var signedOutProfiles = JsonNode.Parse(signedOutJson)?.AsObject()
+                ?? throw new InvalidOperationException("Signed-out SQLite profile map missing.");
+            var localProfile = signedOutProfiles[LocalProfileAccountId]?.AsObject()
+                ?? throw new InvalidOperationException("Signed-out __local__ profile missing in SQLite global state.");
+            var sections = localProfile[SectionsStateName]?.AsArray();
+            if (sections == null || sections.Count != 1 ||
+                sections[0]?["name"]?.GetValue<string>() != "原有项目分类" ||
+                sections[0]?[ItemKeysStateName]?.AsArray().SingleOrDefault()?.GetValue<string>() != threadKey)
+            {
+                throw new InvalidOperationException("Signed-out __local__ SQLite profile lost pre-install official folder or thread item.");
+            }
+
+            using var readOriginalOwner = verifyDb.CreateCommand();
+            readOriginalOwner.CommandText = "SELECT value FROM settings WHERE scope = $scope AND key = $key;";
+            readOriginalOwner.Parameters.AddWithValue("$scope", ownerScope);
+            readOriginalOwner.Parameters.AddWithValue("$key", ProfilesStateName);
+            var originalOwnerProfiles = JsonNode.Parse(Convert.ToString(readOriginalOwner.ExecuteScalar())!)!.AsObject();
+            if (originalOwnerProfiles.ContainsKey(LocalProfileAccountId))
+            {
+                throw new InvalidOperationException("Original OAuth owner SQLite bucket was polluted with __local__.");
+            }
+        }
+
+        if (Synchronize(relayOnlyAccounts, sqliteHome, "中转站账号", sqliteHome).Changed)
+        {
+            throw new InvalidOperationException("SQLite relay-only chat section sync is not idempotent.");
         }
     }
 

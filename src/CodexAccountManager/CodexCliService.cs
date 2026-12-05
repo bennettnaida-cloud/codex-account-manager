@@ -64,14 +64,23 @@ public sealed partial class CodexCliService
     private const string CockpitAuthFileName = ".cockpit_codex_auth.json";
     private const string ConfigFileName = "config.toml";
     private const string GlobalStateFileName = ".codex-global-state.json";
+    private const string GlobalStateSqliteFileName = ".codex-global-state.sqlite";
+    private const string AtomScopeName = "atom";
+    private const string OwnerStatePrefix = "electron-owner-atoms:";
+    private const string SignedOutOwnerScopeName = "electron-owner-atoms:signed-out";
     // Older Codex desktop builds still consult this JSONL index when rebuilding the
     // left-hand "Recent" list.  It is separate from state_5.sqlite and the global
     // Electron sidebar state, so deleting a thread must prune it as well.
     private const string SessionIndexFileName = "session_index.jsonl";
-    // The current Windows desktop keeps another materialized sidebar catalog in this
-    // SQLite database.  It can outlive the authoritative state_5.sqlite row after a
-    // thread is deleted, which leaves a stale title in the client's "最近" list.
-    private const string DesktopCatalogDatabaseRelativePath = "sqlite\\codex-dev.db";
+    // Current Windows desktop builds materialize the sidebar catalog in sqlite\codex.db
+    // (or sqlite\codex-dev.db on non-prod builds).  Both must stay aligned with
+    // state_5.sqlite across provider switches and thread deletions.
+    private static readonly string[] DesktopCatalogDatabaseRelativePaths =
+    [
+        "sqlite\\codex.db",
+        "sqlite\\codex-dev.db"
+    ];
+    private const string SecondaryStateDatabaseRelativePath = "sqlite\\state_5.sqlite";
     private const string DesktopSelectionFileName = ".codex-account-manager-desktop-selection.json";
     // This sidecar identifies the account whose credentials currently own the shared
     // desktop profile.  It contains no credential material and is separate from the
@@ -472,6 +481,16 @@ public sealed partial class CodexCliService
                         changed = true;
                     }
                 }
+
+                var globalSqlitePath = Path.Combine(codexHome, GlobalStateSqliteFileName);
+                if (File.Exists(globalSqlitePath) &&
+                    TryNormalizeDesktopSidebarSqliteDatabase(
+                        globalSqlitePath,
+                        deletedThreadIds,
+                        ref backupDirectory))
+                {
+                    changed = true;
+                }
             }
 
             // Codex 2.x also rebuilds its sidebar from session_index.jsonl.  Pruning only
@@ -560,16 +579,38 @@ public sealed partial class CodexCliService
             return false;
         }
 
-        var databasePath = Path.Combine(
-            Path.GetFullPath(codexHome),
-            DesktopCatalogDatabaseRelativePath);
-        if (!File.Exists(databasePath))
+        var normalizedHome = Path.GetFullPath(codexHome);
+        var anyChanged = false;
+        foreach (var relativePath in DesktopCatalogDatabaseRelativePaths)
         {
-            return false;
+            var databasePath = Path.Combine(normalizedHome, relativePath);
+            if (!File.Exists(databasePath))
+            {
+                continue;
+            }
+
+            if (TryPruneSingleDesktopThreadCatalog(
+                    normalizedHome,
+                    databasePath,
+                    deletedThreadIds,
+                    ref backupDirectory))
+            {
+                anyChanged = true;
+            }
         }
 
+        return anyChanged;
+    }
+
+    private static bool TryPruneSingleDesktopThreadCatalog(
+        string codexHome,
+        string databasePath,
+        IReadOnlySet<string> deletedThreadIds,
+        ref string? backupDirectory)
+    {
         try
         {
+            EnsureSqliteProvider();
             var builder = new SqliteConnectionStringBuilder
             {
                 DataSource = databasePath,
@@ -601,11 +642,11 @@ public sealed partial class CodexCliService
             var parameterNames = deletedThreadIds
                 .Select((_, index) => "$deleted" + index.ToString(CultureInfo.InvariantCulture))
                 .ToArray();
-            // Keep a recoverable copy before the first DELETE.  The copy is harmless when
-            // no matching rows exist and ensures a failed/reviewed cleanup never loses the
-            // previous catalog contents.
             backupDirectory ??= CreateBackupDirectory(codexHome);
-            BackupFileIfPresent(databasePath, backupDirectory);
+            BackupSqliteDatabase(
+                databasePath,
+                backupDirectory,
+                "catalog-" + Path.GetFileName(databasePath));
             var transaction = connection.BeginTransaction();
             try
             {
@@ -679,7 +720,7 @@ public sealed partial class CodexCliService
 
     private static bool SqliteTableHasColumn(
         SqliteConnection connection,
-        SqliteTransaction transaction,
+        SqliteTransaction? transaction,
         string table,
         string column)
     {
@@ -2354,10 +2395,17 @@ public sealed partial class CodexCliService
                         Path.Combine(account.CodexHome, ConfigFileName),
                         AccessTokenSharedProfileMode.ApiCompatible))
                 {
-                    return CreateReusedSharedProfileProjection(
+                    var reused = CreateReusedSharedProfileProjection(
                         account,
                         status,
                         AccessTokenSharedProfileMode.ApiCompatible);
+                    if (!IsOfficialWindowsClientRunning())
+                    {
+                        NormalizeDesktopSidebarState(reused);
+                        AlignDesktopProfileModelState(account, reused);
+                        SynchronizeDesktopChatSectionsBestEffort(account, reused.DefaultCodexHome);
+                    }
+                    return reused;
                 }
 
                 var launchGeneration = BeginWindowsClientLaunchGeneration();
@@ -2378,10 +2426,14 @@ public sealed partial class CodexCliService
                         "Shared credentials were not changed; close Codex completely and retry.");
                 }
 
-                return ProjectWindowsClientAccount(
+                var cliProjection = ProjectWindowsClientAccount(
                     account,
                     status,
                     AccessTokenSharedProfileMode.ApiCompatible);
+                NormalizeDesktopSidebarState(cliProjection);
+                AlignDesktopProfileModelState(account, cliProjection);
+                SynchronizeDesktopChatSectionsBestEffort(account, cliProjection.DefaultCodexHome);
+                return cliProjection;
             }
             finally
             {
@@ -2681,6 +2733,12 @@ public sealed partial class CodexCliService
                     status,
                     accessTokenMode,
                     chatGptFeatureAccount);
+                if (!IsOfficialWindowsClientRunning())
+                {
+                    NormalizeDesktopSidebarState(projection);
+                    AlignDesktopProfileModelState(account, projection);
+                    SynchronizeDesktopChatSectionsBestEffort(account, projection.DefaultCodexHome);
+                }
             }
             else
             {
@@ -2706,6 +2764,7 @@ public sealed partial class CodexCliService
                         routeOfficialOAuthThroughGateway);
                     NormalizeDesktopSidebarState(pendingProjection);
                     AlignDesktopProfileModelState(account, pendingProjection);
+                    SynchronizeDesktopChatSectionsBestEffort(account, pendingProjection.DefaultCodexHome);
                     SanitizeProjectModelOverrides(projectPath, pendingProjection);
                     pendingProjection.ProfileChanged = true;
                     projection = pendingProjection;
@@ -8218,6 +8277,45 @@ public sealed partial class CodexCliService
         return true;
     }
 
+    private static void SynchronizeDesktopChatSectionsBestEffort(
+        AccountRecord selectedAccount,
+        string codexHome)
+    {
+        try
+        {
+            var store = new AccountStore();
+            var accounts = store.LoadAccounts();
+            if (accounts.All(existing =>
+                    !PathsEqual(existing.CodexHome, selectedAccount.CodexHome)))
+            {
+                accounts.Add(selectedAccount);
+            }
+
+            _ = ChatSectionSynchronizationService.Synchronize(
+                accounts,
+                codexHome,
+                selectedAccount.Name,
+                store.RootPath);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+        {
+            ManagerLifecycleDiagnostics.WriteException("launch-chat-section-sync-skipped", ex);
+        }
+    }
+
+    private static string EnsureProjectionBackupDirectory(WindowsClientAccountProjection projection)
+    {
+        if (!string.IsNullOrWhiteSpace(projection.BackupDirectory))
+        {
+            Directory.CreateDirectory(projection.BackupDirectory);
+            return projection.BackupDirectory;
+        }
+
+        var created = CreateBackupDirectory(projection.DefaultCodexHome);
+        projection.BackupDirectory = created;
+        return created;
+    }
+
     private static void NormalizeDesktopSidebarState(WindowsClientAccountProjection projection)
     {
         var statePath = Path.Combine(projection.DefaultCodexHome, GlobalStateFileName);
@@ -8230,14 +8328,36 @@ public sealed partial class CodexCliService
         // Account Manager's deletion tombstone; unrelated client metadata is preserved.
         var deletedThreadIds = SharedHistoryService.LoadDeletedThreadIds(projection.DefaultCodexHome);
         var projected = ProjectDesktopSidebarStateText(current, deletedThreadIds);
-        if (string.Equals(current, projected, StringComparison.Ordinal))
+        if (!string.Equals(current, projected, StringComparison.Ordinal))
         {
-            return;
+            var backupDir = EnsureProjectionBackupDirectory(projection);
+            projection.GlobalStateBackupPath = BackupFileIfPresent(statePath, backupDir);
+            WriteTextAtomically(statePath, projected);
+            projection.SidebarStateWasNormalized = true;
         }
 
-        projection.GlobalStateBackupPath = BackupFileIfPresent(statePath, projection.BackupDirectory);
-        WriteTextAtomically(statePath, projected);
-        projection.SidebarStateWasNormalized = true;
+        var sqliteStatePath = Path.Combine(projection.DefaultCodexHome, GlobalStateSqliteFileName);
+        projection.GlobalStateSqlitePath = sqliteStatePath;
+        projection.GlobalStateSqliteExisted = File.Exists(sqliteStatePath);
+        if (projection.GlobalStateSqliteExisted)
+        {
+            string? backupDir = string.IsNullOrWhiteSpace(projection.BackupDirectory)
+                ? null
+                : projection.BackupDirectory;
+            if (TryNormalizeDesktopSidebarSqliteDatabase(
+                    sqliteStatePath,
+                    deletedThreadIds,
+                    ref backupDir,
+                    out var sqliteBackupPath))
+            {
+                if (!string.IsNullOrWhiteSpace(backupDir))
+                {
+                    projection.BackupDirectory = backupDir;
+                }
+                projection.GlobalStateSqliteBackupPath = sqliteBackupPath;
+                projection.SidebarStateWasNormalized = true;
+            }
+        }
     }
 
     internal static string ProjectDesktopSidebarStateText(
@@ -8248,19 +8368,31 @@ public sealed partial class CodexCliService
             ?? throw new InvalidOperationException("Invalid Codex desktop state JSON.");
 
         var persisted = GetOrCreateObject(root, "electron-persisted-atom-state");
-        var collapsed = GetOrCreateObject(persisted, "sidebar-collapsed-sections-v1");
-        collapsed["chats"] = false;
-        collapsed["pinned"] = false;
-        collapsed["threads"] = false;
+        ApplyDesktopSidebarAtomPreferences(persisted);
 
-        // The current desktop client uses `list` + `updated_at` for the flat,
-        // chronological task view. This keeps tasks from every project/account
-        // in one visible list instead of hiding them inside project groups.
-        var preferences = GetOrCreateObject(persisted, "flat-project-sidebar-preferences-v1");
-        preferences["chatSortMode"] = "updated_at";
-        preferences["projectSortMode"] = "updated_at";
-        preferences["mode"] = "list";
-        preferences["initialized"] = true;
+        // Codex 26.1201+ stores sidebar preferences in owner-scoped containers
+        // ("electron-owner-atoms:<sha256>" for OAuth, "electron-owner-atoms:signed-out"
+        // for compatible API / PAT sessions) and strips them from the legacy global map
+        // on owner transitions.  Normalize every existing owner container plus signed-out
+        // when owner-scoped state is present so switching to a relay never falls back to
+        // project-filtered mode ("mode":"project") or collapsed chat lists.
+        var hasOwnerContainers = root.Any(pair =>
+            pair.Key.StartsWith(OwnerStatePrefix, StringComparison.Ordinal) &&
+            pair.Key.Length > OwnerStatePrefix.Length &&
+            pair.Value is JsonObject);
+        if (hasOwnerContainers)
+        {
+            _ = GetOrCreateObject(root, SignedOutOwnerScopeName);
+            foreach (var pair in root.ToList())
+            {
+                if (pair.Key.StartsWith(OwnerStatePrefix, StringComparison.Ordinal) &&
+                    pair.Key.Length > OwnerStatePrefix.Length &&
+                    pair.Value is JsonObject ownerAtoms)
+                {
+                    ApplyDesktopSidebarAtomPreferences(ownerAtoms);
+                }
+            }
+        }
 
         if (deletedThreadIds is { Count: > 0 })
         {
@@ -8268,6 +8400,254 @@ public sealed partial class CodexCliService
         }
 
         return root.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
+    }
+
+    private static void ApplyDesktopSidebarAtomPreferences(JsonObject atomContainer)
+    {
+        var collapsed = GetOrCreateObject(atomContainer, "sidebar-collapsed-sections-v1");
+        collapsed["chats"] = false;
+        collapsed["pinned"] = false;
+        collapsed["threads"] = false;
+
+        // The current desktop client uses `list` + `updated_at` for the flat,
+        // chronological task view. This keeps tasks from every project/account
+        // in one visible list instead of hiding them inside project groups.
+        var preferences = GetOrCreateObject(atomContainer, "flat-project-sidebar-preferences-v1");
+        preferences["chatSortMode"] = "updated_at";
+        preferences["projectSortMode"] = "updated_at";
+        preferences["mode"] = "list";
+        preferences["initialized"] = true;
+    }
+
+    private static bool TryNormalizeDesktopSidebarSqliteDatabase(
+        string sqlitePath,
+        IReadOnlySet<string> deletedThreadIds,
+        ref string? backupDirectory,
+        out string? createdBackupPath)
+    {
+        createdBackupPath = null;
+        if (!File.Exists(sqlitePath))
+        {
+            return false;
+        }
+
+        try
+        {
+            EnsureSqliteProvider();
+            var builder = new SqliteConnectionStringBuilder
+            {
+                DataSource = sqlitePath,
+                Mode = SqliteOpenMode.ReadWrite,
+                Cache = SqliteCacheMode.Private,
+                Pooling = false,
+                DefaultTimeout = 3
+            };
+            using var connection = new SqliteConnection(builder.ToString());
+            connection.Open();
+            using (var busy = connection.CreateCommand())
+            {
+                busy.CommandText = "PRAGMA busy_timeout = 3000;";
+                busy.ExecuteNonQuery();
+            }
+
+            if (!SqliteTableExists(connection, "settings"))
+            {
+                return false;
+            }
+
+            var scopes = new HashSet<string>(StringComparer.Ordinal)
+            {
+                AtomScopeName,
+                SignedOutOwnerScopeName
+            };
+            var existingValues = new Dictionary<(string Scope, string Key), string>();
+            using (var read = connection.CreateCommand())
+            {
+                read.CommandText = "SELECT scope, key, value FROM settings;";
+                using var reader = read.ExecuteReader();
+                while (reader.Read())
+                {
+                    if (reader.IsDBNull(0) || reader.IsDBNull(1) || reader.IsDBNull(2))
+                    {
+                        continue;
+                    }
+                    var scope = reader.GetString(0);
+                    var key = reader.GetString(1);
+                    var value = reader.GetString(2);
+                    existingValues[(scope, key)] = value;
+                    if (scope.StartsWith(OwnerStatePrefix, StringComparison.Ordinal) &&
+                        scope.Length > OwnerStatePrefix.Length)
+                    {
+                        scopes.Add(scope);
+                    }
+                }
+            }
+
+            var compactJson = new JsonSerializerOptions { WriteIndented = false };
+            var upserts = new Dictionary<(string Scope, string Key), string>();
+            var deletes = new List<(string Scope, string Key)>();
+
+            foreach (var scope in scopes)
+            {
+                var collapsedKey = (scope, "sidebar-collapsed-sections-v1");
+                var collapsedNode = TryParseJsonObjectOrDefault(
+                    existingValues.GetValueOrDefault(collapsedKey));
+                var originalCollapsed = collapsedNode.DeepClone();
+                collapsedNode["chats"] = false;
+                collapsedNode["pinned"] = false;
+                collapsedNode["threads"] = false;
+                if (!existingValues.ContainsKey(collapsedKey) ||
+                    !JsonNode.DeepEquals(originalCollapsed, collapsedNode))
+                {
+                    upserts[collapsedKey] = collapsedNode.ToJsonString(compactJson);
+                }
+
+                var prefsKey = (scope, "flat-project-sidebar-preferences-v1");
+                var prefsNode = TryParseJsonObjectOrDefault(
+                    existingValues.GetValueOrDefault(prefsKey));
+                var originalPrefs = prefsNode.DeepClone();
+                prefsNode["chatSortMode"] = "updated_at";
+                prefsNode["projectSortMode"] = "updated_at";
+                prefsNode["mode"] = "list";
+                prefsNode["initialized"] = true;
+                if (!existingValues.ContainsKey(prefsKey) ||
+                    !JsonNode.DeepEquals(originalPrefs, prefsNode))
+                {
+                    upserts[prefsKey] = prefsNode.ToJsonString(compactJson);
+                }
+            }
+
+            if (deletedThreadIds.Count > 0)
+            {
+                foreach (var ((scope, key), rawValue) in existingValues)
+                {
+                    if (ContainsDeletedThreadId(key, deletedThreadIds))
+                    {
+                        deletes.Add((scope, key));
+                        upserts.Remove((scope, key));
+                        continue;
+                    }
+
+                    if (!ContainsDeletedThreadId(rawValue, deletedThreadIds))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        var node = JsonNode.Parse(rawValue);
+                        if (node is JsonValue val &&
+                            val.TryGetValue<string>(out var scalar) &&
+                            ContainsDeletedThreadId(scalar, deletedThreadIds))
+                        {
+                            deletes.Add((scope, key));
+                            upserts.Remove((scope, key));
+                            continue;
+                        }
+                        if (node != null)
+                        {
+                            var before = node.DeepClone();
+                            PruneDeletedThreadReferencesRecursively(node, deletedThreadIds);
+                            if (!JsonNode.DeepEquals(before, node))
+                            {
+                                upserts[(scope, key)] = node.ToJsonString(compactJson);
+                            }
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                    }
+                }
+            }
+
+            if (upserts.Count == 0 && deletes.Count == 0)
+            {
+                return false;
+            }
+
+            var codexHome = Path.GetDirectoryName(sqlitePath) ?? GetDefaultCodexHome();
+            backupDirectory ??= CreateBackupDirectory(codexHome);
+            createdBackupPath = BackupSqliteDatabase(
+                sqlitePath,
+                backupDirectory,
+                GlobalStateSqliteFileName);
+
+            using var transaction = connection.BeginTransaction();
+            if (deletes.Count > 0)
+            {
+                using var delCmd = connection.CreateCommand();
+                delCmd.Transaction = transaction;
+                delCmd.CommandText = "DELETE FROM settings WHERE scope = $scope AND key = $key;";
+                var delScope = delCmd.Parameters.Add("$scope", SqliteType.Text);
+                var delKey = delCmd.Parameters.Add("$key", SqliteType.Text);
+                foreach (var (scope, key) in deletes)
+                {
+                    delScope.Value = scope;
+                    delKey.Value = key;
+                    delCmd.ExecuteNonQuery();
+                }
+            }
+
+            if (upserts.Count > 0)
+            {
+                using var upsertCmd = connection.CreateCommand();
+                upsertCmd.Transaction = transaction;
+                upsertCmd.CommandText = """
+                    INSERT INTO settings (scope, key, value)
+                    VALUES ($scope, $key, $value)
+                    ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value;
+                    """;
+                var upScope = upsertCmd.Parameters.Add("$scope", SqliteType.Text);
+                var upKey = upsertCmd.Parameters.Add("$key", SqliteType.Text);
+                var upVal = upsertCmd.Parameters.Add("$value", SqliteType.Text);
+                foreach (var ((scope, key), val) in upserts)
+                {
+                    upScope.Value = scope;
+                    upKey.Value = key;
+                    upVal.Value = val;
+                    upsertCmd.ExecuteNonQuery();
+                }
+            }
+
+            transaction.Commit();
+            return true;
+        }
+        catch (Exception ex) when (
+            ex is SqliteException or IOException or UnauthorizedAccessException or
+            InvalidOperationException)
+        {
+            ManagerLifecycleDiagnostics.WriteException(
+                "desktop-sidebar-sqlite-normalize-failed",
+                ex,
+                $"database={sqlitePath}");
+            return false;
+        }
+    }
+
+    private static bool TryNormalizeDesktopSidebarSqliteDatabase(
+        string sqlitePath,
+        IReadOnlySet<string> deletedThreadIds,
+        ref string? backupDirectory) =>
+        TryNormalizeDesktopSidebarSqliteDatabase(
+            sqlitePath,
+            deletedThreadIds,
+            ref backupDirectory,
+            out _);
+
+    private static JsonObject TryParseJsonObjectOrDefault(string? rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+        {
+            return new JsonObject();
+        }
+        try
+        {
+            return JsonNode.Parse(rawJson) as JsonObject ?? new JsonObject();
+        }
+        catch (JsonException)
+        {
+            return new JsonObject();
+        }
     }
 
     private static void PruneDeletedDesktopThreadReferences(
@@ -8431,15 +8811,22 @@ public sealed partial class CodexCliService
 
     private static void RestoreDesktopSidebarState(WindowsClientAccountProjection projection)
     {
-        if (string.IsNullOrWhiteSpace(projection.GlobalStatePath))
+        if (!string.IsNullOrWhiteSpace(projection.GlobalStatePath))
         {
-            return;
+            RestoreFile(
+                projection.GlobalStatePath,
+                projection.GlobalStateBackupPath,
+                projection.GlobalStateExisted);
         }
 
-        RestoreFile(
-            projection.GlobalStatePath,
-            projection.GlobalStateBackupPath,
-            projection.GlobalStateExisted);
+        if (!string.IsNullOrWhiteSpace(projection.GlobalStateSqlitePath) &&
+            !string.IsNullOrWhiteSpace(projection.GlobalStateSqliteBackupPath))
+        {
+            RestoreSqliteDatabase(
+                projection.GlobalStateSqlitePath,
+                projection.GlobalStateSqliteBackupPath,
+                projection.GlobalStateSqliteExisted);
+        }
     }
 
     private static JsonObject GetOrCreateObject(JsonObject parent, string propertyName)
@@ -8458,62 +8845,54 @@ public sealed partial class CodexCliService
         AccountRecord account,
         WindowsClientAccountProjection projection)
     {
-        // Preserve every historical model and reasoning level while moving each thread onto the
-        // provider selected for the active account. Official OAuth uses a dedicated HTTPS-only
-        // alias because the built-in OpenAI provider cannot be overridden to disable WebSockets.
+        // Preserve every historical model and reasoning level while moving each local thread
+        // onto the provider selected for the active account.  Users migrating from vanilla
+        // Codex ("openai") or third-party switchers / custom TOML relay configs ("sub2api",
+        // "cpa", "crs", "custom", etc.) would otherwise lose all existing conversations when
+        // Codex's sidebar queries thread/list with modelProviders: null.
+        var targetProvider = account.IsOfficialOAuth
+            ? AccountStore.OfficialOAuthProviderId
+            : AccountStore.ManagedProviderId;
+
         var stateDatabasePath = Path.Combine(projection.DefaultCodexHome, "state_5.sqlite");
         projection.StateDatabaseExisted = File.Exists(stateDatabasePath);
         projection.ThreadRowsUpdated = 0;
         if (projection.StateDatabaseExisted)
         {
-            EnsureSqliteProvider();
-            var needsProviderMigration = false;
-            var primarySourceProvider = account.IsOfficialOAuth
-                ? AccountStore.ManagedProviderId
-                : "openai";
-            var targetProvider = account.IsOfficialOAuth
-                ? AccountStore.OfficialOAuthProviderId
-                : AccountStore.ManagedProviderId;
-            using (var inspect = new SqliteConnection("Data Source=" + stateDatabasePath))
+            projection.ThreadRowsUpdated = AlignThreadsTableModelProvider(
+                stateDatabasePath,
+                targetProvider,
+                projection,
+                backupFileName: "state_5.sqlite",
+                out var primaryBackupPath);
+            if (primaryBackupPath != null)
             {
-                inspect.Open();
-                using var count = inspect.CreateCommand();
-                count.CommandText =
-                    "SELECT COUNT(*) FROM threads " +
-                    "WHERE lower(model_provider) IN " +
-                    "($primarySource, $builtInOpenAi, $officialHttps, $legacyToken, $legacyApi) " +
-                    "AND lower(model_provider) <> $target;";
-                count.Parameters.AddWithValue("$primarySource", primarySourceProvider);
-                count.Parameters.AddWithValue("$builtInOpenAi", "openai");
-                count.Parameters.AddWithValue("$officialHttps", AccountStore.OfficialOAuthProviderId);
-                count.Parameters.AddWithValue("$legacyToken", AccountStore.LegacyAccessTokenProviderId);
-                count.Parameters.AddWithValue("$legacyApi", AccountStore.LegacyCompatibleApiProviderId);
-                count.Parameters.AddWithValue("$target", targetProvider);
-                needsProviderMigration = Convert.ToInt64(count.ExecuteScalar()) > 0;
-            }
-
-            if (needsProviderMigration)
-            {
-                projection.StateDatabaseBackupPath = BackupSqliteDatabase(
-                    stateDatabasePath,
-                    projection.BackupDirectory);
-                using var connection = new SqliteConnection("Data Source=" + stateDatabasePath);
-                connection.Open();
-                using var update = connection.CreateCommand();
-                update.CommandText =
-                    "UPDATE threads SET model_provider = $target " +
-                    "WHERE lower(model_provider) IN " +
-                    "($primarySource, $builtInOpenAi, $officialHttps, $legacyToken, $legacyApi) " +
-                    "AND lower(model_provider) <> $target;";
-                update.Parameters.AddWithValue("$target", targetProvider);
-                update.Parameters.AddWithValue("$primarySource", primarySourceProvider);
-                update.Parameters.AddWithValue("$builtInOpenAi", "openai");
-                update.Parameters.AddWithValue("$officialHttps", AccountStore.OfficialOAuthProviderId);
-                update.Parameters.AddWithValue("$legacyToken", AccountStore.LegacyAccessTokenProviderId);
-                update.Parameters.AddWithValue("$legacyApi", AccountStore.LegacyCompatibleApiProviderId);
-                projection.ThreadRowsUpdated = update.ExecuteNonQuery();
+                projection.StateDatabaseBackupPath = primaryBackupPath;
             }
         }
+
+        var secondaryStatePath = Path.Combine(
+            projection.DefaultCodexHome,
+            SecondaryStateDatabaseRelativePath);
+        projection.SecondaryStateDatabaseExisted = File.Exists(secondaryStatePath);
+        if (projection.SecondaryStateDatabaseExisted)
+        {
+            _ = AlignThreadsTableModelProvider(
+                secondaryStatePath,
+                targetProvider,
+                projection,
+                backupFileName: "sqlite-state_5.sqlite",
+                out var secondaryBackupPath);
+            if (secondaryBackupPath != null)
+            {
+                projection.SecondaryStateDatabaseBackupPath = secondaryBackupPath;
+            }
+        }
+
+        AlignDesktopCatalogDatabasesModelProvider(
+            projection,
+            targetProvider,
+            forceReconcileReset: projection.ThreadRowsUpdated > 0);
 
         var modelCachePath = Path.Combine(projection.DefaultCodexHome, "models_cache.json");
         projection.ModelCacheExisted = File.Exists(modelCachePath);
@@ -8524,7 +8903,8 @@ public sealed partial class CodexCliService
             return;
         }
 
-        projection.ModelCacheBackupPath = BackupFileIfPresent(modelCachePath, projection.BackupDirectory);
+        var cacheBackupDir = EnsureProjectionBackupDirectory(projection);
+        projection.ModelCacheBackupPath = BackupFileIfPresent(modelCachePath, cacheBackupDir);
         if (projection.ModelCacheExisted)
         {
             ClearReadOnlyAttribute(modelCachePath);
@@ -8532,16 +8912,217 @@ public sealed partial class CodexCliService
         }
     }
 
+    private static int AlignThreadsTableModelProvider(
+        string stateDatabasePath,
+        string targetProvider,
+        WindowsClientAccountProjection projection,
+        string backupFileName,
+        out string? createdBackupPath)
+    {
+        createdBackupPath = null;
+        EnsureSqliteProvider();
+        bool needsProviderMigration;
+        using (var inspect = new SqliteConnection("Data Source=" + stateDatabasePath))
+        {
+            inspect.Open();
+            using (var busy = inspect.CreateCommand())
+            {
+                busy.CommandText = "PRAGMA busy_timeout = 3000;";
+                busy.ExecuteNonQuery();
+            }
+
+            if (!SqliteTableExists(inspect, "threads") ||
+                !SqliteTableHasColumn(inspect, transaction: null, "threads", "model_provider"))
+            {
+                return 0;
+            }
+
+            using var count = inspect.CreateCommand();
+            count.CommandText =
+                "SELECT COUNT(*) FROM threads " +
+                "WHERE COALESCE(model_provider, '') <> $target COLLATE NOCASE;";
+            count.Parameters.AddWithValue("$target", targetProvider);
+            needsProviderMigration = Convert.ToInt64(count.ExecuteScalar()) > 0;
+        }
+
+        if (!needsProviderMigration)
+        {
+            return 0;
+        }
+
+        var backupDir = EnsureProjectionBackupDirectory(projection);
+        createdBackupPath = BackupSqliteDatabase(stateDatabasePath, backupDir, backupFileName);
+        using var connection = new SqliteConnection("Data Source=" + stateDatabasePath);
+        connection.Open();
+        using (var busy = connection.CreateCommand())
+        {
+            busy.CommandText = "PRAGMA busy_timeout = 3000;";
+            busy.ExecuteNonQuery();
+        }
+        using var update = connection.CreateCommand();
+        update.CommandText =
+            "UPDATE threads SET model_provider = $target " +
+            "WHERE COALESCE(model_provider, '') <> $target COLLATE NOCASE;";
+        update.Parameters.AddWithValue("$target", targetProvider);
+        return update.ExecuteNonQuery();
+    }
+
+    private static void AlignDesktopCatalogDatabasesModelProvider(
+        WindowsClientAccountProjection projection,
+        string targetProvider,
+        bool forceReconcileReset)
+    {
+        foreach (var relativePath in DesktopCatalogDatabaseRelativePaths)
+        {
+            var catalogPath = Path.Combine(projection.DefaultCodexHome, relativePath);
+            if (!File.Exists(catalogPath))
+            {
+                continue;
+            }
+
+            try
+            {
+                EnsureSqliteProvider();
+                var builder = new SqliteConnectionStringBuilder
+                {
+                    DataSource = catalogPath,
+                    Mode = SqliteOpenMode.ReadWrite,
+                    Cache = SqliteCacheMode.Private,
+                    Pooling = false,
+                    DefaultTimeout = 3
+                };
+                using var connection = new SqliteConnection(builder.ToString());
+                connection.Open();
+                using (var busy = connection.CreateCommand())
+                {
+                    busy.CommandText = "PRAGMA busy_timeout = 3000;";
+                    busy.ExecuteNonQuery();
+                }
+
+                if (!SqliteTableExists(connection, "local_thread_catalog") ||
+                    !SqliteTableHasColumn(connection, transaction: null, "local_thread_catalog", "model_provider"))
+                {
+                    continue;
+                }
+
+                var hasHostsTable = SqliteTableExists(connection, "local_thread_catalog_hosts");
+                var hasMissingCandidate = SqliteTableHasColumn(
+                    connection,
+                    transaction: null,
+                    "local_thread_catalog",
+                    "missing_candidate");
+                var localHostFilter = hasHostsTable
+                    ? "(host_id = 'local' OR host_id IN (SELECT host_id FROM local_thread_catalog_hosts WHERE host_kind = 'local'))"
+                    : "host_id = 'local'";
+
+                long mismatchCount;
+                using (var inspect = connection.CreateCommand())
+                {
+                    inspect.CommandText =
+                        "SELECT COUNT(*) FROM local_thread_catalog " +
+                        $"WHERE {localHostFilter} AND (" +
+                        "COALESCE(model_provider, '') <> $target COLLATE NOCASE" +
+                        (hasMissingCandidate ? " OR COALESCE(missing_candidate, 0) <> 0" : "") +
+                        ");";
+                    inspect.Parameters.AddWithValue("$target", targetProvider);
+                    mismatchCount = Convert.ToInt64(inspect.ExecuteScalar());
+                }
+
+                if (mismatchCount == 0 && !forceReconcileReset)
+                {
+                    continue;
+                }
+
+                var backupDir = EnsureProjectionBackupDirectory(projection);
+                var backupPath = BackupSqliteDatabase(
+                    catalogPath,
+                    backupDir,
+                    "align-" + Path.GetFileName(catalogPath));
+                if (backupPath != null)
+                {
+                    projection.CatalogDatabaseBackups.Add((catalogPath, backupPath));
+                }
+
+                using var transaction = connection.BeginTransaction();
+                if (mismatchCount > 0)
+                {
+                    using var update = connection.CreateCommand();
+                    update.Transaction = transaction;
+                    update.CommandText =
+                        "UPDATE local_thread_catalog SET model_provider = $target" +
+                        (hasMissingCandidate ? ", missing_candidate = 0" : "") +
+                        $" WHERE {localHostFilter} AND (" +
+                        "COALESCE(model_provider, '') <> $target COLLATE NOCASE" +
+                        (hasMissingCandidate ? " OR COALESCE(missing_candidate, 0) <> 0" : "") +
+                        ");";
+                    update.Parameters.AddWithValue("$target", targetProvider);
+                    update.ExecuteNonQuery();
+                }
+
+                if (SqliteTableExists(connection, "local_thread_catalog_sync_state") &&
+                    SqliteTableHasColumn(
+                        connection,
+                        transaction,
+                        "local_thread_catalog_sync_state",
+                        "last_full_reconciled_at"))
+                {
+                    using var resetSync = connection.CreateCommand();
+                    resetSync.Transaction = transaction;
+                    resetSync.CommandText =
+                        $"UPDATE local_thread_catalog_sync_state SET last_full_reconciled_at = NULL WHERE {localHostFilter};";
+                    resetSync.ExecuteNonQuery();
+                }
+
+                if (SqliteTableExists(connection, "local_thread_catalog_scan_checkpoints"))
+                {
+                    using var clearCheckpoints = connection.CreateCommand();
+                    clearCheckpoints.Transaction = transaction;
+                    clearCheckpoints.CommandText =
+                        $"DELETE FROM local_thread_catalog_scan_checkpoints WHERE {localHostFilter};";
+                    clearCheckpoints.ExecuteNonQuery();
+                }
+
+                transaction.Commit();
+            }
+            catch (Exception ex) when (
+                ex is SqliteException or IOException or UnauthorizedAccessException or
+                InvalidOperationException)
+            {
+                ManagerLifecycleDiagnostics.WriteException(
+                    "desktop-catalog-provider-align-skipped",
+                    ex,
+                    $"database={catalogPath}");
+            }
+        }
+    }
+
     private static void RestoreDesktopProfileModelState(WindowsClientAccountProjection projection)
     {
-        RestoreSqliteDatabase(
-            Path.Combine(projection.DefaultCodexHome, "state_5.sqlite"),
-            projection.StateDatabaseBackupPath,
-            projection.StateDatabaseExisted);
-        RestoreFile(
-            Path.Combine(projection.DefaultCodexHome, "models_cache.json"),
-            projection.ModelCacheBackupPath,
-            projection.ModelCacheExisted);
+        if (!string.IsNullOrWhiteSpace(projection.StateDatabaseBackupPath) || !projection.StateDatabaseExisted)
+        {
+            RestoreSqliteDatabase(
+                Path.Combine(projection.DefaultCodexHome, "state_5.sqlite"),
+                projection.StateDatabaseBackupPath,
+                projection.StateDatabaseExisted);
+        }
+        if (!string.IsNullOrWhiteSpace(projection.SecondaryStateDatabaseBackupPath))
+        {
+            RestoreSqliteDatabase(
+                Path.Combine(projection.DefaultCodexHome, SecondaryStateDatabaseRelativePath),
+                projection.SecondaryStateDatabaseBackupPath,
+                projection.SecondaryStateDatabaseExisted);
+        }
+        foreach (var (targetPath, backupPath) in projection.CatalogDatabaseBackups)
+        {
+            RestoreSqliteDatabase(targetPath, backupPath, existedBefore: true);
+        }
+        if (!string.IsNullOrWhiteSpace(projection.ModelCacheBackupPath) || !projection.SharedCredentialsReused)
+        {
+            RestoreFile(
+                Path.Combine(projection.DefaultCodexHome, "models_cache.json"),
+                projection.ModelCacheBackupPath,
+                projection.ModelCacheExisted);
+        }
     }
 
     private static (string Model, string ReasoningEffort) GetAccountModelSettings(AccountRecord account)
@@ -8794,6 +9375,154 @@ public sealed partial class CodexCliService
                 {
                     throw new InvalidOperationException(
                         "HTTPS-only official threads did not migrate back to the managed provider.");
+                }
+            }
+
+            // Regression check for fresh relay installs: third-party / custom relay provider IDs,
+            // null/empty providers, sqlite\codex.db local_thread_catalog, and .codex-global-state.sqlite
+            // signed-out scope preferences must all align cleanly and restore on rollback.
+            using (var seedCustom = new SqliteConnection("Data Source=" + databasePath))
+            {
+                seedCustom.Open();
+                using var insertCustom = seedCustom.CreateCommand();
+                insertCustom.CommandText =
+                    "INSERT INTO threads VALUES ('three', 'sub2api_custom', 'gpt-5.4', 'high');" +
+                    "INSERT INTO threads VALUES ('four', '', 'gpt-5.4', 'high');";
+                insertCustom.ExecuteNonQuery();
+            }
+
+            var sqliteSubdir = Path.Combine(root, "sqlite");
+            Directory.CreateDirectory(sqliteSubdir);
+            var prodCatalogPath = Path.Combine(sqliteSubdir, "codex.db");
+            using (var seedCatalog = new SqliteConnection("Data Source=" + prodCatalogPath))
+            {
+                seedCatalog.Open();
+                using var createCat = seedCatalog.CreateCommand();
+                createCat.CommandText = """
+                    CREATE TABLE local_thread_catalog_hosts (host_id TEXT PRIMARY KEY, host_kind TEXT NOT NULL);
+                    INSERT INTO local_thread_catalog_hosts VALUES ('local', 'local'), ('cloud-1', 'chatgpt');
+                    CREATE TABLE local_thread_catalog (
+                        host_id TEXT NOT NULL,
+                        thread_id TEXT NOT NULL,
+                        model_provider TEXT,
+                        missing_candidate INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY (host_id, thread_id)
+                    );
+                    INSERT INTO local_thread_catalog VALUES
+                        ('local', 'one', 'openai', 1),
+                        ('local', 'three', 'sub2api_custom', 0),
+                        ('cloud-1', 'cloud-thread', 'openai', 0);
+                    CREATE TABLE local_thread_catalog_sync_state (
+                        host_id TEXT PRIMARY KEY,
+                        last_full_reconciled_at INTEGER
+                    );
+                    INSERT INTO local_thread_catalog_sync_state VALUES ('local', 1796000000), ('cloud-1', 1796000000);
+                    """;
+                createCat.ExecuteNonQuery();
+            }
+
+            var globalSqlitePath = Path.Combine(root, GlobalStateSqliteFileName);
+            using (var seedGlobalSqlite = new SqliteConnection("Data Source=" + globalSqlitePath))
+            {
+                seedGlobalSqlite.Open();
+                using var createGs = seedGlobalSqlite.CreateCommand();
+                createGs.CommandText = """
+                    CREATE TABLE settings (
+                        scope TEXT NOT NULL,
+                        key TEXT NOT NULL,
+                        value TEXT NOT NULL,
+                        PRIMARY KEY (scope, key)
+                    ) WITHOUT ROWID;
+                    INSERT INTO settings VALUES ('electron-owner-atoms:signed-out', 'flat-project-sidebar-preferences-v1', '{"mode":"project","initialized":true}');
+                    INSERT INTO settings VALUES ('electron-owner-atoms:signed-out', 'sidebar-collapsed-sections-v1', '{"chats":true,"threads":true,"cloud":false}');
+                    """;
+                createGs.ExecuteNonQuery();
+            }
+
+            var relayInstallBackup = Path.Combine(root, "relay-install-backups");
+            Directory.CreateDirectory(relayInstallBackup);
+            var relayProjection = new WindowsClientAccountProjection
+            {
+                DefaultCodexHome = root,
+                BackupDirectory = relayInstallBackup
+            };
+            var relayAccount = new AccountRecord
+            {
+                AuthKind = AccountAuthKind.CompatibleApi,
+                ApiBaseUrl = "https://relay.example.invalid/v1",
+                ApiModel = "gpt-5.4"
+            };
+            NormalizeDesktopSidebarState(relayProjection);
+            AlignDesktopProfileModelState(relayAccount, relayProjection);
+
+            using (var verifyCustom = new SqliteConnection("Data Source=" + databasePath))
+            {
+                verifyCustom.Open();
+                using var cmd = verifyCustom.CreateCommand();
+                cmd.CommandText = "SELECT COUNT(*) FROM threads WHERE model_provider = $provider;";
+                cmd.Parameters.AddWithValue("$provider", AccountStore.CompatibleApiProviderId);
+                if (Convert.ToInt32(cmd.ExecuteScalar()) != 4 || relayProjection.ThreadRowsUpdated != 2)
+                {
+                    throw new InvalidOperationException("Custom third-party relay provider threads failed to migrate to codex_account_manager.");
+                }
+            }
+
+            using (var verifyCatalog = new SqliteConnection("Data Source=" + prodCatalogPath))
+            {
+                verifyCatalog.Open();
+                using var cmd = verifyCatalog.CreateCommand();
+                cmd.CommandText =
+                    "SELECT COUNT(*) FROM local_thread_catalog " +
+                    "WHERE host_id = 'local' AND model_provider = $provider AND missing_candidate = 0;";
+                cmd.Parameters.AddWithValue("$provider", AccountStore.CompatibleApiProviderId);
+                if (Convert.ToInt32(cmd.ExecuteScalar()) != 2)
+                {
+                    throw new InvalidOperationException("sqlite/codex.db local_thread_catalog was not aligned for relay account.");
+                }
+
+                using var cloudCmd = verifyCatalog.CreateCommand();
+                cloudCmd.CommandText = "SELECT model_provider FROM local_thread_catalog WHERE host_id = 'cloud-1';";
+                if (Convert.ToString(cloudCmd.ExecuteScalar()) != "openai")
+                {
+                    throw new InvalidOperationException("Cloud host catalog row must remain untouched.");
+                }
+
+                using var syncCmd = verifyCatalog.CreateCommand();
+                syncCmd.CommandText = "SELECT last_full_reconciled_at FROM local_thread_catalog_sync_state WHERE host_id = 'local';";
+                if (syncCmd.ExecuteScalar() is not DBNull and not null)
+                {
+                    throw new InvalidOperationException("local_thread_catalog_sync_state watermark was not reset.");
+                }
+            }
+
+            using (var verifyGlobalSqlite = new SqliteConnection("Data Source=" + globalSqlitePath))
+            {
+                verifyGlobalSqlite.Open();
+                using var prefsCmd = verifyGlobalSqlite.CreateCommand();
+                prefsCmd.CommandText = "SELECT value FROM settings WHERE scope = 'electron-owner-atoms:signed-out' AND key = 'flat-project-sidebar-preferences-v1';";
+                var prefsObj = JsonNode.Parse(Convert.ToString(prefsCmd.ExecuteScalar())!)!.AsObject();
+                using var colCmd = verifyGlobalSqlite.CreateCommand();
+                colCmd.CommandText = "SELECT value FROM settings WHERE scope = 'electron-owner-atoms:signed-out' AND key = 'sidebar-collapsed-sections-v1';";
+                var colObj = JsonNode.Parse(Convert.ToString(colCmd.ExecuteScalar())!)!.AsObject();
+                if (prefsObj["mode"]?.GetValue<string>() != "list" ||
+                    colObj["chats"]?.GetValue<bool>() != false ||
+                    colObj["threads"]?.GetValue<bool>() != false)
+                {
+                    throw new InvalidOperationException(".codex-global-state.sqlite signed-out sidebar visibility was not normalized.");
+                }
+            }
+
+            RestoreDesktopProfileModelState(relayProjection);
+            RestoreDesktopSidebarState(relayProjection);
+            using (var verifyRestoredGs = new SqliteConnection("Data Source=" + globalSqlitePath))
+            {
+                verifyRestoredGs.Open();
+                using var prefsCmd = verifyRestoredGs.CreateCommand();
+                prefsCmd.CommandText = "SELECT value FROM settings WHERE scope = 'electron-owner-atoms:signed-out' AND key = 'flat-project-sidebar-preferences-v1';";
+                var prefsObj = JsonNode.Parse(Convert.ToString(prefsCmd.ExecuteScalar())!)!.AsObject();
+                if (prefsObj["mode"]?.GetValue<string>() != "project")
+                {
+                    throw new InvalidOperationException(".codex-global-state.sqlite backup was not restored on rollback.");
                 }
             }
 
@@ -14821,7 +15550,10 @@ public sealed partial class CodexCliService
         return backupPath;
     }
 
-    private static string? BackupSqliteDatabase(string path, string backupDirectory)
+    private static string? BackupSqliteDatabase(
+        string path,
+        string backupDirectory,
+        string? backupFileName = null)
     {
         if (!File.Exists(path))
         {
@@ -14829,7 +15561,11 @@ public sealed partial class CodexCliService
         }
 
         EnsureSqliteProvider();
-        var backupPath = Path.Combine(backupDirectory, Path.GetFileName(path));
+        Directory.CreateDirectory(backupDirectory);
+        var fileName = string.IsNullOrWhiteSpace(backupFileName)
+            ? Path.GetFileName(path)
+            : backupFileName;
+        var backupPath = Path.Combine(backupDirectory, fileName);
         if (File.Exists(backupPath))
         {
             File.Delete(backupPath);
@@ -16530,7 +17266,7 @@ public sealed class WindowsClientAccountProjection
     public LoginStatus Status { get; init; } = new();
     public string DefaultCodexHome { get; init; } = "";
     public string AccountCodexHome { get; init; } = "";
-    public string BackupDirectory { get; init; } = "";
+    public string BackupDirectory { get; set; } = "";
     public string? AuthBackupPath { get; init; }
     public string? CockpitAuthBackupPath { get; init; }
     public string? ConfigBackupPath { get; init; }
@@ -16555,11 +17291,17 @@ public sealed class WindowsClientAccountProjection
     public string? GlobalStatePath { get; set; }
     public string? GlobalStateBackupPath { get; set; }
     public bool GlobalStateExisted { get; set; }
+    public string? GlobalStateSqlitePath { get; set; }
+    public string? GlobalStateSqliteBackupPath { get; set; }
+    public bool GlobalStateSqliteExisted { get; set; }
     public bool SidebarStateWasNormalized { get; set; }
     public string? StateDatabaseBackupPath { get; set; }
+    public string? SecondaryStateDatabaseBackupPath { get; set; }
     public string? ModelCacheBackupPath { get; set; }
     public bool StateDatabaseExisted { get; set; }
+    public bool SecondaryStateDatabaseExisted { get; set; }
     public bool ModelCacheExisted { get; set; }
+    public List<(string TargetPath, string BackupPath)> CatalogDatabaseBackups { get; } = [];
     public int ThreadRowsUpdated { get; set; }
     public string? ProjectConfigPath { get; set; }
     public string? ProjectConfigBackupPath { get; set; }

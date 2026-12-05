@@ -263,9 +263,9 @@ jobs:
           body: |
             自动构建版本 `${{ env.CAM_VERSION }}`。
 
-            Windows 2.4.19（紧凑卡片布局恢复与满载快重试增强版）：沿用 2.4.17 轻量单文件压缩、固实 Zstd 离线包与免重下 CLI 自动更新机制（内置 Codex CLI 0.163.0）；恢复 2.4.17 紧凑克制的账号切换、额度显示、状态与凭据、账号轮换及代理工作区卡片尺寸与 900px 单行横向布局断点，修复高分屏下账号卡片纵向占满工作区的问题，同时保留圆角输入外壳、深色自绘表格、搜索一键清空与单实例平滑唤醒等交互优化；在 Windows 本地网关、「账号轮换」汇总卡片与「系统配置」页面新增可选的「满载快重试（Capacity Relay）」功能，对首包输出前的 HTTP / SSE 上游容量过载自动执行 0.3–1.2s 毫秒级快重试且不误封 60 秒账号冷却，并将透传或流中途过载的 Retry-After 封顶为 1s。
+            Windows 2.4.20（中转站历史聊天记录与新版 Codex 侧边栏状态完整保留修复版）：沿用 2.4.17 轻量单文件压缩、固实 Zstd 离线包与免重下 CLI 自动更新机制（内置 Codex CLI 0.163.0）；彻底修复首次安装管理器并登录兼容 API 中转站后本地历史聊天记录与自定义目录隐藏不可见的问题：将 state_5.sqlite（含任意第三方中转站自定义 model_provider）与新版桌面端 sqlite/codex.db 物化目录全量无损对齐至当前活跃账号并重置增量对账水位线，完整适配 Codex Desktop 26.1201+ 的 .codex-global-state.sqlite 与 electron-owner-atoms:signed-out 作用域（自动将安装前官方账号的自定义文件夹与对话归类同步至中转站 __local__ 桶，并统一展开侧边栏时间序列表避免被默认项目分组隐藏），补齐 CLI 启动及配置复用重启路径的历史对齐，并在管理器聊天记录查询中显式携带 modelProviders=[] 跨全源聚合；保留 2.4.19 紧凑卡片布局与满载快重试（Capacity Relay）功能。
 
-            macOS 同步升级至 2.4.19，保持双端发布版本元数据一致（满载快重试与紧凑卡片布局调整仅适用于 Windows 端）；使用 macOS 26 Apple Silicon 构建并执行原生安装测试。详细说明见仓库 docs/release-2.4.19.md。
+            macOS 同步升级至 2.4.20，保持双端发布版本元数据一致；使用 macOS 26 Apple Silicon 构建并执行原生安装测试。详细说明见仓库 docs/release-2.4.20.md。
           prerelease: true
           make_latest: false
           files: |
