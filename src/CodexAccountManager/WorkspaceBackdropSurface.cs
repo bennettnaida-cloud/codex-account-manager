@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Reflection;
 using System.Runtime.InteropServices;
 
 namespace CodexAccountManager;
@@ -17,19 +19,40 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
 {
     private const int StarfieldSeed = 0x51C0A719;
     private const int MeteorTrailSegmentCount = 10;
+    private const int MeteorFrameIntervalMilliseconds = 33;
+    private static readonly MethodInfo? ControlGetStyleMethod = typeof(Control).GetMethod(
+        "GetStyle",
+        BindingFlags.Instance | BindingFlags.NonPublic,
+        [typeof(ControlStyles)]);
+    private static readonly MethodInfo? ControlSetStyleMethod = typeof(Control).GetMethod(
+        "SetStyle",
+        BindingFlags.Instance | BindingFlags.NonPublic,
+        [typeof(ControlStyles), typeof(bool)]);
+
+    private Bitmap? _staticBackdropCache;
     private Bitmap? _backdropCache;
     private Size _cacheSize;
     private int _cacheDpi;
     private ThemeMode _resolvedThemeMode = ThemeMode.Light;
     private int _cachePaletteHash;
     private ThemePalette? _palette;
+    private readonly System.Windows.Forms.Timer _meteorAnimationTimer;
+    private readonly Stopwatch _meteorClock = new();
+    private readonly List<Rectangle> _prevMeteorRects = [];
+    private readonly List<Rectangle> _currMeteorRects = [];
+    private readonly List<Rectangle> _dirtyMeteorRects = [];
+    private Form? _attachedHostForm;
 
     /// <summary>
     /// Dark themes (`深海夜色`, `星云夜色`) use a deep cosmic starry-sky canvas;
     /// light themes (`极光浅色`, `青瓷浅色`) use a bright, airy daylight-luminous pastel aurora canvas.
     /// </summary>
     public static bool UsesDarkCosmicBackdrop(ThemeMode mode) =>
-        mode is ThemeMode.Dark or ThemeMode.NebulaDark;
+        mode is ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark;
+
+    private static bool UsesAnimatedAmethystMeteors(ThemeMode mode) =>
+        (mode == ThemeMode.AmethystDark && AmethystThemeArtwork.AssetsAvailable()) ||
+        (mode == ThemeMode.AmethystLight && AmethystThemeArtwork.LightAssetsAvailable());
 
     public WorkspaceBackdropPanel()
     {
@@ -40,6 +63,11 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
             ControlStyles.UserPaint,
             true);
         UpdateStyles();
+        _meteorAnimationTimer = new System.Windows.Forms.Timer
+        {
+            Interval = MeteorFrameIntervalMilliseconds
+        };
+        _meteorAnimationTimer.Tick += HandleMeteorAnimationTick;
     }
 
     public void SetTheme(ThemeMode resolvedThemeMode, ThemePalette palette)
@@ -60,6 +88,7 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
         _palette = palette;
         BackColor = cosmicBase;
         ReleaseBackdropCache();
+        UpdateMeteorAnimationState();
         if (IsHandleCreated && !IsDisposed)
         {
             Invalidate(invalidateChildren: true);
@@ -68,8 +97,13 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
 
     public void ReleaseBackdropCache()
     {
+        _staticBackdropCache?.Dispose();
+        _staticBackdropCache = null;
         _backdropCache?.Dispose();
         _backdropCache = null;
+        _prevMeteorRects.Clear();
+        _currMeteorRects.Clear();
+        _dirtyMeteorRects.Clear();
         _cacheSize = Size.Empty;
         _cacheDpi = 0;
         _cachePaletteHash = 0;
@@ -157,8 +191,6 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
             graphics.CompositingMode = CompositingMode.SourceCopy;
             try
             {
-                using var attrs = new ImageAttributes();
-                attrs.SetWrapMode(WrapMode.TileFlipXY);
                 graphics.DrawImage(
                     cache,
                     dstRect,
@@ -166,8 +198,7 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
                     clampedSrc.Y,
                     clampedSrc.Width,
                     clampedSrc.Height,
-                    GraphicsUnit.Pixel,
-                    attrs);
+                    GraphicsUnit.Pixel);
             }
             finally
             {
@@ -181,6 +212,33 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
         return true;
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        AttachHostForm();
+        UpdateMeteorAnimationState();
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        StopMeteorAnimation();
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void OnParentChanged(EventArgs e)
+    {
+        base.OnParentChanged(e);
+        AttachHostForm();
+        UpdateMeteorAnimationState();
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        AttachHostForm();
+        UpdateMeteorAnimationState();
+    }
+
     protected override void OnSizeChanged(EventArgs e)
     {
         base.OnSizeChanged(e);
@@ -192,6 +250,7 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
                 Invalidate(invalidateChildren: true);
             }
         }
+        UpdateMeteorAnimationState();
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs e)
@@ -234,8 +293,6 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
         e.Graphics.CompositingMode = CompositingMode.SourceCopy;
         try
         {
-            using var attrs = new ImageAttributes();
-            attrs.SetWrapMode(WrapMode.TileFlipXY);
             e.Graphics.DrawImage(
                 cache,
                 clip,
@@ -243,8 +300,7 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
                 clip.Y,
                 clip.Width,
                 clip.Height,
-                GraphicsUnit.Pixel,
-                attrs);
+                GraphicsUnit.Pixel);
         }
         finally
         {
@@ -259,6 +315,10 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
     {
         if (disposing)
         {
+            StopMeteorAnimation();
+            DetachHostForm();
+            _meteorAnimationTimer.Tick -= HandleMeteorAnimationTick;
+            _meteorAnimationTimer.Dispose();
             ReleaseBackdropCache();
         }
         base.Dispose(disposing);
@@ -309,22 +369,371 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
         }
 
         ReleaseBackdropCache();
+        var dpiScale = Math.Max(1F, DeviceDpi / 96F);
+        var resolution = DeviceDpi > 0 ? DeviceDpi : 96F;
+        if (UsesAnimatedAmethystMeteors(_resolvedThemeMode))
+        {
+            var staticBitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+            staticBitmap.SetResolution(resolution, resolution);
+            using (var staticGraphics = Graphics.FromImage(staticBitmap))
+            {
+                staticGraphics.SmoothingMode = SmoothingMode.AntiAlias;
+                staticGraphics.CompositingMode = CompositingMode.SourceOver;
+                staticGraphics.CompositingQuality = CompositingQuality.HighQuality;
+                staticGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                RenderBackdrop(staticGraphics, new RectangleF(0F, 0F, size.Width, size.Height), _resolvedThemeMode, palette, dpiScale);
+            }
+
+            var compositeBitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+            compositeBitmap.SetResolution(resolution, resolution);
+            if (!_meteorClock.IsRunning && CanAnimateMeteors())
+            {
+                _meteorClock.Start();
+            }
+
+            using (var compositeGraphics = Graphics.FromImage(compositeBitmap))
+            {
+                compositeGraphics.SmoothingMode = SmoothingMode.None;
+                compositeGraphics.PixelOffsetMode = PixelOffsetMode.None;
+                compositeGraphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+                compositeGraphics.CompositingMode = CompositingMode.SourceCopy;
+                compositeGraphics.DrawImage(
+                    staticBitmap,
+                    new Rectangle(0, 0, size.Width, size.Height),
+                    0,
+                    0,
+                    size.Width,
+                    size.Height,
+                    GraphicsUnit.Pixel);
+
+                AmethystThemeArtwork.RenderAnimatedMeteors(
+                    compositeGraphics,
+                    new RectangleF(0F, 0F, size.Width, size.Height),
+                    dpiScale,
+                    (float)_meteorClock.Elapsed.TotalSeconds,
+                    _resolvedThemeMode == ThemeMode.AmethystLight,
+                    _prevMeteorRects);
+            }
+
+            _staticBackdropCache = staticBitmap;
+            _backdropCache = compositeBitmap;
+            _cacheSize = size;
+            _cacheDpi = DeviceDpi;
+            _cachePaletteHash = paletteHash;
+            UpdateMeteorAnimationState();
+            return compositeBitmap;
+        }
+
         var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
-        bitmap.SetResolution(DeviceDpi > 0 ? DeviceDpi : 96F, DeviceDpi > 0 ? DeviceDpi : 96F);
+        bitmap.SetResolution(resolution, resolution);
         using (var graphics = Graphics.FromImage(bitmap))
         {
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.CompositingMode = CompositingMode.SourceOver;
             graphics.CompositingQuality = CompositingQuality.HighQuality;
             graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            RenderBackdrop(graphics, new RectangleF(0F, 0F, size.Width, size.Height), _resolvedThemeMode, palette, Math.Max(1F, DeviceDpi / 96F));
+            RenderBackdrop(graphics, new RectangleF(0F, 0F, size.Width, size.Height), _resolvedThemeMode, palette, dpiScale);
         }
 
         _backdropCache = bitmap;
         _cacheSize = size;
         _cacheDpi = DeviceDpi;
         _cachePaletteHash = paletteHash;
+        UpdateMeteorAnimationState();
         return bitmap;
+    }
+
+    private void AttachHostForm()
+    {
+        var host = FindForm();
+        if (ReferenceEquals(host, _attachedHostForm))
+        {
+            return;
+        }
+
+        DetachHostForm();
+        _attachedHostForm = host;
+        if (_attachedHostForm == null)
+        {
+            return;
+        }
+
+        _attachedHostForm.Shown += HandleHostFormStateChanged;
+        _attachedHostForm.Resize += HandleHostFormStateChanged;
+        _attachedHostForm.VisibleChanged += HandleHostFormStateChanged;
+        _attachedHostForm.FormClosed += HandleHostFormClosed;
+    }
+
+    private void DetachHostForm()
+    {
+        if (_attachedHostForm == null)
+        {
+            return;
+        }
+
+        _attachedHostForm.Shown -= HandleHostFormStateChanged;
+        _attachedHostForm.Resize -= HandleHostFormStateChanged;
+        _attachedHostForm.VisibleChanged -= HandleHostFormStateChanged;
+        _attachedHostForm.FormClosed -= HandleHostFormClosed;
+        _attachedHostForm = null;
+    }
+
+    private void HandleHostFormStateChanged(object? sender, EventArgs e) =>
+        UpdateMeteorAnimationState();
+
+    private void HandleHostFormClosed(object? sender, FormClosedEventArgs e)
+    {
+        StopMeteorAnimation();
+        DetachHostForm();
+    }
+
+    private bool CanAnimateMeteors()
+    {
+        if (!UsesAnimatedAmethystMeteors(_resolvedThemeMode) ||
+            IsDisposed ||
+            Disposing ||
+            !IsHandleCreated ||
+            !Visible ||
+            ClientSize.Width <= 2 ||
+            ClientSize.Height <= 2)
+        {
+            return false;
+        }
+
+        var host = _attachedHostForm ?? FindForm();
+        return host is
+        {
+            IsDisposed: false,
+            Visible: true,
+            WindowState: not FormWindowState.Minimized
+        };
+    }
+
+    private void UpdateMeteorAnimationState()
+    {
+        if (CanAnimateMeteors())
+        {
+            if (!_meteorClock.IsRunning)
+            {
+                _meteorClock.Start();
+            }
+            if (!_meteorAnimationTimer.Enabled)
+            {
+                _meteorAnimationTimer.Start();
+            }
+            return;
+        }
+
+        StopMeteorAnimation();
+    }
+
+    private void StopMeteorAnimation()
+    {
+        if (_meteorAnimationTimer.Enabled)
+        {
+            _meteorAnimationTimer.Stop();
+        }
+        if (_meteorClock.IsRunning)
+        {
+            _meteorClock.Stop();
+        }
+    }
+
+    private void HandleMeteorAnimationTick(object? sender, EventArgs e)
+    {
+        if (!CanAnimateMeteors())
+        {
+            UpdateMeteorAnimationState();
+            return;
+        }
+
+        if (_staticBackdropCache == null ||
+            _backdropCache == null ||
+            _cacheSize != ClientSize)
+        {
+            _ = EnsureBackdropCache();
+            return;
+        }
+
+        var scrollingActive = HasScrollingDescendant(this);
+
+        var cacheBounds = new Rectangle(0, 0, _backdropCache.Width, _backdropCache.Height);
+        var dpiScale = Math.Max(1F, DeviceDpi / 96F);
+        using (var graphics = Graphics.FromImage(_backdropCache))
+        {
+            graphics.SmoothingMode = SmoothingMode.None;
+            graphics.PixelOffsetMode = PixelOffsetMode.None;
+            graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+            graphics.CompositingMode = CompositingMode.SourceCopy;
+            foreach (var previous in _prevMeteorRects)
+            {
+                var restore = Rectangle.Intersect(previous, cacheBounds);
+                if (restore.Width > 0 && restore.Height > 0)
+                {
+                    graphics.DrawImage(
+                        _staticBackdropCache,
+                        restore,
+                        restore.X,
+                        restore.Y,
+                        restore.Width,
+                        restore.Height,
+                        GraphicsUnit.Pixel);
+                }
+            }
+
+            AmethystThemeArtwork.RenderAnimatedMeteors(
+                graphics,
+                new RectangleF(0F, 0F, _backdropCache.Width, _backdropCache.Height),
+                dpiScale,
+                (float)_meteorClock.Elapsed.TotalSeconds,
+                _resolvedThemeMode == ThemeMode.AmethystLight,
+                _currMeteorRects);
+        }
+
+        _dirtyMeteorRects.Clear();
+        foreach (var prev in _prevMeteorRects)
+        {
+            AddCoalescedDirtyRect(_dirtyMeteorRects, prev);
+        }
+        foreach (var curr in _currMeteorRects)
+        {
+            AddCoalescedDirtyRect(_dirtyMeteorRects, curr);
+        }
+
+        _prevMeteorRects.Clear();
+        _prevMeteorRects.AddRange(_currMeteorRects);
+
+        if (scrollingActive)
+        {
+            return;
+        }
+
+        foreach (var dirty in _dirtyMeteorRects)
+        {
+            InvalidateBackdropRegion(dirty);
+        }
+    }
+
+    private static void AddCoalescedDirtyRect(List<Rectangle> rects, Rectangle candidate)
+    {
+        if (candidate.Width <= 0 || candidate.Height <= 0)
+        {
+            return;
+        }
+
+        for (var i = 0; i < rects.Count; i++)
+        {
+            var existing = rects[i];
+            var expanded = existing;
+            expanded.Inflate(4, 4);
+            if (expanded.IntersectsWith(candidate))
+            {
+                rects[i] = Rectangle.Union(existing, candidate);
+                return;
+            }
+        }
+
+        rects.Add(candidate);
+    }
+
+    private static bool HasScrollingDescendant(Control parent)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            if (!child.Visible || child.IsDisposed)
+            {
+                continue;
+            }
+
+            if (child is BufferedFlowLayoutPanel { IsScrollInProgress: true })
+            {
+                return true;
+            }
+
+            if (child.HasChildren && HasScrollingDescendant(child))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void InvalidateBackdropRegion(Rectangle surfaceDirtyRect)
+    {
+        var rootClip = Rectangle.Intersect(surfaceDirtyRect, ClientRectangle);
+        if (rootClip.Width <= 0 || rootClip.Height <= 0)
+        {
+            return;
+        }
+
+        Invalidate(rootClip, invalidateChildren: false);
+        InvalidateIntersectingDescendants(this, rootClip);
+    }
+
+    private static void InvalidateIntersectingDescendants(Control parent, Rectangle parentClip)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            if (child.IsDisposed || !child.Visible || !child.IsHandleCreated)
+            {
+                continue;
+            }
+
+            if (ShouldSkipMeteorInvalidation(child))
+            {
+                continue;
+            }
+
+            var childClip = Rectangle.Intersect(
+                new Rectangle(
+                    parentClip.X - child.Left,
+                    parentClip.Y - child.Top,
+                    parentClip.Width,
+                    parentClip.Height),
+                child.ClientRectangle);
+            if (childClip.Width <= 0 || childClip.Height <= 0)
+            {
+                continue;
+            }
+
+            if (child.GetType() == typeof(Label))
+            {
+                EnsureSmoothLabelPaint(child);
+            }
+
+            child.Invalidate(childClip, invalidateChildren: false);
+            if (child.HasChildren)
+            {
+                InvalidateIntersectingDescendants(child, childClip);
+            }
+        }
+    }
+
+    private static bool ShouldSkipMeteorInvalidation(Control control) =>
+        control is ModernInputShell or
+            TextBoxBase or
+            ComboBox or
+            DataGridView or
+            ListBox or
+            ListView or
+            ScrollBar;
+
+    private static void EnsureSmoothLabelPaint(Control label)
+    {
+        try
+        {
+            if (ControlGetStyleMethod?.Invoke(label, [ControlStyles.AllPaintingInWmPaint]) is false)
+            {
+                _ = ControlSetStyleMethod?.Invoke(
+                    label,
+                    [ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true]);
+            }
+        }
+        catch
+        {
+            // Optional smoothing hint only.
+        }
     }
 
     private static int ComputePaletteHash(ThemePalette palette) =>
@@ -344,6 +753,26 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
         ThemePalette? palette,
         float dpiScale)
     {
+        if (themeMode == ThemeMode.PureWhite)
+        {
+            RenderPureWhiteBackdrop(graphics, bounds, palette);
+            return;
+        }
+
+        if (themeMode == ThemeMode.AmethystDark && AmethystThemeArtwork.AssetsAvailable())
+        {
+            // 紫晶星环 mirrors the team console artwork instead of the procedural cosmic canvas.
+            AmethystThemeArtwork.Render(graphics, bounds, dpiScale);
+            return;
+        }
+
+        if (themeMode == ThemeMode.AmethystLight && AmethystThemeArtwork.LightAssetsAvailable())
+        {
+            // 紫晶浅色 mirrors the team console daytime amethyst artwork.
+            AmethystThemeArtwork.RenderLight(graphics, bounds, dpiScale);
+            return;
+        }
+
         var spec = ResolveBackdropSpec(themeMode, palette);
         if (spec.IsCalmLightCanvas)
         {
@@ -1509,10 +1938,57 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
     private static int ScaleAlpha(float intensity, int alpha) =>
         Math.Clamp((int)MathF.Round(Math.Clamp(intensity, 0F, 1F) * alpha), 0, 255);
 
+    private static void RenderPureWhiteBackdrop(Graphics graphics, RectangleF bounds, ThemePalette? palette)
+    {
+        var topColor = Color.FromArgb(250, 251, 252);
+        var bottomColor = palette?.FormBackColor ?? Color.FromArgb(246, 247, 249);
+        using var brush = new LinearGradientBrush(
+            new PointF(bounds.Left, bounds.Top),
+            new PointF(bounds.Left, bounds.Bottom),
+            topColor,
+            bottomColor);
+        graphics.FillRectangle(brush, bounds);
+    }
+
     private static BackdropSpec ResolveBackdropSpec(ThemeMode mode, ThemePalette? palette)
     {
         return mode switch
         {
+            ThemeMode.PureWhite => new BackdropSpec(
+                IsCalmLightCanvas: true,
+                // 简约纯白 (Minimalist Pure White): clean, distraction-free bright neutral canvas.
+                GradientStops:
+                [
+                    Color.FromArgb(250, 251, 252),
+                    Color.FromArgb(248, 249, 251),
+                    Color.FromArgb(246, 247, 249),
+                    Color.FromArgb(245, 246, 248)
+                ],
+                MilkyWayOuter: Color.FromArgb(245, 246, 248),
+                MilkyWayCore: Color.FromArgb(248, 249, 251),
+                BloomPrimary: Color.FromArgb(246, 247, 249),
+                BloomSecondary: Color.FromArgb(248, 249, 251),
+                BloomTertiary: Color.FromArgb(245, 246, 248),
+                BloomHighlight: Color.White,
+                TopRightBloomAlpha: 0,
+                MidRightBloomAlpha: 0,
+                BottomLeftBloomAlpha: 0,
+                BottomRightBloomAlpha: 0,
+                HeaderNebulaAlpha: 0,
+                RibbonPrimary: Color.White,
+                RibbonSecondary: Color.White,
+                RibbonTertiary: Color.White,
+                OrbitPrimary: Color.FromArgb(228, 231, 236),
+                OrbitSecondary: Color.FromArgb(228, 231, 236),
+                StarPrimary: Color.FromArgb(228, 231, 236),
+                StarSecondary: Color.FromArgb(228, 231, 236),
+                StarHighlight: Color.White,
+                StarWarm: Color.White,
+                StarNeutral: Color.White,
+                MeteorCyan: Color.White,
+                MeteorViolet: Color.White,
+                MeteorRose: Color.White),
+
             ThemeMode.Dark => new BackdropSpec(
                 IsCalmLightCanvas: false,
                 // 深海夜色 (Deep Sea Cosmic Night): abyssal ocean-indigo cosmos + cyan-sapphire aurora.
@@ -1547,6 +2023,76 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
                 MeteorCyan: Color.FromArgb(92, 232, 255),
                 MeteorViolet: Color.FromArgb(174, 146, 255),
                 MeteorRose: Color.FromArgb(124, 220, 255)),
+
+            ThemeMode.AmethystLight => new BackdropSpec(
+                IsCalmLightCanvas: true,
+                GradientStops:
+                [
+                    Color.FromArgb(196, 206, 248),
+                    Color.FromArgb(214, 209, 248),
+                    Color.FromArgb(228, 220, 248),
+                    Color.FromArgb(236, 224, 248)
+                ],
+                MilkyWayOuter: Color.FromArgb(214, 204, 248),
+                MilkyWayCore: Color.FromArgb(196, 181, 253),
+                BloomPrimary: Color.FromArgb(167, 139, 250),
+                BloomSecondary: Color.FromArgb(196, 181, 253),
+                BloomTertiary: Color.FromArgb(139, 92, 246),
+                BloomHighlight: Color.FromArgb(221, 214, 254),
+                TopRightBloomAlpha: 42,
+                MidRightBloomAlpha: 28,
+                BottomLeftBloomAlpha: 18,
+                BottomRightBloomAlpha: 24,
+                HeaderNebulaAlpha: 36,
+                RibbonPrimary: Color.FromArgb(196, 181, 253),
+                RibbonSecondary: Color.FromArgb(167, 139, 250),
+                RibbonTertiary: Color.FromArgb(221, 214, 254),
+                OrbitPrimary: Color.FromArgb(139, 92, 246),
+                OrbitSecondary: Color.FromArgb(167, 139, 250),
+                StarPrimary: Color.FromArgb(124, 58, 237),
+                StarSecondary: Color.FromArgb(139, 92, 246),
+                StarHighlight: Color.FromArgb(167, 139, 250),
+                StarWarm: Color.FromArgb(196, 181, 253),
+                StarNeutral: Color.FromArgb(148, 132, 218),
+                MeteorCyan: Color.FromArgb(139, 92, 246),
+                MeteorViolet: Color.FromArgb(124, 58, 237),
+                MeteorRose: Color.FromArgb(167, 139, 250)),
+
+            ThemeMode.AmethystDark => new BackdropSpec(
+                IsCalmLightCanvas: false,
+                // 紫晶星环 (Amethyst Orbit): restrained ink-violet cosmos, soft amethyst / periwinkle
+                // nebula pocket in the upper right, lavender stars and a richer meteor shower. No pink.
+                GradientStops:
+                [
+                    Color.FromArgb(11, 10, 18),
+                    Color.FromArgb(13, 11, 27),
+                    Color.FromArgb(19, 15, 42),
+                    Color.FromArgb(25, 18, 54)
+                ],
+                MilkyWayOuter: Color.FromArgb(62, 50, 128),
+                MilkyWayCore: Color.FromArgb(100, 90, 170),
+                BloomPrimary: Color.FromArgb(139, 92, 246),
+                BloomSecondary: Color.FromArgb(109, 107, 255),
+                BloomTertiary: Color.FromArgb(91, 75, 219),
+                BloomHighlight: Color.FromArgb(196, 181, 253),
+                TopRightBloomAlpha: 70,
+                MidRightBloomAlpha: 30,
+                BottomLeftBloomAlpha: 16,
+                BottomRightBloomAlpha: 22,
+                HeaderNebulaAlpha: 54,
+                RibbonPrimary: Color.FromArgb(100, 84, 176),
+                RibbonSecondary: Color.FromArgb(80, 88, 176),
+                RibbonTertiary: Color.FromArgb(124, 116, 190),
+                OrbitPrimary: Color.FromArgb(196, 181, 253),
+                OrbitSecondary: Color.FromArgb(167, 139, 250),
+                StarPrimary: Color.FromArgb(221, 214, 254),
+                StarSecondary: Color.FromArgb(196, 181, 253),
+                StarHighlight: Color.FromArgb(233, 228, 255),
+                StarWarm: Color.FromArgb(255, 238, 214),
+                StarNeutral: Color.FromArgb(246, 245, 255),
+                MeteorCyan: Color.FromArgb(214, 206, 255),
+                MeteorViolet: Color.FromArgb(176, 150, 255),
+                MeteorRose: Color.FromArgb(150, 160, 255)),
 
             ThemeMode.NebulaDark => new BackdropSpec(
                 IsCalmLightCanvas: false,
@@ -1695,17 +2241,40 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
 internal sealed class WorkspaceMouseWheelFilter : IMessageFilter
 {
     private const int WmMouseWheel = 0x020A;
+    private const int WmLButtonUp = 0x0202;
+    private const int WmRButtonUp = 0x0205;
+    private const int WmKeyUp = 0x0101;
     private readonly Form _hostForm;
-    private readonly BufferedFlowLayoutPanel _scrollTarget;
+    private readonly Func<BufferedFlowLayoutPanel> _getScrollTarget;
 
-    public WorkspaceMouseWheelFilter(Form hostForm, BufferedFlowLayoutPanel scrollTarget)
+    public WorkspaceMouseWheelFilter(Form hostForm, Func<BufferedFlowLayoutPanel> getScrollTarget)
     {
         _hostForm = hostForm;
-        _scrollTarget = scrollTarget;
+        _getScrollTarget = getScrollTarget;
     }
 
     public bool PreFilterMessage(ref Message m)
     {
+        var scrollTarget = _getScrollTarget();
+        if (scrollTarget == null || scrollTarget.IsDisposed)
+        {
+            return false;
+        }
+
+        if (m.Msg is WmLButtonUp or WmRButtonUp or WmKeyUp)
+        {
+            if (scrollTarget.Visible && scrollTarget.IsHandleCreated)
+            {
+                var targetCtrl = Control.FromHandle(m.HWnd) ?? Control.FromChildHandle(m.HWnd);
+                if (targetCtrl != null &&
+                    (ReferenceEquals(targetCtrl, scrollTarget) || scrollTarget.Contains(targetCtrl)))
+                {
+                    scrollTarget.InvalidateCardSprites();
+                }
+            }
+            return false;
+        }
+
         if (m.Msg != WmMouseWheel)
         {
             return false;
@@ -1715,14 +2284,13 @@ internal sealed class WorkspaceMouseWheelFilter : IMessageFilter
             _hostForm.Disposing ||
             !_hostForm.Visible ||
             !_hostForm.IsHandleCreated ||
-            _scrollTarget.IsDisposed ||
-            !_scrollTarget.Visible ||
-            !_scrollTarget.IsHandleCreated)
+            !scrollTarget.Visible ||
+            !scrollTarget.IsHandleCreated)
         {
             return false;
         }
 
-        if (!ReferenceEquals(Form.ActiveForm, _hostForm) ||
+        if (_hostForm.WindowState == FormWindowState.Minimized ||
             _hostForm.ActiveControl is ComboBox { DroppedDown: true })
         {
             return false;
@@ -1734,7 +2302,7 @@ internal sealed class WorkspaceMouseWheelFilter : IMessageFilter
         var screenY = unchecked((short)((lParam >> 16) & 0xFFFF));
         var screenPoint = new Point(screenX, screenY);
 
-        var targetScreenBounds = _scrollTarget.RectangleToScreen(_scrollTarget.ClientRectangle);
+        var targetScreenBounds = scrollTarget.RectangleToScreen(new Rectangle(0, 0, scrollTarget.Width, scrollTarget.Height));
         if (!targetScreenBounds.Contains(screenPoint))
         {
             return false;
@@ -1760,11 +2328,12 @@ internal sealed class WorkspaceMouseWheelFilter : IMessageFilter
             return false;
         }
 
-        // Walk up from the hovered child to _scrollTarget; yield to any inner scrollable control.
+        // Walk up from the hovered child to scrollTarget; yield to any inner scrollable control.
         var reachedTarget = false;
         for (Control? current = hoveredControl; current != null; current = current.Parent)
         {
-            if (ReferenceEquals(current, _scrollTarget))
+            if (ReferenceEquals(current, scrollTarget) ||
+                ReferenceEquals(current, scrollTarget.GlideOverlayControl))
             {
                 reachedTarget = true;
                 break;
@@ -1781,14 +2350,14 @@ internal sealed class WorkspaceMouseWheelFilter : IMessageFilter
             return false;
         }
 
-        return _scrollTarget.ScrollByMouseWheelDelta(wheelDelta);
+        return scrollTarget.ScrollByMouseWheelDelta(wheelDelta);
     }
 
     private static bool ShouldYieldToInnerControl(Control control, int wheelDelta)
     {
         switch (control)
         {
-            case ComboBox:
+            case ComboBox { DroppedDown: true }:
             case ListView:
             case RichTextBox:
             case DataGridView:

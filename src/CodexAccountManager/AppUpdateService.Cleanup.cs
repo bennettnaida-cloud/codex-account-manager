@@ -139,7 +139,7 @@ internal sealed partial class AppUpdateService
 
                 // Explicit program payload only. Never recursively delete the version root:
                 // older installers put accounts/settings beside the executable by default.
-                foreach (var relative in new[] { "assets", ".tools/codex-cli", "CodexDreamSkin" })
+                foreach (var relative in new[] { "assets", ".tools/codex-cli" })
                 {
                     var target = Path.GetFullPath(Path.Combine(directory.FullName, relative));
                     if (!IsSamePathOrDescendant(target, directory.FullName) || PathHasReparsePoint(target))

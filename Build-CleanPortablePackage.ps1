@@ -25,7 +25,6 @@ $appExe = $preferredAppPaths |
 if ([string]::IsNullOrWhiteSpace($appExe)) {
     $appExe = $preferredAppPaths[0]
 }
-$dreamSkinRuntime = Join-Path (Split-Path -Parent $appExe) 'CodexDreamSkin'
 $assetsRoot = Join-Path $root 'assets'
 $defaultsRoot = Join-Path $root 'packaging\defaults'
 $codexRuntime = Join-Path $root '.tools\codex-cli\node_modules'
@@ -39,7 +38,6 @@ $packageRoot = Join-Path $stagingRoot 'CodexAccountManager'
 
 foreach ($required in @(
     $appExe,
-    $dreamSkinRuntime,
     (Join-Path $assetsRoot 'CodexAccountManager.ico'),
     (Join-Path $assetsRoot 'CodexAccountManager.png'),
     (Join-Path $assetsRoot 'model-catalog.json'),
@@ -58,7 +56,6 @@ foreach ($required in @(
 try {
     New-Item -ItemType Directory -Force -Path $packageRoot | Out-Null
     Copy-Item -LiteralPath $appExe -Destination (Join-Path $packageRoot 'CodexAccountManager.exe') -Force
-    Copy-Item -LiteralPath $dreamSkinRuntime -Destination (Join-Path $packageRoot 'CodexDreamSkin') -Recurse -Force
     $packageAssets = Join-Path $packageRoot 'assets'
     New-Item -ItemType Directory -Force -Path $packageAssets | Out-Null
     Copy-Item -LiteralPath (Join-Path $assetsRoot 'CodexAccountManager.ico') -Destination $packageAssets -Force

@@ -44,10 +44,6 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>额度显示</span>
         </button>
-        <button class="nav-item" type="button" data-page="themes">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18h1.2a1.8 1.8 0 0 0 .5-3.5 1.3 1.3 0 0 1 .4-2.5h2.4A4.5 4.5 0 0 0 21 10.5C21 6.4 17 3 12 3Z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="7.5" cy="10" r="1"/><circle cx="10" cy="6.8" r="1"/><circle cx="14.2" cy="7" r="1"/></svg>
-          <span>Codex 主题</span>
-        </button>
         <button class="nav-item" type="button" data-page="settings">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m19 13.7 1.2 1-.2 2-1.5.8-.8 1.5.2 1.7-1.8 1-1.4-1-1.7.2-1 1.3h-2l-1-1.3-1.7-.2-1.4 1-1.8-1 .2-1.7-.8-1.5-1.5-.8-.2-2 1.2-1v-1.6l-1.2-1 .2-2 1.5-.8.8-1.5-.2-1.7 1.8-1 1.4 1 1.7-.2 1-1.3h2l1 1.3 1.7.2 1.4-1 1.8 1-.2 1.7.8 1.5 1.5.8.2 2-1.2 1v1.6Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
           <span>系统配置</span>
@@ -286,33 +282,6 @@
           <span class="toolbar-count" id="quotaUpdatedAt">尚未读取 · 每 30 秒自动刷新</span>
         </div>
         <div class="quota-grid" id="quotaGrid"></div>
-      </section>
-
-      <section class="page" id="themesPage" data-page-panel="themes">
-        <header class="page-header">
-          <div>
-            <p class="eyebrow">APPEARANCE</p>
-            <h1>Codex 主题</h1>
-            <p class="page-subtitle">管理 Codex App 主题，并保存可重复使用的本地自定义方案。</p>
-          </div>
-          <div class="header-actions"><button class="button button-secondary" id="refreshThemesButton" type="button">刷新主题</button><button class="button button-secondary" id="restoreThemeButton" type="button">恢复官方主题</button></div>
-        </header>
-        <div class="theme-workspace">
-          <section class="panel theme-library"><div class="panel-header"><div><h3>可用主题</h3><p>应用到本机 Codex App</p></div></div><div class="theme-grid" id="themeGrid"></div></section>
-          <section class="panel custom-theme-panel">
-            <div class="panel-header"><div><h3>自定义主题</h3><p>保存后即可在左侧主题库中应用</p></div></div>
-            <form class="custom-theme-form" id="customThemeForm">
-              <label class="field field-wide"><span>主题名称</span><input id="customThemeName" maxlength="60" required autocomplete="off" placeholder="例如：深海蓝"></label>
-              <label class="field"><span>外观模式</span><select id="customThemeMode"><option value="dark">深色</option><option value="light">浅色</option></select></label>
-              <label class="field"><span>代码主题</span><input id="customThemeCodeTheme" autocomplete="off" placeholder="留空沿用当前设置"></label>
-              <label class="field"><span>强调色</span><input id="customThemeAccent" type="color" value="#6173ff"></label>
-              <label class="field"><span>表面色</span><input id="customThemeSurface" type="color" value="#151b2d"></label>
-              <label class="field"><span>文字色</span><input id="customThemeText" type="color" value="#f2f5fb"></label>
-              <label class="field field-wide"><span>背景图片路径</span><input id="customThemeBackground" autocomplete="off" placeholder="可选：本地图片绝对路径"></label>
-              <button class="button button-primary field-wide" id="saveCustomThemeButton" type="submit">保存自定义主题</button>
-            </form>
-          </section>
-        </div>
       </section>
 
       <section class="page" id="settingsPage" data-page-panel="settings">

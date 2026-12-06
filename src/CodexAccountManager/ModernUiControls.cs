@@ -71,7 +71,6 @@ internal enum ModernButtonGlyph
     StatusCheck,
     QuotaUsage,
     AccountRotation,
-    ThemeSettings,
     SystemConfig,
     ProxyManagement,
     Plus,
@@ -110,6 +109,9 @@ internal static class UiDesign
             : SystemColors.Control;
     }
 
+    [ThreadStatic]
+    internal static Color? CaptureSolidBackdropColor;
+
     public static bool TryPaintBackdrop(Graphics graphics, Control control, Rectangle targetClip) =>
         TryPaintBackdropFromAncestor(graphics, control, control.Parent, targetClip);
 
@@ -119,6 +121,14 @@ internal static class UiDesign
         Control? startAncestor,
         Rectangle targetClip)
     {
+        if (CaptureSolidBackdropColor is Color solidOverride)
+        {
+            var clip = targetClip.Width > 0 && targetClip.Height > 0 ? targetClip : target.ClientRectangle;
+            using var overrideBrush = new SolidBrush(Color.FromArgb(255, solidOverride));
+            graphics.FillRectangle(overrideBrush, clip);
+            return true;
+        }
+
         for (var parent = startAncestor; parent != null; parent = parent.Parent)
         {
             if (parent is IBackdropSurface surface)
@@ -127,6 +137,11 @@ internal static class UiDesign
             }
 
             if (parent is IBackdropPassthrough { UseBackdropSurface: true })
+            {
+                continue;
+            }
+
+            if (parent is RoundedPanel { SurfaceOpacity: < byte.MaxValue })
             {
                 continue;
             }
@@ -163,61 +178,43 @@ internal static class UiDesign
         {
             var opacity = parentPanel.SurfaceOpacity;
             var fillBack = parentPanel.EffectiveBackColor;
-            var fillGradient = parentPanel.EffectiveGradientColor;
-            var useParentGradient = parentPanel.UseGradient &&
-                                    (!parentPanel.ShowStarfield || parentPanel.HeaderAmbientSkyOnly) &&
-                                    fillGradient.A > 0 &&
-                                    parentPanel.Width > 2 &&
-                                    parentPanel.Height > 2;
             var effectiveAlpha = opacity < 255 ? opacity : fillBack.A;
+            var outerRounded = parentPanel.Parent as RoundedPanel;
 
             if (effectiveAlpha < 255)
             {
-                if (!TryPaintBackdropFromAncestor(graphics, control, parentPanel.Parent, clip))
+                var startFrom = outerRounded != null && outerRounded.SurfaceOpacity < 255
+                    ? outerRounded.Parent
+                    : parentPanel.Parent;
+                if (!TryPaintBackdropFromAncestor(graphics, control, startFrom, clip))
                 {
-                    var fallback = ResolveParentBackColor(parentPanel);
+                    var fallback = ResolveParentBackColor(outerRounded ?? parentPanel);
                     using var fallbackBrush = new SolidBrush(Color.FromArgb(255, fallback));
                     graphics.FillRectangle(fallbackBrush, clip);
+                }
+
+                if (outerRounded != null &&
+                    outerRounded.SurfaceOpacity < 255 &&
+                    outerRounded.Width > 1 &&
+                    outerRounded.Height > 1)
+                {
+                    PaintRoundedPanelTintSlice(
+                        graphics,
+                        outerRounded,
+                        clip,
+                        offsetX: control.Left + parentPanel.Left,
+                        offsetY: control.Top + parentPanel.Top);
                 }
             }
 
             if (effectiveAlpha > 0)
             {
-                var prevSmoothing = graphics.SmoothingMode;
-                var prevPixelOffset = graphics.PixelOffsetMode;
-                graphics.SmoothingMode = SmoothingMode.None;
-                graphics.PixelOffsetMode = PixelOffsetMode.Half;
-                try
-                {
-                    var startColor = Color.FromArgb(effectiveAlpha, fillBack.R, fillBack.G, fillBack.B);
-                    if (useParentGradient)
-                    {
-                        var endAlpha = opacity < 255 ? opacity : fillGradient.A;
-                        var endColor = Color.FromArgb(endAlpha, fillGradient.R, fillGradient.G, fillGradient.B);
-                        var inset = parentPanel.Radius > 0 ? 0.75F : 0F;
-                        var parentGradientBounds = new RectangleF(
-                            inset - control.Left,
-                            inset - control.Top,
-                            Math.Max(1F, parentPanel.Width - (inset * 2F)),
-                            Math.Max(1F, parentPanel.Height - (inset * 2F)));
-                        using var gradient = new LinearGradientBrush(
-                            parentGradientBounds,
-                            startColor,
-                            endColor,
-                            LinearGradientMode.Horizontal);
-                        graphics.FillRectangle(gradient, clip);
-                    }
-                    else
-                    {
-                        using var solid = new SolidBrush(startColor);
-                        graphics.FillRectangle(solid, clip);
-                    }
-                }
-                finally
-                {
-                    graphics.PixelOffsetMode = prevPixelOffset;
-                    graphics.SmoothingMode = prevSmoothing;
-                }
+                PaintRoundedPanelTintSlice(
+                    graphics,
+                    parentPanel,
+                    clip,
+                    offsetX: control.Left,
+                    offsetY: control.Top);
             }
             return;
         }
@@ -241,6 +238,64 @@ internal static class UiDesign
         {
             graphics.PixelOffsetMode = fallbackPrevPixelOffset;
             graphics.SmoothingMode = fallbackPrevSmoothing;
+        }
+    }
+
+    private static void PaintRoundedPanelTintSlice(
+        Graphics graphics,
+        RoundedPanel panel,
+        Rectangle clip,
+        int offsetX,
+        int offsetY)
+    {
+        var opacity = panel.SurfaceOpacity;
+        var fillBack = panel.EffectiveBackColor;
+        var fillGradient = panel.EffectiveGradientColor;
+        var effectiveAlpha = opacity < 255 ? opacity : fillBack.A;
+        if (effectiveAlpha <= 0)
+        {
+            return;
+        }
+
+        var useGradient = panel.UseGradient &&
+                          (!panel.ShowStarfield || panel.HeaderAmbientSkyOnly) &&
+                          fillGradient.A > 0 &&
+                          panel.Width > 2 &&
+                          panel.Height > 2;
+        var prevSmoothing = graphics.SmoothingMode;
+        var prevPixelOffset = graphics.PixelOffsetMode;
+        graphics.SmoothingMode = SmoothingMode.None;
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
+        try
+        {
+            var startColor = Color.FromArgb(effectiveAlpha, fillBack.R, fillBack.G, fillBack.B);
+            if (useGradient)
+            {
+                var endAlpha = opacity < 255 ? opacity : fillGradient.A;
+                var endColor = Color.FromArgb(endAlpha, fillGradient.R, fillGradient.G, fillGradient.B);
+                var inset = panel.Radius > 0 ? 0.75F : 0F;
+                var gradientBounds = new RectangleF(
+                    inset - offsetX,
+                    inset - offsetY,
+                    Math.Max(1F, panel.Width - (inset * 2F)),
+                    Math.Max(1F, panel.Height - (inset * 2F)));
+                using var gradient = new LinearGradientBrush(
+                    gradientBounds,
+                    startColor,
+                    endColor,
+                    LinearGradientMode.Horizontal);
+                graphics.FillRectangle(gradient, clip);
+            }
+            else
+            {
+                using var solid = new SolidBrush(startColor);
+                graphics.FillRectangle(solid, clip);
+            }
+        }
+        finally
+        {
+            graphics.PixelOffsetMode = prevPixelOffset;
+            graphics.SmoothingMode = prevSmoothing;
         }
     }
 
@@ -307,6 +362,8 @@ internal sealed class ModernButton : Button
 {
     private bool _hovered;
     private bool _pressed;
+    private Bitmap? _chromeSpriteCache;
+    private int _chromeSpriteKey;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int Radius { get; set; } = UiDesign.RadiusMedium;
@@ -468,6 +525,93 @@ internal sealed class ModernButton : Button
         // AllPaintingInWmPaint + UserPaint: OnPaint paints the full surface including outer corners.
     }
 
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _chromeSpriteCache?.Dispose();
+            _chromeSpriteCache = null;
+        }
+        base.Dispose(disposing);
+    }
+
+    private Bitmap EnsureButtonChromeSprite(Color fill, RectangleF bounds)
+    {
+        var key = HashCode.Combine(
+            HashCode.Combine(Width, Height, Radius, Enabled, _hovered, _pressed, UseSurfaceSheen, ShowAccent),
+            HashCode.Combine(fill.ToArgb(), GradientBackColor.ToArgb(), BorderColor.ToArgb(), FocusColor.ToArgb(), ShadowColor.ToArgb(), AccentColor.ToArgb()));
+        if (_chromeSpriteCache != null &&
+            _chromeSpriteKey == key &&
+            _chromeSpriteCache.Width == Width &&
+            _chromeSpriteCache.Height == Height)
+        {
+            return _chromeSpriteCache;
+        }
+
+        _chromeSpriteCache?.Dispose();
+        var sprite = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(sprite))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            using var path = UiDesign.CreateRoundedPath(bounds, Radius);
+            if (Enabled && ShadowColor.A > 0)
+            {
+                var shadowBounds = bounds;
+                shadowBounds.Offset(0F, 1.4F);
+                shadowBounds.Height = Math.Max(1F, shadowBounds.Height - 1.4F);
+                using var shadowPath = UiDesign.CreateRoundedPath(shadowBounds, Radius);
+                using var shadowBrush = new SolidBrush(ShadowColor);
+                g.FillPath(shadowBrush, shadowPath);
+            }
+
+            var topFill = Enabled && UseSurfaceSheen
+                ? UiDesign.Blend(fill, Color.White, fill.GetBrightness() < 0.45F ? 0.075F : 0.035F)
+                : fill;
+            using (var brush = new LinearGradientBrush(bounds, topFill, fill, 90F))
+            {
+                g.FillPath(brush, path);
+            }
+
+            if (Enabled && GradientBackColor.A > 0)
+            {
+                var overlayAlpha = Math.Clamp(GradientBackColor.A + (_hovered ? 22 : 0) - (_pressed ? 10 : 0), 0, 255);
+                var overlayStart = Color.FromArgb(0, GradientBackColor.R, GradientBackColor.G, GradientBackColor.B);
+                var overlayEnd = Color.FromArgb(overlayAlpha, GradientBackColor.R, GradientBackColor.G, GradientBackColor.B);
+                using var overlay = new LinearGradientBrush(bounds, overlayStart, overlayEnd, 0F);
+                g.FillPath(overlay, path);
+            }
+
+            if (Enabled && UseSurfaceSheen)
+            {
+                var highlightBounds = RectangleF.Inflate(bounds, -1.25F, -1.25F);
+                highlightBounds.Height = Math.Max(1F, highlightBounds.Height - 1F);
+                using var highlightPath = UiDesign.CreateRoundedPath(highlightBounds, Math.Max(2, Radius - 1));
+                using var highlightPen = new Pen(Color.FromArgb(fill.GetBrightness() < 0.45F ? 34 : 54, Color.White), 1F);
+                g.DrawPath(highlightPen, highlightPath);
+            }
+
+            if (BorderColor.A > 0)
+            {
+                var effectiveBorder = Enabled && _hovered && FocusColor.A > 0
+                    ? UiDesign.Blend(BorderColor, FocusColor, 0.34F)
+                    : BorderColor;
+                using var borderPen = new Pen(effectiveBorder, 1F);
+                g.DrawPath(borderPen, path);
+            }
+
+            if (ShowAccent && AccentColor.A > 0)
+            {
+                using var accentBrush = new SolidBrush(AccentColor);
+                g.FillRoundedRectangle(accentBrush, new RectangleF(4F, 10F, 3F, Math.Max(8F, Height - 20F)), 1.5F);
+            }
+        }
+
+        _chromeSpriteCache = sprite;
+        _chromeSpriteKey = key;
+        return sprite;
+    }
+
     protected override void OnPaint(PaintEventArgs pevent)
     {
         if (Width <= 1 || Height <= 1)
@@ -476,9 +620,7 @@ internal sealed class ModernButton : Button
         }
 
         var graphics = pevent.Graphics;
-        UiDesign.PaintParentBackdrop(graphics, this);
-        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        UiDesign.PaintParentBackdrop(graphics, this, pevent.ClipRectangle);
 
         var fill = !Enabled
             ? DisabledBackColor
@@ -489,72 +631,13 @@ internal sealed class ModernButton : Button
                     : BaseBackColor;
         var textColor = Enabled ? TextColor : DisabledTextColor;
         var bounds = new RectangleF(0.75F, 0.75F, Math.Max(1F, Width - 1.5F), Math.Max(1F, Height - 1.5F));
-        using var path = UiDesign.CreateRoundedPath(bounds, Radius);
-        if (Enabled && ShadowColor.A > 0)
-        {
-            var shadowBounds = bounds;
-            shadowBounds.Offset(0F, 1.4F);
-            shadowBounds.Height = Math.Max(1F, shadowBounds.Height - 1.4F);
-            using var shadowPath = UiDesign.CreateRoundedPath(shadowBounds, Radius);
-            using var shadowBrush = new SolidBrush(ShadowColor);
-            graphics.FillPath(shadowBrush, shadowPath);
-        }
-        var topFill = Enabled && UseSurfaceSheen
-            ? UiDesign.Blend(
-                fill,
-                Color.White,
-                fill.GetBrightness() < 0.45F ? 0.075F : 0.035F)
-            : fill;
-        using (var brush = new LinearGradientBrush(bounds, topFill, fill, 90F))
-        {
-            graphics.FillPath(brush, path);
-        }
-
-        if (Enabled && GradientBackColor.A > 0)
-        {
-            var overlayAlpha = Math.Clamp(
-                GradientBackColor.A + (_hovered ? 22 : 0) - (_pressed ? 10 : 0),
-                0,
-                255);
-            var overlayStart = Color.FromArgb(
-                0,
-                GradientBackColor.R,
-                GradientBackColor.G,
-                GradientBackColor.B);
-            var overlayEnd = Color.FromArgb(
-                overlayAlpha,
-                GradientBackColor.R,
-                GradientBackColor.G,
-                GradientBackColor.B);
-            using var overlay = new LinearGradientBrush(bounds, overlayStart, overlayEnd, 0F);
-            graphics.FillPath(overlay, path);
-        }
-
-        if (Enabled && UseSurfaceSheen)
-        {
-            var highlightBounds = RectangleF.Inflate(bounds, -1.25F, -1.25F);
-            highlightBounds.Height = Math.Max(1F, highlightBounds.Height - 1F);
-            using var highlightPath = UiDesign.CreateRoundedPath(highlightBounds, Math.Max(2, Radius - 1));
-            using var highlightPen = new Pen(Color.FromArgb(
-                fill.GetBrightness() < 0.45F ? 34 : 54,
-                Color.White), 1F);
-            graphics.DrawPath(highlightPen, highlightPath);
-        }
-
-        if (BorderColor.A > 0)
-        {
-            var effectiveBorder = Enabled && _hovered && FocusColor.A > 0
-                ? UiDesign.Blend(BorderColor, FocusColor, 0.34F)
-                : BorderColor;
-            using var borderPen = new Pen(effectiveBorder, 1F);
-            graphics.DrawPath(borderPen, path);
-        }
-
-        if (ShowAccent && AccentColor.A > 0)
-        {
-            using var accentBrush = new SolidBrush(AccentColor);
-            graphics.FillRoundedRectangle(accentBrush, new RectangleF(4F, 10F, 3F, Math.Max(8F, Height - 20F)), 1.5F);
-        }
+        var sprite = EnsureButtonChromeSprite(fill, bounds);
+        graphics.SmoothingMode = SmoothingMode.None;
+        graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+        graphics.PixelOffsetMode = PixelOffsetMode.None;
+        graphics.DrawImage(sprite, new Rectangle(0, 0, Width, Height), 0, 0, Width, Height, GraphicsUnit.Pixel);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
         var horizontalPadding = Math.Max(10, Math.Max(Padding.Left, Padding.Right));
         var content = Rectangle.Inflate(ClientRectangle, -horizontalPadding, -2);
@@ -753,13 +836,6 @@ internal sealed class ModernButton : Button
                     new PointF(tipX, tipY),
                     new PointF(tipX - (r * 0.04F), tipY + (r * 0.42F))
                 ]);
-                break;
-
-            case ModernButtonGlyph.ThemeSettings:
-                // Half-filled contrast disc
-                var disc = new RectangleF(cx - (r * 0.84F), cy - (r * 0.84F), r * 1.68F, r * 1.68F);
-                graphics.DrawEllipse(pen, disc);
-                graphics.FillPie(brush, disc, -90F, 180F);
                 break;
 
             case ModernButtonGlyph.SystemConfig:
@@ -1055,9 +1131,14 @@ internal sealed class ModernInputShell : Panel
 
         input.GotFocus += (_, _) => SetFocused(true);
         input.LostFocus += (_, _) => SetFocused(false);
-        input.FontChanged += (_, _) => PerformLayout();
+        input.FontChanged += (_, _) =>
+        {
+            if (IsHandleCreated)
+            {
+                PerformLayout();
+            }
+        };
         Controls.Add(input);
-        LayoutInput();
     }
 
     private bool ShowSearchClearGlyph =>
@@ -1159,8 +1240,26 @@ internal sealed class ModernInputShell : Panel
         {
             themedComboBox.ApplyPalette(palette);
         }
-        PerformLayout();
-        Invalidate();
+        if (IsHandleCreated)
+        {
+            PerformLayout();
+            Invalidate();
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        LayoutInput();
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        if (IsHandleCreated)
+        {
+            LayoutInput();
+        }
     }
 
     protected override void OnLayout(LayoutEventArgs levent)
@@ -1171,7 +1270,10 @@ internal sealed class ModernInputShell : Panel
 
     private void LayoutInput()
     {
-        if (_layingOutInput || ClientSize.Width <= 0 || ClientSize.Height <= 0)
+        if (_layingOutInput ||
+            !IsHandleCreated ||
+            ClientSize.Width <= 0 ||
+            ClientSize.Height <= 0)
         {
             return;
         }
@@ -1186,6 +1288,10 @@ internal sealed class ModernInputShell : Panel
             var right = Math.Max(2, Padding.Right + clearReserve);
             var width = Math.Max(1, ClientSize.Width - left - right);
             var maximumHeight = Math.Max(1, ClientSize.Height - 4);
+            if (_input is ThemedComboBox themedCombo)
+            {
+                themedCombo.FitToContainerHeight(maximumHeight);
+            }
             var preferredHeight = _input switch
             {
                 TextBox textBox when !textBox.Multiline => textBox.PreferredHeight,
@@ -1193,7 +1299,7 @@ internal sealed class ModernInputShell : Panel
                 _ => maximumHeight
             };
             var height = Math.Min(maximumHeight, Math.Max(1, preferredHeight));
-            var top = Math.Max(2, (ClientSize.Height - height) / 2);
+            var top = Math.Max(1, (ClientSize.Height - height) / 2);
             _input.SetBounds(left, top, width, height);
             if (_input is TextBox inputTextBox)
             {
@@ -1202,7 +1308,7 @@ internal sealed class ModernInputShell : Panel
 
             // Native single-line inputs can normalize their own height after SetBounds.
             // Recenter using the resulting height so high-DPI glyphs keep equal breathing room.
-            var centeredTop = Math.Max(2, (ClientSize.Height - _input.Height) / 2);
+            var centeredTop = Math.Max(1, (ClientSize.Height - _input.Height) / 2);
             if (_input.Top != centeredTop)
             {
                 _input.Top = centeredTop;
@@ -1343,6 +1449,7 @@ internal sealed class ModernInputShell : Panel
 internal sealed class ThemedComboBox : ComboBox
 {
     private const int WmPaint = 0x000F;
+    private const int WmPrint = 0x0317;
     private const int WmPrintClient = 0x0318;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -1363,11 +1470,25 @@ internal sealed class ThemedComboBox : ComboBox
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Color FocusChevronColor { get; set; } = Color.RoyalBlue;
 
+    private int _containerHeightCap;
+
     public ThemedComboBox()
     {
         DrawMode = DrawMode.OwnerDrawFixed;
         IntegralHeight = false;
         FlatStyle = FlatStyle.Flat;
+        UpdateItemMetrics();
+    }
+
+    internal void FitToContainerHeight(int availableHeight)
+    {
+        var normalized = availableHeight > 8 ? availableHeight : 0;
+        if (_containerHeightCap == normalized)
+        {
+            return;
+        }
+
+        _containerHeightCap = normalized;
         UpdateItemMetrics();
     }
 
@@ -1380,13 +1501,16 @@ internal sealed class ThemedComboBox : ComboBox
 
     private void UpdateItemMetrics()
     {
-        var itemHeight = Math.Max(28, Font.Height + 8);
-        if (ItemHeight != itemHeight)
+        var dropdownItemHeight = Math.Max(28, Font.Height + 8);
+        var editItemHeight = _containerHeightCap > 8
+            ? Math.Max(14, Math.Min(dropdownItemHeight, _containerHeightCap - 6))
+            : dropdownItemHeight;
+        if (ItemHeight != editItemHeight)
         {
-            ItemHeight = itemHeight;
+            ItemHeight = editItemHeight;
         }
 
-        DropDownHeight = itemHeight * 7;
+        DropDownHeight = dropdownItemHeight * 7;
     }
 
     public void ApplyPalette(ThemePalette palette)
@@ -1410,6 +1534,14 @@ internal sealed class ThemedComboBox : ComboBox
         }
 
         var isComboBoxEdit = (e.State & DrawItemState.ComboBoxEdit) != 0;
+        if (isComboBoxEdit && Parent is ModernInputShell && DropDownStyle == ComboBoxStyle.DropDownList)
+        {
+            // Full-height unclipped buffered text & chevron are rendered in WndProc so
+            // high-DPI Win32 SM_CYEDGE edit margins never clip Chinese descenders.
+            using var editFill = new SolidBrush(BackColor);
+            e.Graphics.FillRectangle(editFill, e.Bounds);
+            return;
+        }
         var selected = !isComboBoxEdit && (e.State & DrawItemState.Selected) != 0;
         var backgroundColor = isComboBoxEdit
             ? BackColor
@@ -1441,61 +1573,135 @@ internal sealed class ThemedComboBox : ComboBox
         }
     }
 
+    private Bitmap? _editBitmapCache;
+    private int _editBitmapKey;
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _editBitmapCache?.Dispose();
+            _editBitmapCache = null;
+        }
+        base.Dispose(disposing);
+    }
+
     protected override void WndProc(ref Message m)
     {
-        base.WndProc(ref m);
-        if ((m.Msg == WmPaint || (m.Msg == WmPrintClient && m.WParam != IntPtr.Zero)) &&
+        var interceptPrint = (m.Msg == WmPrint || m.Msg == WmPrintClient) &&
+                             m.WParam != IntPtr.Zero &&
+                             Parent is ModernInputShell &&
+                             DropDownStyle == ComboBoxStyle.DropDownList &&
+                             Width > 12 &&
+                             Height > 8 &&
+                             IsHandleCreated;
+        if (!interceptPrint)
+        {
+            base.WndProc(ref m);
+        }
+
+        if ((m.Msg == WmPaint || interceptPrint) &&
             Parent is ModernInputShell &&
             DropDownStyle == ComboBoxStyle.DropDownList &&
             Width > 12 &&
             Height > 8 &&
             IsHandleCreated)
         {
-            using var graphics = m.Msg == WmPrintClient
+            var itemText = SelectedIndex >= 0 && SelectedIndex < Items.Count
+                ? GetItemText(Items[SelectedIndex]) ?? string.Empty
+                : string.Empty;
+            var key = HashCode.Combine(
+                HashCode.Combine(Width, Height, SelectedIndex, Enabled, Focused, DroppedDown, DeviceDpi),
+                HashCode.Combine(itemText, BackColor.ToArgb(), ForeColor.ToArgb(), ChevronColor.ToArgb(), FocusChevronColor.ToArgb(), Font.GetHashCode()));
+            if (_editBitmapCache == null ||
+                _editBitmapKey != key ||
+                _editBitmapCache.Width != Width ||
+                _editBitmapCache.Height != Height)
+            {
+                _editBitmapCache?.Dispose();
+                var cache = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+                using (var graphics = Graphics.FromImage(cache))
+                {
+                    graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    var bounds = new Rectangle(0, 0, Width, Height);
+                    using (var backBrush = new SolidBrush(BackColor))
+                    {
+                        graphics.FillRectangle(backBrush, bounds);
+                    }
+
+                    var dpiScale = Math.Max(1F, DeviceDpi / 96F);
+                    var arrowAreaWidth = Math.Max(
+                        SystemInformation.VerticalScrollBarWidth + 4,
+                        (int)Math.Round(24 * dpiScale));
+
+                    if (!string.IsNullOrEmpty(itemText))
+                    {
+                        var textBounds = new Rectangle(
+                            3,
+                            0,
+                            Math.Max(1, Width - arrowAreaWidth - 5),
+                            Height);
+                        TextRenderer.DrawText(
+                            graphics,
+                            itemText,
+                            Font,
+                            textBounds,
+                            Enabled ? ForeColor : ControlPaint.Dark(ForeColor),
+                            TextFormatFlags.SingleLine |
+                            TextFormatFlags.Left |
+                            TextFormatFlags.VerticalCenter |
+                            TextFormatFlags.EndEllipsis |
+                            TextFormatFlags.NoPadding |
+                            TextFormatFlags.NoPrefix |
+                            TextFormatFlags.NoClipping);
+                    }
+
+                    var arrowRect = new Rectangle(Math.Max(0, Width - arrowAreaWidth), 0, arrowAreaWidth, Height);
+                    var cx = arrowRect.Left + (arrowRect.Width / 2F);
+                    var cy = Height / 2F;
+                    var half = Math.Max(3.4F, 4.0F * dpiScale);
+                    using var chevronPen = new Pen(
+                        Focused || DroppedDown ? FocusChevronColor : ChevronColor,
+                        Math.Max(1.5F, 1.45F * dpiScale))
+                    {
+                        StartCap = LineCap.Round,
+                        EndCap = LineCap.Round,
+                        LineJoin = LineJoin.Round
+                    };
+                    if (DroppedDown)
+                    {
+                        graphics.DrawLines(chevronPen,
+                        [
+                            new PointF(cx - half, cy + (half * 0.42F)),
+                            new PointF(cx, cy - (half * 0.58F)),
+                            new PointF(cx + half, cy + (half * 0.42F))
+                        ]);
+                    }
+                    else
+                    {
+                        graphics.DrawLines(chevronPen,
+                        [
+                            new PointF(cx - half, cy - (half * 0.42F)),
+                            new PointF(cx, cy + (half * 0.58F)),
+                            new PointF(cx + half, cy - (half * 0.42F))
+                        ]);
+                    }
+                }
+
+                _editBitmapCache = cache;
+                _editBitmapKey = key;
+            }
+
+            using var targetGraphics = interceptPrint
                 ? Graphics.FromHdc(m.WParam)
                 : Graphics.FromHwnd(Handle);
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            var back = BackColor;
-            using var maskPen = new Pen(back, 2F);
-            graphics.DrawRectangle(maskPen, 0.5F, 0.5F, Width - 1F, Height - 1F);
-            graphics.DrawRectangle(maskPen, 1.5F, 1.5F, Width - 3F, Height - 3F);
-
-            var dpiScale = Math.Max(1F, DeviceDpi / 96F);
-            var arrowAreaWidth = Math.Max(
-                SystemInformation.VerticalScrollBarWidth + 4,
-                (int)Math.Round(24 * dpiScale));
-            var arrowRect = new Rectangle(Math.Max(0, Width - arrowAreaWidth), 0, arrowAreaWidth, Height);
-            using var backBrush = new SolidBrush(back);
-            graphics.FillRectangle(backBrush, arrowRect);
-
-            var cx = arrowRect.Left + (arrowRect.Width / 2F);
-            var cy = Height / 2F;
-            var half = Math.Max(3.4F, 4.0F * dpiScale);
-            using var chevronPen = new Pen(
-                Focused || DroppedDown ? FocusChevronColor : ChevronColor,
-                Math.Max(1.5F, 1.45F * dpiScale))
+            targetGraphics.CompositingMode = CompositingMode.SourceCopy;
+            targetGraphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+            targetGraphics.PixelOffsetMode = PixelOffsetMode.None;
+            targetGraphics.DrawImageUnscaled(_editBitmapCache, 0, 0);
+            if (interceptPrint)
             {
-                StartCap = LineCap.Round,
-                EndCap = LineCap.Round,
-                LineJoin = LineJoin.Round
-            };
-            if (DroppedDown)
-            {
-                graphics.DrawLines(chevronPen,
-                [
-                    new PointF(cx - half, cy + (half * 0.42F)),
-                    new PointF(cx, cy - (half * 0.58F)),
-                    new PointF(cx + half, cy + (half * 0.42F))
-                ]);
-            }
-            else
-            {
-                graphics.DrawLines(chevronPen,
-                [
-                    new PointF(cx - half, cy - (half * 0.42F)),
-                    new PointF(cx, cy + (half * 0.58F)),
-                    new PointF(cx + half, cy - (half * 0.42F))
-                ]);
+                m.Result = IntPtr.Zero;
             }
         }
     }
@@ -1620,10 +1826,15 @@ internal sealed class ThemePicker : Control
         _chevronColor = palette.SidebarMutedTextColor;
         // The picker lives in the sidebar, so its popup must read as part of the
         // selected theme instead of opening a detached white native menu.
+        var lightSidebar = palette.SidebarColor.GetBrightness() >= 0.5F;
         _menuBackColor = palette.SidebarColor;
-        _menuBackColorEnd = UiDesign.Blend(palette.SidebarColor, palette.HeroEndColor, 0.22F);
+        _menuBackColorEnd = lightSidebar
+            ? UiDesign.Blend(palette.SidebarColor, palette.SecondaryAccentColor, 0.05F)
+            : UiDesign.Blend(palette.SidebarColor, palette.HeroEndColor, 0.22F);
         _menuTextColor = palette.SidebarTextColor;
-        _menuSelectedColor = UiDesign.Blend(palette.SidebarSelectedColor, palette.AccentColor, 0.18F);
+        _menuSelectedColor = lightSidebar
+            ? palette.SidebarSelectedColor
+            : UiDesign.Blend(palette.SidebarSelectedColor, palette.AccentColor, 0.18F);
         ForeColor = _textColor;
         BackColor = Color.Transparent;
         ApplyMenuPalette();
@@ -2055,6 +2266,19 @@ internal sealed class PillLabel : Label
         // AllPaintingInWmPaint + UserPaint: OnPaint paints the aligned parent backdrop slice.
     }
 
+    private Bitmap? _pillSpriteCache;
+    private int _pillSpriteKey;
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _pillSpriteCache?.Dispose();
+            _pillSpriteCache = null;
+        }
+        base.Dispose(disposing);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         if (Width <= 1 || Height <= 1)
@@ -2062,30 +2286,62 @@ internal sealed class PillLabel : Label
             return;
         }
 
-        UiDesign.PaintParentBackdrop(e.Graphics, this);
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var bounds = new RectangleF(0.5F, 0.5F, Math.Max(1F, Width - 1F), Math.Max(1F, Height - 1F));
-        using var path = UiDesign.CreateRoundedPath(bounds, Height / 2F);
-        using (var brush = new SolidBrush(FillColor))
-        {
-            e.Graphics.FillPath(brush, path);
-        }
-
-        if (StrokeColor.A > 0)
-        {
-            using var pen = new Pen(StrokeColor, 1F);
-            e.Graphics.DrawPath(pen, path);
-        }
-
+        UiDesign.PaintParentBackdrop(e.Graphics, this, e.ClipRectangle);
         var textRect = Rectangle.Inflate(ClientRectangle, -10, -2);
+        var dotOffset = 0;
         if (ShowDot)
         {
             var dotSize = Math.Max(5, Math.Min(8, Height / 4));
-            var dotY = (Height - dotSize) / 2;
-            using var dotBrush = new SolidBrush(DotColor);
-            e.Graphics.FillEllipse(dotBrush, textRect.Left, dotY, dotSize, dotSize);
-            textRect.X += dotSize + 7;
-            textRect.Width = Math.Max(1, textRect.Width - dotSize - 7);
+            dotOffset = dotSize + 7;
+        }
+
+        var spriteKey = HashCode.Combine(Width, Height, FillColor.ToArgb(), StrokeColor.ToArgb(), ShowDot, DotColor.ToArgb());
+        if (_pillSpriteCache == null ||
+            _pillSpriteKey != spriteKey ||
+            _pillSpriteCache.Width != Width ||
+            _pillSpriteCache.Height != Height)
+        {
+            _pillSpriteCache?.Dispose();
+            var sprite = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(sprite))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var bounds = new RectangleF(0.5F, 0.5F, Math.Max(1F, Width - 1F), Math.Max(1F, Height - 1F));
+                using var path = UiDesign.CreateRoundedPath(bounds, Height / 2F);
+                using (var brush = new SolidBrush(FillColor))
+                {
+                    g.FillPath(brush, path);
+                }
+
+                if (StrokeColor.A > 0)
+                {
+                    using var pen = new Pen(StrokeColor, 1F);
+                    g.DrawPath(pen, path);
+                }
+
+                if (ShowDot)
+                {
+                    var dotSize = Math.Max(5, Math.Min(8, Height / 4));
+                    var dotY = (Height - dotSize) / 2;
+                    using var dotBrush = new SolidBrush(DotColor);
+                    g.FillEllipse(dotBrush, textRect.Left, dotY, dotSize, dotSize);
+                }
+            }
+
+            _pillSpriteCache = sprite;
+            _pillSpriteKey = spriteKey;
+        }
+
+        e.Graphics.SmoothingMode = SmoothingMode.None;
+        e.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+        e.Graphics.PixelOffsetMode = PixelOffsetMode.None;
+        e.Graphics.DrawImage(_pillSpriteCache, new Rectangle(0, 0, Width, Height), 0, 0, Width, Height, GraphicsUnit.Pixel);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+        if (dotOffset > 0)
+        {
+            textRect.X += dotOffset;
+            textRect.Width = Math.Max(1, textRect.Width - dotOffset);
         }
 
         var flags = TextFormatFlags.SingleLine |
@@ -2201,17 +2457,98 @@ internal static class GraphicsExtensions
     }
 }
 
+internal sealed class BufferedViewportHostPanel : Panel, IBackdropPassthrough
+{
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool UseBackdropSurface { get; set; }
+
+    public BufferedViewportHostPanel()
+    {
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        UpdateStyles();
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        if (UseBackdropSurface && UiDesign.TryPaintBackdrop(e.Graphics, this, e.ClipRectangle))
+        {
+            return;
+        }
+
+        base.OnPaintBackground(e);
+    }
+}
+
 internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel, IBackdropPassthrough
 {
-    private const int ScrollFrameIntervalMilliseconds = 16;
-    private const int ScrollSettleDelayMilliseconds = 85;
-    private const float LogicalWheelStepPixels = 92F;
+    private const int WmHScroll = 0x0114;
+    private const int WmVScroll = 0x0115;
+    private const int WmLButtonDown = 0x0201;
+    private const int WmRButtonDown = 0x0204;
+    private const int ScrollFrameIntervalMilliseconds = 8;
+    private const int ScrollSettleDelayMilliseconds = 260;
+    private const float LogicalWheelStepPixels = 80F;
+    private const float SmoothWheelSpringOmega = 16.0F;
+    private const float TouchpadSpringOmega = 28.0F;
+
+    [DllImport("winmm.dll", ExactSpelling = true)]
+    private static extern uint timeBeginPeriod(uint uPeriod);
+
+    [DllImport("winmm.dll", ExactSpelling = true)]
+    private static extern uint timeEndPeriod(uint uPeriod);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(NativePoint point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ScreenToClient(IntPtr hWnd, ref NativePoint lpPoint);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    private readonly record struct GlideCardSlot(Control Card, int LayoutX, int LayoutY, Size Size);
+    private sealed class CardSpriteEntry(Bitmap sprite, Size size, int epoch)
+    {
+        public Bitmap Sprite { get; } = sprite;
+        public Size Size { get; } = size;
+        public int Epoch { get; } = epoch;
+    }
+
     private readonly System.Windows.Forms.Timer _scrollFrameTimer;
     private readonly System.Windows.Forms.Timer _scrollSettleTimer;
+    private readonly System.Windows.Forms.Timer _spritePrewarmTimer;
+    private readonly System.Diagnostics.Stopwatch _glideStepClock = new();
+    private readonly Dictionary<Control, CardSpriteEntry> _cardSprites = [];
+    private readonly List<GlideCardSlot> _glideCards = [];
+    private int[] _captureBlackScratch = [];
+    private int[] _captureWhiteScratch = [];
+    private ScrollGlideOverlay? _glideOverlay;
+    private bool _highResTimerAcquired;
+    private bool _capturingCardSprite;
     private bool _scrollFramePending;
     private bool _scrollInProgress;
+    private bool _smoothGlideActive;
+    private bool _glideOverlayShown;
+    private bool _applyingScrollPosition;
+    private bool _suspendSpriteInvalidation;
+    private float _smoothCurrentY;
+    private float _smoothTargetY;
+    private float _smoothVelocityY;
+    private float _activeSpringOmega = SmoothWheelSpringOmega;
     private int _scrollRefreshVersion;
-    private float _wheelPixelRemainder;
+    private int _spriteMutationEpoch = 1;
+    private int _glideFrameCount;
+    private int _lastSpriteViewportWidth = -1;
 
     public event EventHandler? ViewportChanged;
 
@@ -2219,6 +2556,8 @@ internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel, IBackdropPassth
     public bool UseBackdropSurface { get; set; }
 
     internal bool IsScrollInProgress => _scrollInProgress;
+
+    internal Control? GlideOverlayControl => _glideOverlay;
 
     public BufferedFlowLayoutPanel()
     {
@@ -2235,6 +2574,134 @@ internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel, IBackdropPassth
             Interval = ScrollSettleDelayMilliseconds
         };
         _scrollSettleTimer.Tick += HandleScrollSettled;
+        _spritePrewarmTimer = new System.Windows.Forms.Timer
+        {
+            Interval = 220
+        };
+        _spritePrewarmTimer.Tick += HandleSpritePrewarmTick;
+    }
+
+    internal void SetSuspendSpriteInvalidation(bool suspend)
+    {
+        _suspendSpriteInvalidation = suspend;
+        if (suspend)
+        {
+            _spritePrewarmTimer.Stop();
+        }
+    }
+
+    internal void ScheduleSpritePrewarm(int delayMilliseconds = 220)
+    {
+        if (!_glideOverlayShown && !_suspendSpriteInvalidation && Visible && IsHandleCreated && !IsDisposed)
+        {
+            _spritePrewarmTimer.Stop();
+            _spritePrewarmTimer.Interval = Math.Max(30, delayMilliseconds);
+            _spritePrewarmTimer.Start();
+        }
+    }
+
+    internal void InvalidateCardSprites()
+    {
+        unchecked
+        {
+            _spriteMutationEpoch++;
+        }
+        ScheduleSpritePrewarm(220);
+    }
+
+    internal void CancelSmoothGlide(bool clearSprites = false)
+    {
+        _scrollFrameTimer.Stop();
+        _scrollSettleTimer.Stop();
+        _spritePrewarmTimer.Stop();
+        _smoothGlideActive = false;
+        _scrollInProgress = false;
+        _smoothVelocityY = 0F;
+        HideGlideOverlay(commitScrollPosition: false);
+        if (clearSprites)
+        {
+            ClearAllCardSprites();
+        }
+    }
+
+    internal void CancelSmoothGlideAndClearSprites() => CancelSmoothGlide(clearSprites: true);
+
+    internal void ReleaseCardSprite(Control control)
+    {
+        if (_cardSprites.Remove(control, out var entry))
+        {
+            entry.Sprite.Dispose();
+        }
+    }
+
+    internal void ResetScrollPositionFast()
+    {
+        _scrollFrameTimer.Stop();
+        _scrollSettleTimer.Stop();
+        _smoothGlideActive = false;
+        _scrollInProgress = false;
+        _smoothCurrentY = 0F;
+        _smoothTargetY = 0F;
+        _smoothVelocityY = 0F;
+        HideGlideOverlay(commitScrollPosition: false);
+        if (!IsDisposed && IsHandleCreated && AutoScrollPosition != Point.Empty)
+        {
+            _applyingScrollPosition = true;
+            try
+            {
+                AutoScrollPosition = Point.Empty;
+            }
+            finally
+            {
+                _applyingScrollPosition = false;
+            }
+        }
+    }
+
+    protected override void OnControlAdded(ControlEventArgs e)
+    {
+        base.OnControlAdded(e);
+        if (!_suspendSpriteInvalidation)
+        {
+            ScheduleSpritePrewarm(220);
+        }
+    }
+
+    protected override void OnControlRemoved(ControlEventArgs e)
+    {
+        if (!_suspendSpriteInvalidation && e.Control != null && _cardSprites.Remove(e.Control, out var entry))
+        {
+            entry.Sprite.Dispose();
+        }
+        base.OnControlRemoved(e);
+        if (!_suspendSpriteInvalidation)
+        {
+            ScheduleSpritePrewarm(220);
+        }
+    }
+
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        if (_glideOverlayShown)
+        {
+            CommitAndHideGlideOverlay();
+        }
+        if (Width != _lastSpriteViewportWidth)
+        {
+            _lastSpriteViewportWidth = Width;
+            ClearAllCardSprites();
+        }
+        ScheduleSpritePrewarm(220);
+    }
+
+    protected override void OnLayout(LayoutEventArgs levent)
+    {
+        base.OnLayout(levent);
+        if (!_applyingScrollPosition && !_glideOverlayShown && !_suspendSpriteInvalidation)
+        {
+            ScheduleSpritePrewarm(220);
+        }
     }
 
     protected override void OnPaintBackground(PaintEventArgs e)
@@ -2247,10 +2714,63 @@ internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel, IBackdropPassth
         base.OnPaintBackground(e);
     }
 
+    protected override void WndProc(ref Message m)
+    {
+        if ((m.Msg == WmVScroll || m.Msg == WmHScroll) &&
+            !_applyingScrollPosition &&
+            Visible &&
+            IsHandleCreated &&
+            !IsDisposed)
+        {
+            if (_glideOverlayShown)
+            {
+                HideGlideOverlay(commitScrollPosition: false);
+            }
+            var before = AutoScrollPosition;
+            var usedAtomicRedraw = NativeWindowTheme.CanSuspendRedraw(this);
+            _applyingScrollPosition = true;
+            try
+            {
+                base.WndProc(ref m);
+            }
+            finally
+            {
+                _applyingScrollPosition = false;
+            }
+
+            if (AutoScrollPosition != before)
+            {
+                var syncedY = Math.Max(0, -AutoScrollPosition.Y);
+                _smoothCurrentY = syncedY;
+                _smoothTargetY = syncedY;
+                _smoothVelocityY = 0F;
+                _smoothGlideActive = false;
+                _scrollInProgress = true;
+                _scrollSettleTimer.Stop();
+                _scrollSettleTimer.Start();
+                ViewportChanged?.Invoke(this, EventArgs.Empty);
+                if (usedAtomicRedraw)
+                {
+                    NativeWindowTheme.FlushViewportNow(this);
+                }
+                else
+                {
+                    InvalidateVisibleViewport(flush: Visible);
+                }
+            }
+            return;
+        }
+
+        base.WndProc(ref m);
+    }
+
     protected override void OnScroll(ScrollEventArgs se)
     {
         base.OnScroll(se);
-        QueueScrollRefresh();
+        if (!_applyingScrollPosition)
+        {
+            QueueScrollRefresh();
+        }
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)
@@ -2286,7 +2806,7 @@ internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel, IBackdropPassth
         var maxScrollY = Math.Max(0, DisplayRectangle.Height - ClientSize.Height);
         if (maxScrollY <= 0)
         {
-            _wheelPixelRemainder = 0F;
+            _smoothGlideActive = false;
             return false;
         }
 
@@ -2294,34 +2814,180 @@ internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel, IBackdropPassth
         var wheelUnit = Math.Max(1, SystemInformation.MouseWheelScrollDelta);
         var stepPixels = LogicalWheelStepPixels * dpiScale;
         var deltaPixels = -(wheelDelta / (float)wheelUnit) * stepPixels;
-
-        // Reset sub-pixel remainder on direction change so reversal feels immediate.
-        if ((_wheelPixelRemainder > 0F && deltaPixels < 0F) ||
-            (_wheelPixelRemainder < 0F && deltaPixels > 0F))
-        {
-            _wheelPixelRemainder = 0F;
-        }
-
-        var totalPixels = deltaPixels + _wheelPixelRemainder;
-        var wholePixels = (int)MathF.Truncate(totalPixels);
-        _wheelPixelRemainder = totalPixels - wholePixels;
-        if (wholePixels == 0)
+        if (MathF.Abs(deltaPixels) < 0.25F)
         {
             return true;
         }
 
+        _activeSpringOmega = Math.Abs(wheelDelta) >= (int)(wheelUnit * 0.75F)
+            ? SmoothWheelSpringOmega
+            : TouchpadSpringOmega;
+
+        var actualY = _glideOverlayShown
+            ? _smoothCurrentY
+            : (float)Math.Max(0, -AutoScrollPosition.Y);
+        if (!_smoothGlideActive && !_glideOverlayShown)
+        {
+            _smoothCurrentY = actualY;
+            _smoothTargetY = actualY;
+            _smoothVelocityY = 0F;
+        }
+        else if ((deltaPixels > 0F && (_smoothTargetY < _smoothCurrentY - 1F || _smoothVelocityY < -10F)) ||
+                 (deltaPixels < 0F && (_smoothTargetY > _smoothCurrentY + 1F || _smoothVelocityY > 10F)))
+        {
+            // Shed opposite-direction momentum immediately so wheel reversal feels instant.
+            _smoothTargetY = _smoothCurrentY;
+            _smoothVelocityY = 0F;
+        }
+
+        var nextTargetY = Math.Clamp(_smoothTargetY + deltaPixels, 0F, maxScrollY);
+        if (MathF.Abs(nextTargetY - actualY) < 0.5F && !_smoothGlideActive)
+        {
+            return true;
+        }
+
+        _smoothTargetY = nextTargetY;
+        _scrollInProgress = true;
+        _scrollSettleTimer.Stop();
+        _scrollSettleTimer.Start();
+
+        if (!_smoothGlideActive)
+        {
+            _smoothGlideActive = true;
+            _glideStepClock.Restart();
+            if (CanUseGlideCompositor())
+            {
+                EnsureGlideOverlayShown();
+            }
+            StepSmoothGlide(initialKick: true);
+        }
+
+        if (_smoothGlideActive && !_scrollFrameTimer.Enabled)
+        {
+            _scrollFrameTimer.Start();
+        }
+        return true;
+    }
+
+    private void StepSmoothGlide(bool initialKick)
+    {
+        if (!AutoScroll || IsDisposed || Disposing || !IsHandleCreated)
+        {
+            _smoothGlideActive = false;
+            _smoothVelocityY = 0F;
+            _scrollFrameTimer.Stop();
+            ReleaseHighResTimer();
+            return;
+        }
+
+        var maxScrollY = Math.Max(0, DisplayRectangle.Height - ClientSize.Height);
+        _smoothTargetY = Math.Clamp(_smoothTargetY, 0F, maxScrollY);
+        var displacement = _smoothCurrentY - _smoothTargetY;
+        if (MathF.Abs(displacement) <= 0.45F && MathF.Abs(_smoothVelocityY) <= 10F)
+        {
+            _smoothCurrentY = _smoothTargetY;
+            _smoothVelocityY = 0F;
+            _smoothGlideActive = false;
+            ReleaseHighResTimer();
+            if (_glideOverlayShown)
+            {
+                RenderGlideOverlayFrame();
+                _scrollSettleTimer.Stop();
+                _scrollSettleTimer.Start();
+            }
+            else
+            {
+                ApplyScrollPositionY((int)MathF.Round(_smoothTargetY));
+            }
+            return;
+        }
+
+        // Exact analytical critically damped spring (zeta = 1.0): soft ease-in, silky velocity
+        // continuity across consecutive wheel notches, and zero-overshoot feather landing.
+        var dtSeconds = initialKick
+            ? 0.010F
+            : Math.Clamp((float)_glideStepClock.Elapsed.TotalSeconds, 0.003F, 0.040F);
+        if (!initialKick)
+        {
+            _glideStepClock.Restart();
+        }
+
+        var omega = _activeSpringOmega;
+        var exp = MathF.Exp(-omega * dtSeconds);
+        var temp = (_smoothVelocityY + (omega * displacement)) * dtSeconds;
+        var nextDisplacement = (displacement + temp) * exp;
+        var nextVelocity = (_smoothVelocityY - (omega * temp)) * exp;
+
+        _smoothCurrentY = Math.Clamp(_smoothTargetY + nextDisplacement, 0F, maxScrollY);
+        _smoothVelocityY = (_smoothCurrentY <= 0.01F && nextVelocity < 0F) ||
+                           (_smoothCurrentY >= maxScrollY - 0.01F && nextVelocity > 0F)
+            ? 0F
+            : nextVelocity;
+
+        if (_glideOverlayShown)
+        {
+            RenderGlideOverlayFrame();
+            _scrollSettleTimer.Stop();
+            _scrollSettleTimer.Start();
+            return;
+        }
+
+        var targetIntY = (int)MathF.Round(_smoothCurrentY);
+        var currentIntY = Math.Max(0, -AutoScrollPosition.Y);
+        if (initialKick && targetIntY == currentIntY && MathF.Abs(_smoothTargetY - currentIntY) >= 1F)
+        {
+            targetIntY = Math.Clamp(currentIntY + (_smoothTargetY > currentIntY ? 1 : -1), 0, maxScrollY);
+            _smoothCurrentY = targetIntY;
+        }
+
+        if (targetIntY != currentIntY)
+        {
+            ApplyScrollPositionY(targetIntY);
+            _scrollSettleTimer.Stop();
+            _scrollSettleTimer.Start();
+        }
+    }
+
+    private void ApplyScrollPositionY(int targetY)
+    {
+        if (!AutoScroll || IsDisposed || Disposing || !IsHandleCreated)
+        {
+            return;
+        }
+
+        var maxScrollY = Math.Max(0, DisplayRectangle.Height - ClientSize.Height);
+        var clampedTargetY = Math.Clamp(targetY, 0, maxScrollY);
         var currentY = Math.Max(0, -AutoScrollPosition.Y);
-        var targetY = Math.Clamp(currentY + wholePixels, 0, maxScrollY);
-        if (targetY == currentY)
+        if (clampedTargetY == currentY)
         {
-            _wheelPixelRemainder = 0F;
-            return true;
+            return;
         }
 
         var currentX = Math.Max(0, -AutoScrollPosition.X);
-        AutoScrollPosition = new Point(currentX, targetY);
-        QueueScrollRefresh();
-        return true;
+        var useViewportFlush = Visible && NativeWindowTheme.CanSuspendRedraw(this);
+        _applyingScrollPosition = true;
+        try
+        {
+            AutoScrollPosition = new Point(currentX, clampedTargetY);
+        }
+        finally
+        {
+            _applyingScrollPosition = false;
+        }
+
+        unchecked
+        {
+            _scrollRefreshVersion++;
+        }
+        ViewportChanged?.Invoke(this, EventArgs.Empty);
+        if (useViewportFlush)
+        {
+            NativeWindowTheme.FlushViewportNow(this);
+        }
+        else
+        {
+            InvalidateVisibleViewport(flush: false);
+        }
     }
 
     private void QueueScrollRefresh()
@@ -2343,6 +3009,16 @@ internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel, IBackdropPassth
 
     private void HandleScrollFrame(object? sender, EventArgs e)
     {
+        if (_smoothGlideActive)
+        {
+            StepSmoothGlide(initialKick: false);
+            if (!_smoothGlideActive && !_scrollFramePending)
+            {
+                _scrollFrameTimer.Stop();
+            }
+            return;
+        }
+
         if (!_scrollFramePending)
         {
             _scrollFrameTimer.Stop();
@@ -2360,25 +3036,31 @@ internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel, IBackdropPassth
         }
 
         ViewportChanged?.Invoke(this, EventArgs.Empty);
-        // Coalesce visible-viewport invalidations into Windows' natural WM_PAINT pass
-        // instead of forcing synchronous multi-hundred-HWND Update() calls per wheel notch.
-        InvalidateVisibleViewport(flush: false);
+        InvalidateVisibleViewport(flush: Visible);
     }
 
     private void HandleScrollSettled(object? sender, EventArgs e)
     {
+        if (_smoothGlideActive)
+        {
+            return;
+        }
+
         _scrollSettleTimer.Stop();
         _scrollFrameTimer.Stop();
         _scrollFramePending = false;
+        ReleaseHighResTimer();
+        if (_glideOverlayShown)
+        {
+            CommitAndHideGlideOverlay();
+        }
         _scrollInProgress = false;
-        _wheelPixelRemainder = 0F;
         if (IsDisposed || Disposing || !IsHandleCreated)
         {
             return;
         }
 
         ViewportChanged?.Invoke(this, EventArgs.Empty);
-        InvalidateVisibleViewport(flush: false);
     }
 
     protected override void Dispose(bool disposing)
@@ -2387,13 +3069,574 @@ internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel, IBackdropPassth
         {
             _scrollFrameTimer.Stop();
             _scrollSettleTimer.Stop();
+            _spritePrewarmTimer.Stop();
+            ReleaseHighResTimer();
+            _smoothGlideActive = false;
+            _glideOverlayShown = false;
             _scrollInProgress = false;
             _scrollFrameTimer.Tick -= HandleScrollFrame;
             _scrollSettleTimer.Tick -= HandleScrollSettled;
+            _spritePrewarmTimer.Tick -= HandleSpritePrewarmTick;
             _scrollFrameTimer.Dispose();
             _scrollSettleTimer.Dispose();
+            _spritePrewarmTimer.Dispose();
+            if (_glideOverlay != null)
+            {
+                _glideOverlay.Parent?.Controls.Remove(_glideOverlay);
+                _glideOverlay.Dispose();
+                _glideOverlay = null;
+            }
+            ClearAllCardSprites();
         }
         base.Dispose(disposing);
+    }
+
+    private bool CanUseGlideCompositor() =>
+        OperatingSystem.IsWindows() &&
+         !_capturingCardSprite &&
+        Visible &&
+        IsHandleCreated &&
+        !IsDisposed &&
+        Width > 16 &&
+        Height > 16 &&
+        Controls.Count > 0 &&
+        Parent is BufferedViewportHostPanel { Visible: true, IsHandleCreated: true } &&
+        TopLevelControl is Form { Visible: true, WindowState: not FormWindowState.Minimized };
+
+    private void AcquireHighResTimer()
+    {
+        if (_highResTimerAcquired || !OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        try
+        {
+            _ = timeBeginPeriod(1);
+            _highResTimerAcquired = true;
+        }
+        catch
+        {
+            // Optional multimedia timer boost only.
+        }
+    }
+
+    private void ReleaseHighResTimer()
+    {
+        if (!_highResTimerAcquired || !OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        _highResTimerAcquired = false;
+        try
+        {
+            _ = timeEndPeriod(1);
+        }
+        catch
+        {
+            // Optional multimedia timer boost only.
+        }
+    }
+
+    private void HandleSpritePrewarmTick(object? sender, EventArgs e)
+    {
+        _spritePrewarmTimer.Stop();
+        if (_scrollInProgress || _glideOverlayShown || _suspendSpriteInvalidation || !CanUseGlideCompositor())
+        {
+            return;
+        }
+
+        // Prune disposed controls lazily so sprites for cached tabs stay warm across switches.
+        if (_cardSprites.Count > 0)
+        {
+            List<Control>? deadKeys = null;
+            foreach (var pair in _cardSprites)
+            {
+                if (pair.Key.IsDisposed)
+                {
+                    (deadKeys ??= []).Add(pair.Key);
+                }
+            }
+            if (deadKeys != null)
+            {
+                foreach (var dead in deadKeys)
+                {
+                    if (_cardSprites.Remove(dead, out var deadEntry))
+                    {
+                        deadEntry.Sprite.Dispose();
+                    }
+                }
+            }
+        }
+
+        var scrollOffsetY = Math.Max(0, -AutoScrollPosition.Y);
+        var prewarmLimitBottom = scrollOffsetY + ClientSize.Height + 360;
+        var prewarmTop = Math.Max(0, scrollOffsetY - 180);
+        var capturedOne = false;
+        var hasMoreUncached = false;
+        foreach (Control card in Controls)
+        {
+            if (!card.Visible || card.IsDisposed || !card.IsHandleCreated || card.Width <= 1 || card.Height <= 1)
+            {
+                continue;
+            }
+
+            var layoutY = card.Top + scrollOffsetY;
+            if (layoutY + card.Height < prewarmTop || layoutY > prewarmLimitBottom)
+            {
+                continue;
+            }
+
+            if (_cardSprites.TryGetValue(card, out var existing) &&
+                existing.Size == card.Size &&
+                existing.Epoch == _spriteMutationEpoch)
+            {
+                continue;
+            }
+
+            if (!capturedOne)
+            {
+                _ = GetOrCreateCardSprite(card);
+                capturedOne = true;
+            }
+            else
+            {
+                hasMoreUncached = true;
+                break;
+            }
+        }
+
+        if (hasMoreUncached && !_scrollInProgress && !_glideOverlayShown && !_suspendSpriteInvalidation && !IsDisposed)
+        {
+            _spritePrewarmTimer.Interval = 55;
+            _spritePrewarmTimer.Start();
+        }
+    }
+
+    private void EnsureGlideOverlayShown()
+    {
+        if (Parent is not BufferedViewportHostPanel host)
+        {
+            return;
+        }
+
+        if (_glideOverlay == null || _glideOverlay.IsDisposed)
+        {
+            _glideOverlay = new ScrollGlideOverlay(this)
+            {
+                Visible = false,
+                Name = "ScrollGlideOverlay"
+            };
+            host.Controls.Add(_glideOverlay);
+        }
+
+        SnapshotGlideCardSlots();
+        WarmVisibleGlideSprites(_smoothCurrentY, lookaheadPixels: 180);
+        _glideOverlay.Bounds = Bounds;
+        if (!_glideOverlayShown)
+        {
+            _glideOverlayShown = true;
+            _glideOverlay.Visible = true;
+            _glideOverlay.BringToFront();
+        }
+        AcquireHighResTimer();
+    }
+
+    private void SnapshotGlideCardSlots()
+    {
+        _glideCards.Clear();
+        var scrollOffsetX = Math.Max(0, -AutoScrollPosition.X);
+        var scrollOffsetY = Math.Max(0, -AutoScrollPosition.Y);
+        foreach (Control card in Controls)
+        {
+            if (!card.Visible || card.IsDisposed || !card.IsHandleCreated || card.Width <= 1 || card.Height <= 1)
+            {
+                continue;
+            }
+
+            _glideCards.Add(new GlideCardSlot(
+                card,
+                card.Left + scrollOffsetX,
+                card.Top + scrollOffsetY,
+                card.Size));
+        }
+    }
+
+    private void WarmVisibleGlideSprites(float scrollY, int lookaheadPixels)
+    {
+        var viewTop = (int)MathF.Floor(scrollY) - 60;
+        var viewBottom = (int)MathF.Ceiling(scrollY) + ClientSize.Height + lookaheadPixels;
+        foreach (var slot in _glideCards)
+        {
+            if (slot.LayoutY + slot.Size.Height < viewTop || slot.LayoutY > viewBottom)
+            {
+                continue;
+            }
+
+            _ = GetOrCreateCardSprite(slot.Card);
+        }
+    }
+
+    private void RenderGlideOverlayFrame()
+    {
+        if (!_glideOverlayShown || _glideOverlay == null || _glideOverlay.IsDisposed || !_glideOverlay.IsHandleCreated)
+        {
+            return;
+        }
+
+        WarmVisibleGlideSprites(_smoothCurrentY, lookaheadPixels: 80);
+        unchecked
+        {
+            _glideFrameCount++;
+        }
+        _glideOverlay.Invalidate();
+        _glideOverlay.Update();
+    }
+
+    private void CommitAndHideGlideOverlay()
+    {
+        if (!_glideOverlayShown)
+        {
+            return;
+        }
+
+        var targetY = (int)MathF.Round(_smoothCurrentY);
+        var maxScrollY = Math.Max(0, DisplayRectangle.Height - ClientSize.Height);
+        var clampedTargetY = Math.Clamp(targetY, 0, maxScrollY);
+        var currentY = Math.Max(0, -AutoScrollPosition.Y);
+        var moved = false;
+        if (clampedTargetY != currentY && AutoScroll && !IsDisposed && IsHandleCreated)
+        {
+            var currentX = Math.Max(0, -AutoScrollPosition.X);
+            _applyingScrollPosition = true;
+            try
+            {
+                AutoScrollPosition = new Point(currentX, clampedTargetY);
+            }
+            finally
+            {
+                _applyingScrollPosition = false;
+            }
+            unchecked
+            {
+                _scrollRefreshVersion++;
+            }
+            moved = true;
+        }
+
+        // Hide the sibling overlay BEFORE flushing the viewport; while _glideOverlay is
+        // visible in front of this panel, WS_CLIPCHILDREN clips out FlushViewportNow(this).
+        HideGlideOverlay(commitScrollPosition: false);
+        if (moved)
+        {
+            NativeWindowTheme.FlushViewportNow(this);
+        }
+    }
+
+    private void HideGlideOverlay(bool commitScrollPosition)
+    {
+        if (commitScrollPosition && _glideOverlayShown)
+        {
+            CommitAndHideGlideOverlay();
+            return;
+        }
+
+        _glideOverlayShown = false;
+        ReleaseHighResTimer();
+        if (_glideOverlay is { IsDisposed: false })
+        {
+            _glideOverlay.Visible = false;
+        }
+    }
+
+    private void HandleOverlayMouseDown(MouseEventArgs e)
+    {
+        _smoothGlideActive = false;
+        _smoothVelocityY = 0F;
+        _scrollFrameTimer.Stop();
+        _scrollSettleTimer.Stop();
+        CommitAndHideGlideOverlay();
+        _scrollInProgress = false;
+        ViewportChanged?.Invoke(this, EventArgs.Empty);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var screenPt = PointToScreen(e.Location);
+        var nativeScreen = new NativePoint { X = screenPt.X, Y = screenPt.Y };
+        var targetHwnd = WindowFromPoint(nativeScreen);
+        if (targetHwnd != IntPtr.Zero && targetHwnd != _glideOverlay?.Handle)
+        {
+            var clientPt = nativeScreen;
+            if (ScreenToClient(targetHwnd, ref clientPt))
+            {
+                var lParam = (IntPtr)(((clientPt.Y & 0xFFFF) << 16) | (clientPt.X & 0xFFFF));
+                var msg = e.Button == MouseButtons.Right ? WmRButtonDown : WmLButtonDown;
+                var wParam = (IntPtr)(e.Button == MouseButtons.Right ? 0x0002 : 0x0001);
+                _ = PostMessage(targetHwnd, msg, wParam, lParam);
+            }
+        }
+    }
+
+    private Bitmap? GetOrCreateCardSprite(Control card)
+    {
+        if (card.IsDisposed || !card.IsHandleCreated || card.Width <= 1 || card.Height <= 1)
+        {
+            return null;
+        }
+
+        if (_cardSprites.TryGetValue(card, out var existing) &&
+            existing.Size == card.Size &&
+            existing.Epoch == _spriteMutationEpoch)
+        {
+            return existing.Sprite;
+        }
+
+        existing?.Sprite.Dispose();
+        var captured = CaptureCardTranslucentSprite(card);
+        if (captured == null)
+        {
+            return null;
+        }
+
+        _cardSprites[card] = new CardSpriteEntry(captured, card.Size, _spriteMutationEpoch);
+        return captured;
+    }
+
+    private Bitmap? CaptureCardTranslucentSprite(Control card)
+    {
+        var w = card.Width;
+        var h = card.Height;
+        if (w <= 1 || h <= 1 || _capturingCardSprite)
+        {
+            return null;
+        }
+
+        _capturingCardSprite = true;
+        try
+        {
+            var rect = new Rectangle(0, 0, w, h);
+            using var bmpBlack = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+            using var bmpWhite = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+            try
+            {
+                UiDesign.CaptureSolidBackdropColor = Color.Black;
+                card.DrawToBitmap(bmpBlack, rect);
+                UiDesign.CaptureSolidBackdropColor = Color.White;
+                card.DrawToBitmap(bmpWhite, rect);
+            }
+            finally
+            {
+                UiDesign.CaptureSolidBackdropColor = null;
+            }
+
+            var sprite = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            var pixelCount = w * h;
+            if (_captureBlackScratch.Length < pixelCount)
+            {
+                _captureBlackScratch = new int[pixelCount];
+            }
+            if (_captureWhiteScratch.Length < pixelCount)
+            {
+                _captureWhiteScratch = new int[pixelCount];
+            }
+
+            var bData = bmpBlack.LockBits(rect, System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            var wData = bmpWhite.LockBits(rect, System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            var sData = sprite.LockBits(rect, System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            try
+            {
+                Marshal.Copy(bData.Scan0, _captureBlackScratch, 0, pixelCount);
+                Marshal.Copy(wData.Scan0, _captureWhiteScratch, 0, pixelCount);
+                var blackBuf = _captureBlackScratch;
+                var whiteBuf = _captureWhiteScratch;
+                for (var i = 0; i < pixelCount; i++)
+                {
+                    var bPx = blackBuf[i];
+                    var wPx = whiteBuf[i];
+                    var bR = (bPx >> 16) & 0xFF;
+                    var bG = (bPx >> 8) & 0xFF;
+                    var bB = bPx & 0xFF;
+                    var wR = (wPx >> 16) & 0xFF;
+                    var wG = (wPx >> 8) & 0xFF;
+                    var wB = wPx & 0xFF;
+                    var alpha = 255 - (((wR - bR) + (wG - bG) + (wB - bB) + 1) / 3);
+                    if (alpha <= 0)
+                    {
+                        blackBuf[i] = 0;
+                        continue;
+                    }
+                    if (alpha > 255)
+                    {
+                        alpha = 255;
+                    }
+                    var pR = bR <= alpha ? bR : alpha;
+                    var pG = bG <= alpha ? bG : alpha;
+                    var pB = bB <= alpha ? bB : alpha;
+                    blackBuf[i] = (alpha << 24) | (pR << 16) | (pG << 8) | pB;
+                }
+                Marshal.Copy(blackBuf, 0, sData.Scan0, pixelCount);
+            }
+            finally
+            {
+                bmpBlack.UnlockBits(bData);
+                bmpWhite.UnlockBits(wData);
+                sprite.UnlockBits(sData);
+            }
+
+            return sprite;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            _capturingCardSprite = false;
+        }
+    }
+
+    private void ClearAllCardSprites()
+    {
+        foreach (var entry in _cardSprites.Values)
+        {
+            entry.Sprite.Dispose();
+        }
+        _cardSprites.Clear();
+    }
+
+    private void PaintGlideOverlaySurface(Graphics g)
+    {
+        var fullBounds = new Rectangle(0, 0, Width, Height);
+        if (!UseBackdropSurface || !UiDesign.TryPaintBackdrop(g, this, fullBounds))
+        {
+            g.Clear(BackColor);
+        }
+
+        var viewportWidth = Math.Max(1, ClientSize.Width);
+        var viewportHeight = Math.Max(1, ClientSize.Height);
+        var scrollY = (int)MathF.Round(_smoothCurrentY);
+
+        var prevClip = g.Clip;
+        var prevSmoothing = g.SmoothingMode;
+        var prevInterpolation = g.InterpolationMode;
+        var prevPixelOffset = g.PixelOffsetMode;
+        var prevCompositing = g.CompositingMode;
+        g.SetClip(new Rectangle(0, 0, viewportWidth, viewportHeight));
+        g.SmoothingMode = SmoothingMode.None;
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        g.PixelOffsetMode = PixelOffsetMode.None;
+        g.CompositingMode = CompositingMode.SourceOver;
+        try
+        {
+            foreach (var slot in _glideCards)
+            {
+                var drawY = slot.LayoutY - scrollY;
+                if (drawY + slot.Size.Height <= 0 || drawY >= viewportHeight)
+                {
+                    continue;
+                }
+
+                var sprite = GetOrCreateCardSprite(slot.Card);
+                if (sprite == null)
+                {
+                    continue;
+                }
+
+                g.DrawImage(
+                    sprite,
+                    new Rectangle(slot.LayoutX, drawY, sprite.Width, sprite.Height),
+                    0,
+                    0,
+                    sprite.Width,
+                    sprite.Height,
+                    GraphicsUnit.Pixel);
+            }
+        }
+        finally
+        {
+            g.CompositingMode = prevCompositing;
+            g.PixelOffsetMode = prevPixelOffset;
+            g.InterpolationMode = prevInterpolation;
+            g.SmoothingMode = prevSmoothing;
+            g.Clip = prevClip;
+        }
+
+        // Draw matching scrollbar track & smooth proportional thumb along the right gutter
+        var sbWidth = Width - viewportWidth;
+        var totalHeight = DisplayRectangle.Height;
+        var maxScrollY = Math.Max(0, totalHeight - viewportHeight);
+        if (sbWidth >= 6 && maxScrollY > 0 && totalHeight > 0)
+        {
+            var dark = BackColor.GetBrightness() < 0.45F;
+            var trackRect = new Rectangle(viewportWidth, 0, sbWidth, Height);
+            using (var trackBrush = new SolidBrush(dark ? Color.FromArgb(200, 14, 13, 22) : Color.FromArgb(190, 226, 222, 246)))
+            {
+                g.FillRectangle(trackBrush, trackRect);
+            }
+
+            var dpiScale = Math.Max(1F, DeviceDpi / 96F);
+            var inset = Math.Max(2, (int)MathF.Round(3F * dpiScale));
+            var trackUsable = Math.Max(24, Height - (inset * 2));
+            var thumbHeight = Math.Clamp((int)MathF.Round((float)viewportHeight / totalHeight * trackUsable), (int)(28F * dpiScale), trackUsable);
+            var thumbTravel = Math.Max(0, trackUsable - thumbHeight);
+            var ratio = Math.Clamp(_smoothCurrentY / maxScrollY, 0F, 1F);
+            var thumbTop = inset + (ratio * thumbTravel);
+            var thumbWidth = Math.Max(4F, sbWidth - (inset * 2F));
+            var thumbBounds = new RectangleF(viewportWidth + ((sbWidth - thumbWidth) / 2F), thumbTop, thumbWidth, thumbHeight);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var thumbBrush = new SolidBrush(dark ? Color.FromArgb(180, 164, 152, 210) : Color.FromArgb(185, 132, 118, 198));
+            g.FillRoundedRectangle(thumbBrush, thumbBounds, thumbWidth / 2F);
+        }
+    }
+
+    private sealed class ScrollGlideOverlay : Control
+    {
+        private readonly BufferedFlowLayoutPanel _owner;
+
+        public ScrollGlideOverlay(BufferedFlowLayoutPanel owner)
+        {
+            _owner = owner;
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.UserPaint |
+                ControlStyles.Opaque,
+                true);
+            UpdateStyles();
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs pevent)
+        {
+            // Opaque + AllPaintingInWmPaint: full surface painted in OnPaint.
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            _owner.PaintGlideOverlaySurface(e.Graphics);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            _owner.HandleOverlayMouseDown(e);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (e.Delta != 0 && _owner.ScrollByMouseWheelDelta(e.Delta))
+            {
+                if (e is HandledMouseEventArgs handled)
+                {
+                    handled.Handled = true;
+                }
+                return;
+            }
+            base.OnMouseWheel(e);
+        }
     }
 
     /// <summary>
@@ -2595,8 +3838,11 @@ internal static class NativeWindowTheme
     private const int DwmwaUseImmersiveDarkMode = 20;
     private const int WmSetRedraw = 0x000B;
     private const uint RdwInvalidate = 0x0001;
+    private const uint RdwErase = 0x0004;
     private const uint RdwAllChildren = 0x0080;
     private const uint RdwUpdateNow = 0x0100;
+
+    internal static IDisposable EmptyRedrawScope => RedrawScope.Empty;
 
     [DllImport("dwmapi.dll", PreserveSig = true)]
     private static extern int DwmSetWindowAttribute(
@@ -2618,6 +3864,15 @@ internal static class NativeWindowTheme
         IntPtr wParam,
         IntPtr lParam);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool RedrawWindow(
@@ -2626,18 +3881,91 @@ internal static class NativeWindowTheme
         IntPtr updateRegion,
         uint flags);
 
-    public static IDisposable SuspendRedraw(Control control)
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RedrawWindow(
+        IntPtr windowHandle,
+        ref NativeRect updateRectangle,
+        IntPtr updateRegion,
+        uint flags);
+
+    internal static bool CanSuspendRedraw(Control control)
     {
-        var isTopLevelWindow = control is Form || ReferenceEquals(control.TopLevelControl, control);
-        if (!ShouldSuspendRedraw(isTopLevelWindow) ||
-            !OperatingSystem.IsWindows() ||
+        if (control is Form ||
+            control.TopLevelControl is not Form hostForm ||
+            ReferenceEquals(hostForm, control))
+        {
+            return false;
+        }
+
+        return ShouldSuspendRedraw(isTopLevelWindow: false) &&
+               OperatingSystem.IsWindows() &&
+               !control.IsDisposed &&
+               control.IsHandleCreated &&
+               hostForm.Visible;
+    }
+
+    private static readonly Dictionary<IntPtr, int> SuspendDepthByHandle = [];
+
+    internal static bool IsRedrawSuspended(Control? control)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
+        lock (SuspendDepthByHandle)
+        {
+            if (SuspendDepthByHandle.Count == 0)
+            {
+                return false;
+            }
+
+            for (var current = control; current != null; current = current.Parent)
+            {
+                if (!current.IsDisposed &&
+                    current.IsHandleCreated &&
+                    SuspendDepthByHandle.TryGetValue(current.Handle, out var depth) &&
+                    depth > 0)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public static IDisposable SuspendRedraw(Control control) =>
+        CanSuspendRedraw(control) ? new RedrawScope(control) : RedrawScope.Empty;
+
+    public static void FlushViewportNow(Control control)
+    {
+        if (!OperatingSystem.IsWindows() ||
             control.IsDisposed ||
             !control.IsHandleCreated)
         {
-            return RedrawScope.Empty;
+            return;
         }
 
-        return new RedrawScope(control);
+        var clientSize = control.ClientSize;
+        if (clientSize.Width <= 0 || clientSize.Height <= 0)
+        {
+            return;
+        }
+
+        var viewportRect = new NativeRect
+        {
+            Left = 0,
+            Top = 0,
+            Right = clientSize.Width,
+            Bottom = clientSize.Height
+        };
+        _ = RedrawWindow(
+            control.Handle,
+            ref viewportRect,
+            IntPtr.Zero,
+            RdwInvalidate | RdwAllChildren | RdwUpdateNow);
     }
 
     private static bool ShouldSuspendRedraw(bool isTopLevelWindow) => !isTopLevelWindow;
@@ -2717,23 +4045,74 @@ internal static class NativeWindowTheme
         {
             _control = control;
             _windowHandle = control.Handle;
-            _ = SendMessage(_windowHandle, WmSetRedraw, IntPtr.Zero, IntPtr.Zero);
+            var shouldSendSuspend = false;
+            lock (SuspendDepthByHandle)
+            {
+                var nextDepth = SuspendDepthByHandle.GetValueOrDefault(_windowHandle) + 1;
+                SuspendDepthByHandle[_windowHandle] = nextDepth;
+                shouldSendSuspend = nextDepth == 1;
+            }
+            if (shouldSendSuspend)
+            {
+                _ = SendMessage(_windowHandle, WmSetRedraw, IntPtr.Zero, IntPtr.Zero);
+            }
         }
 
         public void Dispose()
         {
             var control = Interlocked.Exchange(ref _control, null);
-            if (control == null || control.IsDisposed || !control.IsHandleCreated)
+            if (control == null)
+            {
+                return;
+            }
+
+            var shouldResume = false;
+            lock (SuspendDepthByHandle)
+            {
+                if (SuspendDepthByHandle.TryGetValue(_windowHandle, out var depth))
+                {
+                    if (depth <= 1)
+                    {
+                        SuspendDepthByHandle.Remove(_windowHandle);
+                        shouldResume = true;
+                    }
+                    else
+                    {
+                        SuspendDepthByHandle[_windowHandle] = depth - 1;
+                    }
+                }
+            }
+
+            if (!shouldResume || control.IsDisposed || !control.IsHandleCreated)
             {
                 return;
             }
 
             _ = SendMessage(_windowHandle, WmSetRedraw, new IntPtr(1), IntPtr.Zero);
-            _ = RedrawWindow(
-                _windowHandle,
-                IntPtr.Zero,
-                IntPtr.Zero,
-                RdwInvalidate | RdwAllChildren | RdwUpdateNow);
+            var clientSize = control.ClientSize;
+            if (clientSize.Width > 0 && clientSize.Height > 0)
+            {
+                var viewportRect = new NativeRect
+                {
+                    Left = 0,
+                    Top = 0,
+                    Right = clientSize.Width,
+                    Bottom = clientSize.Height
+                };
+                _ = RedrawWindow(
+                    _windowHandle,
+                    ref viewportRect,
+                    IntPtr.Zero,
+                    RdwInvalidate | RdwErase | RdwAllChildren | RdwUpdateNow);
+            }
+            else
+            {
+                _ = RedrawWindow(
+                    _windowHandle,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    RdwInvalidate | RdwErase | RdwAllChildren | RdwUpdateNow);
+            }
         }
     }
 }

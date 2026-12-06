@@ -38,8 +38,6 @@
     quotaRefreshTimer: null,
     quotaInFlight: false,
     quotaRequest: 0,
-    codexThemes: [],
-    themesLoaded: false,
     systemSettings: null,
     settingsLoaded: false,
     editingAccountId: null,
@@ -83,7 +81,7 @@
 
   function cacheElements() {
     const ids = [
-      "appShell", "versionLabel", "themeButton", "themeLabel", "accountsPage", "historyPage", "statusPage", "usagePage", "quotaPage", "themesPage", "settingsPage",
+      "appShell", "versionLabel", "themeButton", "themeLabel", "accountsPage", "historyPage", "statusPage", "usagePage", "quotaPage", "settingsPage",
       "importButton", "addAccountButton", "currentInitial", "currentName", "currentAuth",
       "currentLoginStatus", "heroTokens", "heroValueLabel", "heroValue", "launchCurrentButton", "accountCount",
       "accountSearch", "accountList", "detailEmpty", "accountDetail", "detailAvatar", "detailName",
@@ -98,9 +96,7 @@
       "chartSubtitle", "chartTotal", "usageChart", "chartWrap", "chartTooltip", "chartEmpty",
       "modelRing", "modelCount", "modelLegend", "breakdownBars",
       "quotaAccountFilter", "refreshQuotaButton", "quotaUpdatedAt", "quotaGrid",
-      "refreshThemesButton", "restoreThemeButton", "themeGrid", "customThemeForm", "customThemeName",
-      "customThemeMode", "customThemeCodeTheme", "customThemeAccent", "customThemeSurface", "customThemeText",
-      "customThemeBackground", "saveCustomThemeButton", "settingsForm", "projectRootInput", "launchDirectoryInput",
+      "settingsForm", "projectRootInput", "launchDirectoryInput",
       "codexAppPathInput", "codexAppPathHint", "chooseCodexAppButton", "autoDetectCodexAppButton",
       "proxyHostInput", "proxyPortInput", "proxyAutoDetectInput", "detectProxyButton", "detectedProxyStatus",
       "checkOfficialModelsButton", "officialModelsStatus",
@@ -197,11 +193,6 @@
       renderQuota();
     });
     el.refreshQuotaButton.addEventListener("click", () => loadQuota(true));
-
-    el.refreshThemesButton.addEventListener("click", () => loadCodexThemes(true));
-    el.restoreThemeButton.addEventListener("click", restoreOfficialCodexTheme);
-    el.themeGrid.addEventListener("click", handleThemeAction);
-    el.customThemeForm.addEventListener("submit", saveCustomCodexTheme);
 
     el.settingsForm.addEventListener("submit", saveSettings);
     el.detectProxyButton.addEventListener("click", detectProxy);
@@ -1254,123 +1245,6 @@
     return ({ "app-server": "实时状态", session: "本地会话", cache: "本地快照", hybrid: "实时与本地", unavailable: "不可用" })[source] || source;
   }
 
-  async function loadCodexThemes(showLoading = false) {
-    const button = el.refreshThemesButton;
-    const oldHtml = button.innerHTML;
-    if (showLoading) {
-      button.disabled = true;
-      button.textContent = "正在读取…";
-    }
-    try {
-      const raw = await invoke("getCodexThemes");
-      const items = Array.isArray(raw?.themes) ? raw.themes : Array.isArray(raw?.items) ? raw.items : Array.isArray(raw) ? raw : [];
-      const currentId = idOf(raw?.currentThemeId || raw?.activeThemeId || raw?.codexThemeId);
-      app.codexThemes = items.map((theme, index) => normalizeCodexTheme(theme, index, currentId));
-      app.themesLoaded = true;
-      populateCustomThemeForm(raw?.customTheme || raw?.customCodexTheme);
-      renderCodexThemes();
-    } catch (error) {
-      app.themesLoaded = true;
-      app.codexThemes = [];
-      renderCodexThemes();
-      showToast("主题读取失败", friendlyError(error), "error");
-    } finally {
-      if (showLoading) {
-        button.disabled = false;
-        button.innerHTML = oldHtml;
-      }
-    }
-  }
-
-  function normalizeCodexTheme(raw, index, currentId) {
-    const id = idOf(raw?.id || raw?.themeId || raw?.name) || `theme-${index}`;
-    return {
-      id,
-      name: String(raw?.name || raw?.label || id),
-      mode: String(raw?.mode || (raw?.isDark === false ? "light" : "dark")),
-      codeTheme: String(raw?.codeTheme || raw?.codeThemeId || ""),
-      accent: validColor(raw?.accent || raw?.accentColor) || "#6173ff",
-      surface: validColor(raw?.surface || raw?.surfaceColor) || "#151b2d",
-      text: validColor(raw?.text || raw?.textColor || raw?.inkColor) || "#f2f5fb",
-      active: Boolean(raw?.active || raw?.isActive) || id === currentId,
-    };
-  }
-
-  function renderCodexThemes() {
-    if (!app.codexThemes.length) {
-      el.themeGrid.innerHTML = `<div class="empty-state"><span class="empty-state-mark">◐</span><h3>${app.themesLoaded ? "暂无可用主题" : "尚未读取主题"}</h3><p>主题服务返回本机可用方案后会显示在这里。</p></div>`;
-      return;
-    }
-    el.themeGrid.innerHTML = app.codexThemes.map((theme) => `<article class="theme-card">
-      <div class="theme-preview" style="--theme-accent:${theme.accent};--theme-surface:${theme.surface};--theme-text:${theme.text}"></div>
-      <div class="theme-card-footer"><div><strong>${escapeHtml(theme.name)}</strong><span>${escapeHtml([theme.mode === "light" ? "浅色" : "深色", theme.codeTheme].filter(Boolean).join(" · "))}</span></div><button class="mini-button" type="button" data-theme-action="apply" data-theme-id="${escapeAttr(theme.id)}" ${theme.active ? "disabled" : ""}>${theme.active ? "已应用" : "应用"}</button></div>
-    </article>`).join("");
-  }
-
-  async function handleThemeAction(event) {
-    const button = event.target.closest("[data-theme-action='apply']");
-    if (!button) return;
-    const theme = app.codexThemes.find((item) => item.id === button.dataset.themeId);
-    if (!theme) return;
-    await withButtonBusy(button, "应用中…", async () => {
-      await invoke("applyCodexTheme", theme.id);
-      app.codexThemes.forEach((item) => { item.active = item.id === theme.id; });
-      renderCodexThemes();
-      showToast("Codex 主题已应用", theme.name);
-    });
-  }
-
-  async function restoreOfficialCodexTheme() {
-    await withButtonBusy(el.restoreThemeButton, "恢复中…", async () => {
-      const result = await invoke("restoreCodexTheme");
-      await loadCodexThemes(false);
-      if (result?.runtimeRestored === false) {
-        showToast(
-          "已恢复官方主题设置",
-          result.reason || "当前 Codex App 的外观无法确认，请退出并重新启动后生效。",
-          "error",
-        );
-      } else if (result?.runtimeRestored !== true && result?.reason) {
-        showToast("已恢复官方主题设置", result.reason);
-      } else {
-        showToast("已恢复官方主题", "Codex App 已返回官方外观。");
-      }
-    });
-  }
-
-  function populateCustomThemeForm(raw) {
-    if (!raw || typeof raw !== "object") return;
-    el.customThemeName.value = String(raw.name || "");
-    el.customThemeMode.value = raw.mode === "light" || raw.isDark === false ? "light" : "dark";
-    el.customThemeCodeTheme.value = String(raw.codeTheme || raw.codeThemeId || "");
-    el.customThemeAccent.value = validColor(raw.accent || raw.accentColor) || "#6173ff";
-    el.customThemeSurface.value = validColor(raw.surface || raw.surfaceColor) || "#151b2d";
-    el.customThemeText.value = validColor(raw.text || raw.textColor || raw.inkColor) || "#f2f5fb";
-    el.customThemeBackground.value = String(raw.background || raw.backgroundImagePath || "");
-  }
-
-  async function saveCustomCodexTheme(event) {
-    event.preventDefault();
-    if (!el.customThemeForm.reportValidity()) return;
-    const payload = {
-      name: el.customThemeName.value.trim(),
-      mode: el.customThemeMode.value,
-      isDark: el.customThemeMode.value !== "light",
-      codeTheme: el.customThemeCodeTheme.value.trim(),
-      codeThemeId: el.customThemeCodeTheme.value.trim(),
-      accentColor: el.customThemeAccent.value,
-      surfaceColor: el.customThemeSurface.value,
-      textColor: el.customThemeText.value,
-      inkColor: el.customThemeText.value,
-      backgroundImagePath: el.customThemeBackground.value.trim(),
-    };
-    await withButtonBusy(el.saveCustomThemeButton, "保存中…", async () => {
-      await invoke("saveCustomTheme", payload);
-      await loadCodexThemes(false);
-      showToast("自定义主题已保存", payload.name);
-    });
-  }
-
   async function loadSettings(showLoading = false) {
     const button = el.saveSystemSettingsButton;
     const oldHtml = button.innerHTML;
@@ -1531,7 +1405,6 @@
     if (pageName === "history" && !app.historyLoaded) loadHistory(false);
     if (pageName === "status") renderStatusAccounts();
     if (pageName === "quota" && !app.quotaLoaded) loadQuota(false);
-    if (pageName === "themes" && !app.themesLoaded) loadCodexThemes(false);
     if (pageName === "settings" && !app.settingsLoaded) loadSettings(false);
   }
 
@@ -1986,13 +1859,8 @@
       renderCurrentCard();
       if (result?.handedOff) {
         showToast("启动进程已完成", `请求可能已交由正在运行的桌面应用处理，账号为“${account.name}”。`);
-      } else if (result?.rendererVerified) {
-        showToast("ChatGPT（Codex）已启动并验证", `已按“${account.name}”的独立环境打开。`);
       } else {
         showToast("桌面进程已启动", `已按“${account.name}”的独立环境发起启动；若页面仍空白，请重新安装官方桌面应用。`);
-      }
-      if (result?.theme?.ok === false) {
-        showToast("Codex App 已启动，但主题未应用", result.theme.reason || result.theme.message || "请在 Codex 主题页重试。", "error");
       }
       if (result?.metadataWarning) showToast("账号已切换", result.metadataWarning);
     });

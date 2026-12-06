@@ -17,7 +17,6 @@ const { HistoryService } = require('./services/history-service');
 const { LocalPatGateway, createPatGatewayUpstreamPreparer } = require('./services/local-pat-gateway');
 const { DAEMON_ARGUMENT, PatGatewayController } = require('./services/pat-gateway-controller');
 const { loadGatewaySecret, loadOrCreateGatewaySecret } = require('./services/gateway-secret');
-const { ThemeService, buildCustomThemeCss, normalizeCustomTheme } = require('./services/theme-service');
 const { checkAndSaveOfficialCatalog } = require('./services/model-catalog');
 const {
   checkForUpdate,
@@ -37,7 +36,6 @@ const {
 let mainWindow = null;
 let store = null;
 let cli = null;
-let themeService = null;
 let patGateway = null;
 let patGatewayNetworkSession = null;
 let accountModelCatalogs = null;
@@ -45,7 +43,6 @@ const modelRefreshCancellation = new AbortController();
 const loginStatuses = new Map();
 const oauthDrafts = new Map();
 const oauthCleanupTasks = new Set();
-const codexAppSessions = new Map();
 const retiringAccountIds = new Set();
 const activeQuotaReads = new Set();
 const runAccountActivation = createAccountActivationQueue();
@@ -102,8 +99,6 @@ function publicSettings(settings = store.loadSettings()) {
     usageRefreshSeconds: settings.usageRefreshSeconds,
     quotaRefreshSeconds: settings.quotaRefreshSeconds,
     codexAppPath: settings.codexAppPath,
-    codexThemeId: settings.codexThemeId,
-    customCodexTheme: settings.customCodexTheme,
   };
 }
 
@@ -442,22 +437,6 @@ async function deleteHistoryThread(input = {}) {
   return service.deleteThread({ codexHome: scope.codexHome, threadId: input.threadId });
 }
 
-async function findFreeDebugPort() {
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    const port = await new Promise((resolve, reject) => {
-      const server = net.createServer();
-      server.unref();
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', () => {
-        const address = server.address();
-        server.close((error) => error ? reject(error) : resolve(Number(address?.port)));
-      });
-    });
-    if (validPort(port)) return port;
-  }
-  throw new Error('无法分配 Codex App 本地调试端口。');
-}
-
 async function launchTerminalForAccount(account) {
   return runAccountActivation(async () => {
     const freshAccount = findAccount(account.id);
@@ -481,284 +460,23 @@ function launchCodexAppForAccount(account, options = {}) {
 }
 
 async function launchCodexAppForAccountUnlocked(account, {
-  applySavedTheme = true,
-  enableThemeDebug = false,
   replaceRunningDesktop = false,
   selectAsCurrent = false,
 } = {}) {
   await accountModelCatalogs.refresh(account, { force: false, signal: modelRefreshCancellation.signal }).catch(() => {});
   const settings = store.loadSettings();
-  const applyConfiguredTheme = applySavedTheme && settings.codexThemeId !== 'official-default';
-  const useThemeRuntime = enableThemeDebug || applyConfiguredTheme;
-  let remoteDebuggingPort = useThemeRuntime ? await findFreeDebugPort() : null;
-  let existingThemeRuntime = codexAppSessions.get(account.id) || null;
-  let launchedPid = null;
-  const launchOptions = {
-    remoteDebuggingPort,
-    themeDebugProfile: useThemeRuntime,
-    onExit: () => {
-      const runtime = codexAppSessions.get(account.id);
-      if (runtime && Number.isInteger(launchedPid) && runtime.pid === launchedPid) {
-        codexAppSessions.delete(account.id);
-        notifyStateChanged();
-      }
-    },
-  };
   const result = await launchThenCommitAccount({
     accountId: account.id,
     currentAccountId: settings.currentAccountId,
     selectAsCurrent,
     launch: () => replaceRunningDesktop
-      ? cli.switchCodexApp(account, store.loadAccounts(), settings.projectPath, launchOptions)
-      : cli.launchCodexApp(account, settings.projectPath, launchOptions),
+      ? cli.switchCodexApp(account, store.loadAccounts(), settings.projectPath, {})
+      : cli.launchCodexApp(account, settings.projectPath, {}),
     setCurrentAccount: (id) => store.setCurrentAccount(id),
     markAccountUsed: (id) => store.markAccountUsed(id),
   });
-  launchedPid = result.pid;
-  if (replaceRunningDesktop) {
-    codexAppSessions.clear();
-    existingThemeRuntime = null;
-  }
-  if (useThemeRuntime && !result.handedOff) {
-    codexAppSessions.set(account.id, {
-      accountId: account.id,
-      pid: result.pid,
-      port: remoteDebuggingPort,
-      launchedAt: new Date().toISOString(),
-    });
-  } else if (useThemeRuntime && result.handedOff && existingThemeRuntime) {
-    remoteDebuggingPort = existingThemeRuntime.port;
-  }
-  notifyStateChanged();
-  let theme = null;
-  if (applyConfiguredTheme) {
-    if (result.handedOff && !existingThemeRuntime) {
-      theme = {
-        ok: false,
-        status: 'restart-required',
-        reason: '检测到主题桌面实例已在运行，但管理器无法恢复它的调试会话。请退出该桌面实例后重新启动。',
-      };
-    } else {
-      try {
-        theme = await applySavedThemeToPort(remoteDebuggingPort, settings);
-      } catch (error) {
-        theme = { ok: false, status: 'unavailable', reason: error.message };
-      }
-    }
-  }
-  return {
-    ...result,
-    remoteDebuggingPort,
-    rendererVerified: theme?.ok === true,
-    theme,
-  };
-}
-
-function customThemeMetadata(customTheme) {
-  if (!customTheme) return null;
-  const normalized = normalizeCustomTheme(customTheme);
-  return {
-    id: 'custom',
-    name: normalized.name,
-    appearance: normalized.mode,
-    mode: normalized.mode,
-    isDark: normalized.mode === 'dark',
-    codeTheme: normalized.codeTheme,
-    description: '保存在本机账号管理器中的自定义主题。',
-    preview: {
-      accent: normalized.accent,
-      surface: normalized.surface,
-      text: normalized.text,
-    },
-    accent: normalized.accent,
-    surface: normalized.surface,
-    text: normalized.text,
-    backgroundImagePath: normalized.backgroundImagePath,
-    builtIn: false,
-    custom: true,
-  };
-}
-
-async function applySavedThemeToPort(port, settings = store.loadSettings()) {
-  if (settings.codexThemeId === 'custom') {
-    if (!settings.customCodexTheme) throw new Error('自定义主题配置不存在。');
-    return themeService.applyTheme({ port, customTheme: settings.customCodexTheme });
-  }
-  return themeService.applyTheme({ port, themeId: settings.codexThemeId });
-}
-
-function currentThemeRuntime(options = {}) {
-  return runAccountActivation(() => currentThemeRuntimeUnlocked(options));
-}
-
-async function currentThemeRuntimeUnlocked({ launchIfMissing = false } = {}) {
-  const currentAccountId = store.loadSettings().currentAccountId;
-  if (!currentAccountId) throw new Error('请先在账号中心选择并设为当前账号。');
-  const account = findAccount(currentAccountId);
-  let runtime = codexAppSessions.get(account.id) || null;
-  if (runtime) {
-    const status = await themeService.getStatus({ port: runtime.port });
-    if (status.ok) return { account, runtime, status };
-    codexAppSessions.delete(account.id);
-    runtime = null;
-  }
-  if (!launchIfMissing) return { account, runtime: null, status: null };
-  const launched = await launchCodexAppForAccountUnlocked(account, {
-    applySavedTheme: false,
-    enableThemeDebug: true,
-  });
-  runtime = codexAppSessions.get(account.id);
-  if (!runtime && launched.handedOff) {
-    throw new Error('主题桌面实例已经在运行，但当前管理器没有它的调试会话。请退出该桌面实例后重试。');
-  }
-  if (!runtime) throw new Error('无法建立 Codex 主题调试会话。');
-  return { account, runtime, status: null, launched };
-}
-
-async function getCodexThemes() {
-  const settings = store.loadSettings();
-  const themes = themeService.listThemes();
-  const customTheme = customThemeMetadata(settings.customCodexTheme);
-  if (customTheme) themes.push(customTheme);
-  let runtimeStatus = null;
-  if (settings.currentAccountId) {
-    try {
-      runtimeStatus = (await currentThemeRuntime()).status;
-    } catch {
-      runtimeStatus = null;
-    }
-  }
-  const configuredId = settings.codexThemeId || 'official-default';
-  return {
-    themes: themes.map((theme) => ({
-      ...theme,
-      active: configuredId !== 'official-default' && theme.id === configuredId,
-    })),
-    currentThemeId: configuredId,
-    codexThemeId: configuredId,
-    customTheme: settings.customCodexTheme,
-    customCodexTheme: settings.customCodexTheme,
-    runtimeStatus,
-  };
-}
-
-function applyCodexTheme(themeIdValue) {
-  return runAccountActivation(() => applyCodexThemeUnlocked(themeIdValue));
-}
-
-async function applyCodexThemeUnlocked(themeIdValue) {
-  const themeId = String(themeIdValue || '').trim();
-  const settings = store.loadSettings();
-  const builtIn = themeService.listThemes().some((theme) => theme.id === themeId);
-  if (!builtIn && themeId !== 'custom') throw new Error('所选 Codex 主题不存在。');
-  if (themeId === 'custom' && !settings.customCodexTheme) throw new Error('请先保存自定义主题。');
-  const { runtime } = await currentThemeRuntimeUnlocked({ launchIfMissing: true });
-  const result = themeId === 'custom'
-    ? await themeService.applyTheme({ port: runtime.port, customTheme: settings.customCodexTheme })
-    : await themeService.applyTheme({ port: runtime.port, themeId });
-  const next = { ...settings, codexThemeId: themeId };
-  try {
-    store.saveSettings({ ...store.loadSettings(), codexThemeId: next.codexThemeId });
-  } catch (error) {
-    try {
-      if (settings.codexThemeId === 'official-default') {
-        await themeService.removeTheme({ port: runtime.port });
-      } else {
-        await applySavedThemeToPort(runtime.port, settings);
-      }
-    } catch (rollbackError) {
-      error.rollbackError = rollbackError;
-    }
-    throw error;
-  }
   notifyStateChanged();
   return result;
-}
-
-function restoreCodexTheme() {
-  return runAccountActivation(() => restoreCodexThemeUnlocked());
-}
-
-async function restoreCodexThemeUnlocked() {
-  const settings = store.loadSettings();
-  const { account, runtime } = await currentThemeRuntimeUnlocked({ launchIfMissing: false });
-  let result;
-  if (runtime) {
-    result = await themeService.removeTheme({ port: runtime.port });
-  } else if (settings.codexThemeId === 'official-default') {
-    result = { ok: true, status: 'official', targetCount: 0, runtimeRestored: true };
-  } else {
-    try {
-      const themeProfile = path.resolve(account.codexHome, 'desktop-profile-theme');
-      const themeRuntimeStillRunning = cli.listManagedCodexAppProcesses([account]).some((record) =>
-        path.resolve(record.desktopProfile) === themeProfile && cli.desktopProcessIsAlive(record));
-      result = themeRuntimeStillRunning
-        ? {
-          ok: false,
-          status: 'restart-required',
-          targetCount: 0,
-          runtimeRestored: false,
-          reason: '官方主题设置已保存，但当前 Codex App 的主题调试会话无法恢复。请退出并重新启动 Codex App。',
-        }
-        : {
-          ok: true,
-          status: 'preference-only',
-          targetCount: 0,
-          runtimeRestored: null,
-          reason: '官方主题设置已保存；当前没有可恢复的主题调试会话，下次启动 Codex App 时生效。',
-        };
-    } catch {
-      result = {
-        ok: false,
-        status: 'runtime-unknown',
-        targetCount: 0,
-        runtimeRestored: false,
-        reason: '官方主题设置已保存，但无法确认当前 Codex App 的外观。请退出并重新启动 Codex App。',
-      };
-    }
-  }
-  try {
-    store.saveSettings({ ...store.loadSettings(), codexThemeId: 'official-default' });
-  } catch (error) {
-    if (runtime && settings.codexThemeId !== 'official-default') {
-      try {
-        await applySavedThemeToPort(runtime.port, settings);
-      } catch (rollbackError) {
-        error.rollbackError = rollbackError;
-      }
-    }
-    throw error;
-  }
-  notifyStateChanged();
-  return { ...result, preferenceSaved: true };
-}
-
-function saveCustomTheme(input = {}) {
-  return runAccountActivation(() => saveCustomThemeUnlocked(input));
-}
-
-async function saveCustomThemeUnlocked(input = {}) {
-  const normalized = normalizeCustomTheme(input);
-  await buildCustomThemeCss(normalized);
-  const customCodexTheme = {
-    name: normalized.name,
-    mode: normalized.mode,
-    isDark: normalized.mode === 'dark',
-    codeTheme: normalized.codeTheme,
-    codeThemeId: normalized.codeTheme,
-    accent: normalized.accent,
-    accentColor: normalized.accent,
-    surface: normalized.surface,
-    surfaceColor: normalized.surface,
-    text: normalized.text,
-    textColor: normalized.text,
-    inkColor: normalized.text,
-    backgroundImagePath: normalized.backgroundImagePath,
-  };
-  const settings = store.loadSettings();
-  store.saveSettings({ ...settings, customCodexTheme });
-  notifyStateChanged();
-  return { ok: true, theme: customThemeMetadata(customCodexTheme) };
 }
 
 function quotaCredentialStillActive(account) {
@@ -857,7 +575,6 @@ function installIpcHandlers() {
       await cli.stopManagedCodexApps([account]);
       const removal = store.removeAccount(id);
       loginStatuses.delete(id);
-      codexAppSessions.delete(id);
       notifyStateChanged();
       return { ok: true, cleanupWarning: removal?.cleanupWarning || null };
     } finally {
@@ -1063,10 +780,6 @@ function installIpcHandlers() {
     store.migrateAccessTokenConfigs(store.loadAccounts());
     return result;
   });
-  handleIpc('codex-theme:list', () => getCodexThemes());
-  handleIpc('codex-theme:apply', (_event, themeId) => applyCodexTheme(themeId));
-  handleIpc('codex-theme:restore', () => restoreCodexTheme());
-  handleIpc('codex-theme:save-custom', (_event, options) => saveCustomTheme(options || {}));
   handleIpc('theme:set', (_event, theme) => {
     if (!['system', 'light', 'dark'].includes(theme)) throw new Error('无效的主题。');
     const settings = store.loadSettings();
@@ -1292,7 +1005,6 @@ if (isPatGatewayDaemon) {
       settingsProvider: () => store.loadSettings(),
       patGateway,
     });
-    themeService = new ThemeService();
     accountModelCatalogs = new AccountModelCatalogService({
       store,
       clientVersion: async (account) => {

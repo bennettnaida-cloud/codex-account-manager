@@ -29,10 +29,6 @@ contextBridge.exposeInMainWorld('codexManager', {
   detectLocalProxy: (options) => ipcRenderer.invoke('settings:detect-proxy', options || {}),
   checkOfficialModelCatalog: () => ipcRenderer.invoke('settings:model-catalog-check'),
   openPath: (targetPath) => ipcRenderer.invoke('settings:open-path', targetPath),
-  getCodexThemes: () => ipcRenderer.invoke('codex-theme:list'),
-  applyCodexTheme: (themeId) => ipcRenderer.invoke('codex-theme:apply', themeId),
-  restoreCodexTheme: () => ipcRenderer.invoke('codex-theme:restore'),
-  saveCustomTheme: (options) => ipcRenderer.invoke('codex-theme:save-custom', options || {}),
   setTheme: (theme) => ipcRenderer.invoke('theme:set', theme),
   checkForUpdates: () => ipcRenderer.invoke('app:update-check'),
   onStateChanged: (callback) => {

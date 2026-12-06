@@ -50,6 +50,11 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
     private IReadOnlyList<AccountRecord> _currentAccounts = [];
     private Dictionary<string, AccountProxyBinding> _bindingsCache = new(StringComparer.Ordinal);
     private bool _bindingsCacheLoaded;
+    private bool _suppressBindingEvents;
+    private bool _nodesLoadedOnce;
+    private string? _lastAccountsSignature;
+    private string? _lastSelectedAccountName;
+    private (DateTime NodesWriteUtc, long NodesLength, DateTime BindingsWriteUtc, long BindingsLength) _lastStoreStamp;
     private CancellationTokenSource? _testCancellation;
     private bool _testRunning;
     private bool _disposed;
@@ -137,15 +142,16 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
         Controls.Add(_bindingCard);
         Controls.Add(_nodesCard);
 
-        _bindingTitle = MakeLabel("账号代理绑定", 14F, strong: true);
+        _bindingTitle = MakeLabel("账号代理绑定", 11.2F, strong: true);
         _bindingSubtitle = MakeLabel(
             "账号与节点按稳定 AccountKey 关联；自动轮换时跟随实际候选账号切换。",
-            10F,
+            8.7F,
             muted: true);
-        _accountLabel = MakeLabel("当前账号", 10F, strong: true, muted: true);
-        _modeLabel = MakeLabel("代理策略", 10F, strong: true, muted: true);
-        _nodeLabel = MakeLabel("绑定节点", 10F, strong: true, muted: true);
-        _fallbackLabel = MakeLabel("故障回退", 10F, strong: true, muted: true);
+        _bindingSubtitle.AutoEllipsis = false;
+        _accountLabel = MakeLabel("当前账号", 9F, strong: true, muted: true);
+        _modeLabel = MakeLabel("代理策略", 9F, strong: true, muted: true);
+        _nodeLabel = MakeLabel("绑定节点", 9F, strong: true, muted: true);
+        _fallbackLabel = MakeLabel("故障回退", 9F, strong: true, muted: true);
         _bindingCard.Controls.AddRange([
             _bindingTitle,
             _bindingSubtitle,
@@ -154,16 +160,25 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
             _nodeLabel,
             _fallbackLabel]);
         _account.DropDownStyle = ComboBoxStyle.DropDownList;
-        _account.SelectedIndexChanged += (_, _) => LoadBinding();
+        _account.SelectedIndexChanged += (_, _) =>
+        {
+            if (!_suppressBindingEvents) LoadBinding();
+        };
         _accountShell = new ModernInputShell(_account) { Radius = 11 };
         _bindingCard.Controls.Add(_accountShell);
         _mode.DropDownStyle = ComboBoxStyle.DropDownList;
         _mode.Items.AddRange(["继承全局代理", "固定绑定节点", "禁用代理（安全失败）"]);
-        _mode.SelectedIndexChanged += (_, _) => UpdateBindingEditor();
+        _mode.SelectedIndexChanged += (_, _) =>
+        {
+            if (!_suppressBindingEvents) UpdateBindingEditor();
+        };
         _modeShell = new ModernInputShell(_mode) { Radius = 11 };
         _bindingCard.Controls.Add(_modeShell);
         _node.DropDownStyle = ComboBoxStyle.DropDownList;
-        _node.SelectedIndexChanged += (_, _) => UpdateBindingEditor();
+        _node.SelectedIndexChanged += (_, _) =>
+        {
+            if (!_suppressBindingEvents) UpdateBindingEditor();
+        };
         _nodeShell = new ModernInputShell(_node) { Radius = 11 };
         _bindingCard.Controls.Add(_nodeShell);
         _fallback.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -179,11 +194,12 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
         _bindingHint.Tag = "muted";
         _bindingCard.Controls.Add(_bindingHint);
 
-        _nodesTitle = MakeLabel("代理节点库", 14F, strong: true);
+        _nodesTitle = MakeLabel("代理节点库", 11.2F, strong: true);
         _nodesSubtitle = MakeLabel(
             "HTTP / SOCKS5 / VLESS / VMess / Trojan / SS / Hysteria2 · 凭据加密保存",
-            10F,
+            8.7F,
             muted: true);
+        _nodesSubtitle.AutoEllipsis = true;
         _nodesCard.Controls.AddRange([_nodesTitle, _nodesSubtitle]);
         _nodes.Dock = DockStyle.Fill;
         _nodes.View = View.Details;
@@ -267,7 +283,8 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
     {
         Text = text,
         AutoSize = false,
-        AutoEllipsis = true,
+        AutoEllipsis = false,
+        TextAlign = ContentAlignment.MiddleLeft,
         UseMnemonic = false,
         UseCompatibleTextRendering = true,
         Font = UiFontCache.Get("Microsoft YaHei UI", size, strong ? FontStyle.Bold : FontStyle.Regular),
@@ -277,9 +294,11 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
     private static void ConfigureButton(ModernButton button, string text, bool primary = false)
     {
         button.Text = text;
-        button.Height = 44;
+        button.Height = 40;
         button.Radius = 11;
-        button.Font = UiFontCache.Get("Microsoft YaHei UI", 10F, primary ? FontStyle.Bold : FontStyle.Regular);
+        button.Font = UiFontCache.Get("Microsoft YaHei UI", 8.9F, primary ? FontStyle.Bold : FontStyle.Regular);
+        button.MinimumFontSize = 7.6F;
+        button.AutoShrinkText = true;
         button.Tag = primary ? "proxy-primary" : "proxy-soft";
         button.ShowIconTile = false;
         button.IconWidth = 0;
@@ -295,23 +314,24 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
 
     private void LayoutWorkspace()
     {
-        var availableWidth = Math.Max(320, ClientSize.Width - Padding.Horizontal);
+        var availableWidth = Math.Max(S(320), ClientSize.Width - Padding.Horizontal);
         var left = Padding.Left;
         var top = Padding.Top;
-        const int gap = 16;
-        if (availableWidth >= 980)
+        var gap = S(14);
+        var minCardHeight = S(540);
+        if (availableWidth >= S(680))
         {
-            var bindingWidth = Math.Clamp((int)Math.Round(availableWidth * 0.36D), 390, 520);
-            var nodesWidth = Math.Max(420, availableWidth - bindingWidth - gap);
-            var cardHeight = Math.Max(760, ClientSize.Height - Padding.Vertical - 4);
+            var bindingWidth = Math.Clamp((int)Math.Round(availableWidth * 0.36D), S(250), S(360));
+            var nodesWidth = Math.Max(S(340), availableWidth - bindingWidth - gap);
+            var cardHeight = Math.Max(minCardHeight, ClientSize.Height - Padding.Vertical - S(4));
             _bindingCard.SetBounds(left, top, bindingWidth, cardHeight);
             _nodesCard.SetBounds(left + bindingWidth + gap, top, nodesWidth, cardHeight);
             AutoScrollMinSize = new Size(0, cardHeight + Padding.Vertical);
         }
         else
         {
-            var bindingHeight = 640;
-            var nodesHeight = 760;
+            var bindingHeight = S(490);
+            var nodesHeight = S(560);
             _bindingCard.SetBounds(left, top, availableWidth, bindingHeight);
             _nodesCard.SetBounds(left, top + bindingHeight + gap, availableWidth, nodesHeight);
             AutoScrollMinSize = new Size(0, bindingHeight + nodesHeight + gap + Padding.Vertical);
@@ -328,19 +348,47 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
             return;
         }
 
-        var width = Math.Max(220, _bindingCard.ClientSize.Width - 48);
-        _bindingTitle.SetBounds(24, 20, width, 38);
-        _bindingSubtitle.SetBounds(24, 60, width, 52);
-        _accountLabel.SetBounds(24, 120, width, 28);
-        _accountShell.SetBounds(24, 150, width, 42);
-        _modeLabel.SetBounds(24, 204, width, 28);
-        _modeShell.SetBounds(24, 234, width, 42);
-        _nodeLabel.SetBounds(24, 288, width, 28);
-        _nodeShell.SetBounds(24, 318, width, 42);
-        _fallbackLabel.SetBounds(24, 372, width, 28);
-        _fallbackShell.SetBounds(24, 402, width, 42);
-        _save.SetBounds(24, 458, width, 46);
-        _bindingHint.SetBounds(24, 520, width, Math.Max(70, _bindingCard.ClientSize.Height - 544));
+        var pad = S(18);
+        var width = Math.Max(S(180), _bindingCard.ClientSize.Width - (pad * 2));
+        var y = S(16);
+        var titleH = Math.Max(S(26), _bindingTitle.Font.Height + S(6));
+        _bindingTitle.SetBounds(pad, y, width, titleH);
+        y += titleH + S(4);
+
+        var subH = S(34);
+        _bindingSubtitle.TextAlign = ContentAlignment.TopLeft;
+        _bindingSubtitle.SetBounds(pad, y, width, subH);
+        y += subH + S(10);
+
+        var labelH = Math.Max(S(20), _accountLabel.Font.Height + S(4));
+        var shellH = S(36);
+        var fieldGap = S(8);
+
+        _accountLabel.SetBounds(pad, y, width, labelH);
+        y += labelH + S(3);
+        _accountShell.SetBounds(pad, y, width, shellH);
+        y += shellH + fieldGap;
+
+        _modeLabel.SetBounds(pad, y, width, labelH);
+        y += labelH + S(3);
+        _modeShell.SetBounds(pad, y, width, shellH);
+        y += shellH + fieldGap;
+
+        _nodeLabel.SetBounds(pad, y, width, labelH);
+        y += labelH + S(3);
+        _nodeShell.SetBounds(pad, y, width, shellH);
+        y += shellH + fieldGap;
+
+        _fallbackLabel.SetBounds(pad, y, width, labelH);
+        y += labelH + S(3);
+        _fallbackShell.SetBounds(pad, y, width, shellH);
+        y += shellH + S(12);
+
+        var saveH = S(38);
+        _save.SetBounds(pad, y, width, saveH);
+        y += saveH + S(10);
+
+        _bindingHint.SetBounds(pad, y, width, Math.Max(S(52), _bindingCard.ClientSize.Height - y - S(14)));
     }
 
     private void LayoutNodesCard()
@@ -350,57 +398,68 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
             return;
         }
 
-        var width = Math.Max(320, _nodesCard.ClientSize.Width - 48);
-        _nodesTitle.SetBounds(24, 20, width, 38);
-        _nodesSubtitle.SetBounds(24, 60, width, 36);
-        var listHeight = Math.Max(210, _nodesCard.ClientSize.Height - 372);
-        _nodesShell.SetBounds(24, 108, width, listHeight);
+        var pad = S(18);
+        var width = Math.Max(S(240), _nodesCard.ClientSize.Width - (pad * 2));
+        var y = S(16);
+        var titleH = Math.Max(S(26), _nodesTitle.Font.Height + S(6));
+        _nodesTitle.SetBounds(pad, y, width, titleH);
+        y += titleH + S(3);
+
+        var subH = Math.Max(S(20), _nodesSubtitle.Font.Height + S(4));
+        _nodesSubtitle.SetBounds(pad, y, width, subH);
+        y += subH + S(10);
+
+        var btnH = S(36);
+        var btnGap = S(6);
+        var metricsH = S(96);
+        var bottomBlock = (btnH * 2) + S(8) + S(10) + metricsH + S(16);
+        var listHeight = Math.Max(S(160), _nodesCard.ClientSize.Height - y - bottomBlock - S(10));
+        _nodesShell.SetBounds(pad, y, width, listHeight);
         _nodesShell.PerformLayout();
 
-        var firstTop = _nodesShell.Bottom + 14;
-        var firstGap = 8;
-        var firstButtonWidth = Math.Max(64, (width - firstGap * 3) / 4);
-        _add.SetBounds(24, firstTop, firstButtonWidth, 44);
-        _edit.SetBounds(_add.Right + firstGap, firstTop, firstButtonWidth, 44);
-        _remove.SetBounds(_edit.Right + firstGap, firstTop, firstButtonWidth, 44);
-        _toggle.SetBounds(_remove.Right + firstGap, firstTop, Math.Max(64, width - firstButtonWidth * 3 - firstGap * 3), 44);
+        var firstTop = _nodesShell.Bottom + S(10);
+        var firstButtonWidth = Math.Max(S(48), (width - (btnGap * 3)) / 4);
+        _add.SetBounds(pad, firstTop, firstButtonWidth, btnH);
+        _edit.SetBounds(_add.Right + btnGap, firstTop, firstButtonWidth, btnH);
+        _remove.SetBounds(_edit.Right + btnGap, firstTop, firstButtonWidth, btnH);
+        _toggle.SetBounds(_remove.Right + btnGap, firstTop, Math.Max(S(48), width - (firstButtonWidth * 3) - (btnGap * 3)), btnH);
 
-        var secondTop = firstTop + 50;
-        var usableSecondWidth = Math.Max(240, width - firstGap * 3);
+        var secondTop = firstTop + btnH + S(8);
+        var usableSecondWidth = Math.Max(S(200), width - (btnGap * 3));
         var importWidth = (int)Math.Round(usableSecondWidth * 0.28D);
         var testWidth = (int)Math.Round(usableSecondWidth * 0.22D);
         var continuousWidth = (int)Math.Round(usableSecondWidth * 0.27D);
-        var allWidth = Math.Max(60, usableSecondWidth - importWidth - testWidth - continuousWidth);
-        _import.SetBounds(24, secondTop, importWidth, 44);
-        _test.SetBounds(_import.Right + firstGap, secondTop, testWidth, 44);
-        _continuous.SetBounds(_test.Right + firstGap, secondTop, continuousWidth, 44);
-        _testAll.SetBounds(_continuous.Right + firstGap, secondTop, allWidth, 44);
+        var allWidth = Math.Max(S(50), usableSecondWidth - importWidth - testWidth - continuousWidth);
+        _import.SetBounds(pad, secondTop, importWidth, btnH);
+        _test.SetBounds(_import.Right + btnGap, secondTop, testWidth, btnH);
+        _continuous.SetBounds(_test.Right + btnGap, secondTop, continuousWidth, btnH);
+        _testAll.SetBounds(_continuous.Right + btnGap, secondTop, allWidth, btnH);
 
-        var metricsTop = secondTop + 58;
-        var metricsHeight = Math.Max(128, _nodesCard.ClientSize.Height - metricsTop - 20);
-        _metricsCard.SetBounds(24, metricsTop, width, metricsHeight);
+        var metricsTop = secondTop + btnH + S(10);
+        var metricsHeight = Math.Max(S(84), _nodesCard.ClientSize.Height - metricsTop - S(16));
+        _metricsCard.SetBounds(pad, metricsTop, width, metricsHeight);
         _metrics.SetBounds(
-            16,
-            10,
-            Math.Max(120, _metricsCard.ClientSize.Width - 32),
-            Math.Max(88, _metricsCard.ClientSize.Height - 20));
+            S(12),
+            S(8),
+            Math.Max(S(100), _metricsCard.ClientSize.Width - S(24)),
+            Math.Max(S(64), _metricsCard.ClientSize.Height - S(16)));
 
-        var columnWidth = Math.Max(280, _nodes.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 4);
-        var protocolWidth = 72;
-        var latencyWidth = 92;
-        var exitIpWidth = 132;
-        var addressWidth = Math.Clamp((int)Math.Round(columnWidth * 0.20D), 110, 200);
-        var nameWidth = columnWidth - protocolWidth - latencyWidth - exitIpWidth - addressWidth - 4;
-        if (nameWidth < 180)
+        var columnWidth = Math.Max(S(240), _nodes.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - S(4));
+        var protocolWidth = S(56);
+        var latencyWidth = S(74);
+        var exitIpWidth = S(108);
+        var addressWidth = Math.Clamp((int)Math.Round(columnWidth * 0.22D), S(86), S(160));
+        var nameWidth = columnWidth - protocolWidth - latencyWidth - exitIpWidth - addressWidth - S(4);
+        if (nameWidth < S(120))
         {
-            nameWidth = Math.Max(120, columnWidth - protocolWidth - latencyWidth - exitIpWidth - 100 - 4);
-            addressWidth = Math.Max(90, columnWidth - protocolWidth - latencyWidth - exitIpWidth - nameWidth - 4);
+            nameWidth = Math.Max(S(96), columnWidth - protocolWidth - latencyWidth - exitIpWidth - S(76) - S(4));
+            addressWidth = Math.Max(S(70), columnWidth - protocolWidth - latencyWidth - exitIpWidth - nameWidth - S(4));
         }
-        _nodes.Columns[0].Width = nameWidth;
-        _nodes.Columns[1].Width = protocolWidth;
-        _nodes.Columns[3].Width = latencyWidth;
-        _nodes.Columns[4].Width = exitIpWidth;
-        _nodes.Columns[2].Width = addressWidth;
+        if (_nodes.Columns[0].Width != nameWidth) _nodes.Columns[0].Width = nameWidth;
+        if (_nodes.Columns[1].Width != protocolWidth) _nodes.Columns[1].Width = protocolWidth;
+        if (_nodes.Columns[3].Width != latencyWidth) _nodes.Columns[3].Width = latencyWidth;
+        if (_nodes.Columns[4].Width != exitIpWidth) _nodes.Columns[4].Width = exitIpWidth;
+        if (_nodes.Columns[2].Width != addressWidth) _nodes.Columns[2].Width = addressWidth;
     }
 
     public void ApplyPalette(ThemePalette palette)
@@ -612,13 +671,79 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
         }
     }
 
+    private (DateTime NodesWriteUtc, long NodesLength, DateTime BindingsWriteUtc, long BindingsLength) ReadStoreStamp()
+    {
+        static (DateTime WriteUtc, long Length) Stamp(string path)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                return info.Exists ? (info.LastWriteTimeUtc, info.Length) : (default, -1L);
+            }
+            catch
+            {
+                return (default, -1L);
+            }
+        }
+        var n = Stamp(_store.NodesPath);
+        var b = Stamp(_store.BindingsPath);
+        return (n.WriteUtc, n.Length, b.WriteUtc, b.Length);
+    }
+
     public void SetAccounts(IReadOnlyList<AccountRecord> accounts, string? selectedName)
     {
         if (!IsUsable) return;
-        _currentAccounts = accounts; var key = selectedName;
-        _account.Items.Clear(); foreach (var account in accounts) _account.Items.Add(account.Name);
-        if (key != null) _account.SelectedItem = key; if (_account.SelectedIndex < 0 && _account.Items.Count > 0) _account.SelectedIndex = 0;
-        RefreshNodes(); LoadBinding();
+        _currentAccounts = accounts;
+        var signature = string.Join("\u001F", accounts.Select(a => a.Name));
+        var accountsChanged = !string.Equals(_lastAccountsSignature, signature, StringComparison.Ordinal);
+        var currentStamp = ReadStoreStamp();
+        var storeChanged = !_nodesLoadedOnce || currentStamp != _lastStoreStamp;
+        var selectionUnchanged = string.Equals(_lastSelectedAccountName, selectedName, StringComparison.OrdinalIgnoreCase);
+        if (!accountsChanged && !storeChanged && selectionUnchanged)
+        {
+            return;
+        }
+        _lastSelectedAccountName = selectedName;
+
+        var previousSuppress = _suppressBindingEvents;
+        _suppressBindingEvents = true;
+        try
+        {
+            if (accountsChanged)
+            {
+                _lastAccountsSignature = signature;
+                _account.BeginUpdate();
+                try
+                {
+                    _account.Items.Clear();
+                    foreach (var account in accounts) _account.Items.Add(account.Name);
+                }
+                finally
+                {
+                    _account.EndUpdate();
+                }
+            }
+
+            if (selectedName != null &&
+                !string.Equals(_account.SelectedItem?.ToString(), selectedName, StringComparison.OrdinalIgnoreCase))
+            {
+                _account.SelectedItem = selectedName;
+            }
+            if (_account.SelectedIndex < 0 && _account.Items.Count > 0)
+            {
+                _account.SelectedIndex = 0;
+            }
+
+            if (storeChanged)
+            {
+                RefreshNodes();
+            }
+            LoadBinding();
+        }
+        finally
+        {
+            _suppressBindingEvents = previousSuppress;
+        }
     }
     private void ReloadBindingsCache()
     {
@@ -647,37 +772,56 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
     public void RefreshNodes()
     {
         if (!IsUsable) return;
-        ReloadBindingsCache();
-        var selectedNodeId = SelectedNode()?.NodeId;
-        var nodes = _store.LoadNodes();
-        _nodes.BeginUpdate();
-        _nodes.Items.Clear();
-        foreach (var node in nodes)
+        var previousSuppress = _suppressBindingEvents;
+        _suppressBindingEvents = true;
+        try
         {
-            var latency = !node.Enabled
-                ? "已禁用"
-                : string.IsNullOrWhiteSpace(node.LastHealthError) && node.LastFirstResponseMilliseconds.HasValue
-                    ? $"{node.LastFirstResponseMilliseconds.Value:0} ms"
-                    : node.LastHealthTestAtUtc.HasValue || !string.IsNullOrWhiteSpace(node.LastHealthError)
-                        ? "失败"
-                        : "未检测";
-            var exitIp = FormatExitIpForList(node);
-            var item = new ListViewItem(node.Name) { Tag = node };
-            item.SubItems.Add(CompactProtocol(node.EffectiveScheme));
-            item.SubItems.Add(node.DisplayAddress);
-            item.SubItems.Add(latency);
-            item.SubItems.Add(exitIp);
-            _nodes.Items.Add(item);
-            if (selectedNodeId != null && node.NodeId.Equals(selectedNodeId, StringComparison.OrdinalIgnoreCase)) item.Selected = true;
+            ReloadBindingsCache();
+            var selectedNodeId = SelectedNode()?.NodeId;
+            var nodes = _store.LoadNodes();
+            _lastStoreStamp = ReadStoreStamp();
+            _nodesLoadedOnce = true;
+            _nodes.BeginUpdate();
+            _nodes.Items.Clear();
+            foreach (var node in nodes)
+            {
+                var latency = !node.Enabled
+                    ? "已禁用"
+                    : string.IsNullOrWhiteSpace(node.LastHealthError) && node.LastFirstResponseMilliseconds.HasValue
+                        ? $"{node.LastFirstResponseMilliseconds.Value:0} ms"
+                        : node.LastHealthTestAtUtc.HasValue || !string.IsNullOrWhiteSpace(node.LastHealthError)
+                            ? "失败"
+                            : "未检测";
+                var exitIp = FormatExitIpForList(node);
+                var item = new ListViewItem(node.Name) { Tag = node };
+                item.SubItems.Add(CompactProtocol(node.EffectiveScheme));
+                item.SubItems.Add(node.DisplayAddress);
+                item.SubItems.Add(latency);
+                item.SubItems.Add(exitIp);
+                _nodes.Items.Add(item);
+                if (selectedNodeId != null && node.NodeId.Equals(selectedNodeId, StringComparison.OrdinalIgnoreCase)) item.Selected = true;
+            }
+            _nodes.EndUpdate();
+            LayoutNodesCard();
+            _node.BeginUpdate();
+            try
+            {
+                _node.Items.Clear();
+                _node.Items.Add("（选择节点）");
+                foreach (var node in nodes) _node.Items.Add(new NodeItem(node));
+                if (_node.SelectedIndex < 0) _node.SelectedIndex = 0;
+            }
+            finally
+            {
+                _node.EndUpdate();
+            }
+            UpdateNodeMetrics();
+            UpdateBoundNodeHighlight();
         }
-        _nodes.EndUpdate();
-        LayoutNodesCard();
-        _node.Items.Clear();
-        _node.Items.Add("（选择节点）");
-        foreach (var node in nodes) _node.Items.Add(new NodeItem(node));
-        if (_node.SelectedIndex < 0) _node.SelectedIndex = 0;
-        UpdateNodeMetrics();
-        UpdateBoundNodeHighlight();
+        finally
+        {
+            _suppressBindingEvents = previousSuppress;
+        }
     }
     private static string CompactProtocol(string scheme) => scheme.ToLowerInvariant() switch
     {
@@ -695,13 +839,22 @@ internal sealed class ProxySidebarPanel : Panel, IBackdropPassthrough
     private void LoadBinding()
     {
         if (!IsUsable) return;
-        var account = SelectedAccount(); var binding = account == null ? null : GetCachedBinding(AccountProxyResolver.AccountKeyFor(account));
-        _mode.SelectedIndex = binding?.Mode switch { ProxyBindingMode.FixedNode => 1, ProxyBindingMode.Disabled => 2, _ => 0 };
-        _fallback.SelectedIndex = binding?.FallbackPolicy == ProxyFallbackPolicy.InheritGlobal ? 1 : 0;
-        var idx = binding?.NodeId == null ? 0 : Enumerable.Range(1, Math.Max(0, _node.Items.Count - 1)).FirstOrDefault(i => (_node.Items[i] as NodeItem)?.Node.NodeId.Equals(binding.NodeId, StringComparison.OrdinalIgnoreCase) == true, 0);
-        _node.SelectedIndex = _node.Items.Count == 0 ? -1 : Math.Clamp(idx, 0, _node.Items.Count - 1);
-        SelectBoundNode(binding?.Mode == ProxyBindingMode.FixedNode ? binding.NodeId : null);
-        UpdateBindingEditor();
+        var previousSuppress = _suppressBindingEvents;
+        _suppressBindingEvents = true;
+        try
+        {
+            var account = SelectedAccount(); var binding = account == null ? null : GetCachedBinding(AccountProxyResolver.AccountKeyFor(account));
+            _mode.SelectedIndex = binding?.Mode switch { ProxyBindingMode.FixedNode => 1, ProxyBindingMode.Disabled => 2, _ => 0 };
+            _fallback.SelectedIndex = binding?.FallbackPolicy == ProxyFallbackPolicy.InheritGlobal ? 1 : 0;
+            var idx = binding?.NodeId == null ? 0 : Enumerable.Range(1, Math.Max(0, _node.Items.Count - 1)).FirstOrDefault(i => (_node.Items[i] as NodeItem)?.Node.NodeId.Equals(binding.NodeId, StringComparison.OrdinalIgnoreCase) == true, 0);
+            _node.SelectedIndex = _node.Items.Count == 0 ? -1 : Math.Clamp(idx, 0, _node.Items.Count - 1);
+            SelectBoundNode(binding?.Mode == ProxyBindingMode.FixedNode ? binding.NodeId : null);
+            UpdateBindingEditor();
+        }
+        finally
+        {
+            _suppressBindingEvents = previousSuppress;
+        }
     }
 
     private void SelectBoundNode(string? nodeId)

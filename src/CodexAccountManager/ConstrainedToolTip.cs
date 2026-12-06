@@ -21,6 +21,8 @@ internal sealed class ConstrainedToolTip : ToolTip
     private const int WindowHorizontalMargin = 32;
 
     private readonly ConditionalWeakTable<Control, OriginalCaption> _originalCaptions = new();
+    private static readonly Dictionary<WrapCacheKey, string> WrapDisplayCache = [];
+    private readonly record struct WrapCacheKey(string Caption, int MaxWidth, string FontName, float FontSize, FontStyle FontStyle);
 
     public ConstrainedToolTip()
     {
@@ -85,6 +87,14 @@ internal sealed class ConstrainedToolTip : ToolTip
             font = SystemFonts.MessageBoxFont!;
         }
         var safeFont = font ?? SystemFonts.MessageBoxFont!;
+        var cacheKey = new WrapCacheKey(caption, maxWidth, safeFont.Name, safeFont.Size, safeFont.Style);
+        lock (WrapDisplayCache)
+        {
+            if (WrapDisplayCache.TryGetValue(cacheKey, out var cached))
+            {
+                return cached;
+            }
+        }
 
         // Preserve explicit line breaks while also wrapping long paths, URLs and
         // Chinese prose that contain no whitespace boundaries.
@@ -102,7 +112,16 @@ internal sealed class ConstrainedToolTip : ToolTip
             AppendWrappedLine(wrapped, lines[index], safeFont, maxWidth);
         }
 
-        return wrapped.ToString();
+        var result = wrapped.ToString();
+        lock (WrapDisplayCache)
+        {
+            if (WrapDisplayCache.Count >= 512)
+            {
+                WrapDisplayCache.Clear();
+            }
+            WrapDisplayCache[cacheKey] = result;
+        }
+        return result;
     }
 
     private static void AppendWrappedLine(StringBuilder destination, string line, Font font, int maxWidth)

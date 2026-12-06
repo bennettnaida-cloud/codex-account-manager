@@ -660,13 +660,6 @@ class AccountStore {
       quotaRefreshSeconds: Number.isInteger(quotaRefreshSeconds) && quotaRefreshSeconds >= 5 && quotaRefreshSeconds <= 300
         ? quotaRefreshSeconds
         : 15,
-      codexThemeId: typeof value.codexThemeId === 'string' && value.codexThemeId.trim()
-        ? value.codexThemeId.trim()
-        : 'official-default',
-      customCodexTheme: value.customCodexTheme && typeof value.customCodexTheme === 'object' &&
-        !Array.isArray(value.customCodexTheme)
-        ? value.customCodexTheme
-        : null,
     };
   }
 

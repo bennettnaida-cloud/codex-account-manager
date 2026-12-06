@@ -887,7 +887,6 @@ static class Program
             Form1.ValidateResponsiveAccountCardLayouts();
             Form1.ValidateAccountRotationRowLayout();
             LocalPatGatewayHost.ValidateFiveHourOnlyReserve();
-            Form1.ValidateCodexAppearanceLayouts();
             Form1.ValidateModelPricingGridLayout();
             AppUpdateService.ValidateUpdateHelperScript();
             AppUpdateService.ValidateResumableDownload();
@@ -944,7 +943,6 @@ static class Program
                 Console.WriteLine("Windows Codex desktop client self-test skipped by build environment.");
             }
             CodexCliService.ValidateOfficialCodexActivation();
-            CodexDreamSkinService.ValidateBundledRuntime();
             CodexNativeFastBridge.ValidatePatchContract();
 
             var iconPath = Path.Combine(store.RootPath, "assets", "CodexAccountManager.ico");
@@ -1173,7 +1171,6 @@ static class Program
         try
         {
             BufferedFlowLayoutPanel.ValidateNestedViewportRedraw();
-            Form1.ValidateCodexAppearanceLayouts();
             Form1.ValidateModelPricingGridLayout();
             ModelUsageDistributionControl.ValidateResponsiveLayout();
             ModelUsageDistributionControl.ValidateOffscreenRendering();

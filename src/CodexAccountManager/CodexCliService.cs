@@ -16,23 +16,6 @@ using Microsoft.Win32;
 
 namespace CodexAccountManager;
 
-internal sealed class CodexDreamSkinApplyException : InvalidOperationException
-{
-    public CodexDreamSkinApplyException(
-        string message,
-        bool officialAppearanceRestored,
-        bool officialClientRelaunched,
-        Exception innerException)
-        : base(message, innerException)
-    {
-        OfficialAppearanceRestored = officialAppearanceRestored;
-        OfficialClientRelaunched = officialClientRelaunched;
-    }
-
-    public bool OfficialAppearanceRestored { get; }
-    public bool OfficialClientRelaunched { get; }
-}
-
 internal sealed record MinimalQuotaTestResult(
     long? InputTokens,
     long? CachedInputTokens,
@@ -123,12 +106,8 @@ public sealed partial class CodexCliService
     private static readonly TimeSpan MinimalQuotaTestTimeout = TimeSpan.FromSeconds(25);
     private const int MinimalQuotaTestResponseMaxBytes = 512 * 1024;
     private const int CompatibleApiModelCatalogMaxBytes = 2 * 1024 * 1024;
-    // Dream Skin owns 9335-9435. Native Fast uses a disjoint range so either feature can
-    // fail or recover independently without ever attaching to the other feature's browser.
     private const int OfficialNativeFastCdpPortBase = 19335;
     private const int OfficialNativeFastCdpPortCount = 32;
-    private const int DreamSkinCdpPortBase = 9335;
-    private const int DreamSkinCdpPortCount = 101;
     private const int OfficialNativeFastCdpMaxResponseBytes = 512 * 1024;
     private static readonly TimeSpan OfficialNativeFastRendererReadyTimeout =
         TimeSpan.FromSeconds(40);
@@ -2458,38 +2437,7 @@ public sealed partial class CodexCliService
     public async Task<WindowsClientAccountProjection> SwitchWindowsClientAccountAsync(
         AccountRecord account,
         string projectPath,
-        WindowsClientMode mode)
-    {
-        return await SwitchWindowsClientAccountAsync(
-            account,
-            projectPath,
-            mode,
-            useDreamSkin: false,
-            appearanceMode: ThemeMode.System);
-    }
-
-    public async Task<WindowsClientAccountProjection> SwitchWindowsClientAccountAsync(
-        AccountRecord account,
-        string projectPath,
         WindowsClientMode mode,
-        bool useDreamSkin)
-    {
-        return await SwitchWindowsClientAccountAsync(
-            account,
-            projectPath,
-            mode,
-            useDreamSkin,
-            ThemeMode.System);
-    }
-
-    public async Task<WindowsClientAccountProjection> SwitchWindowsClientAccountAsync(
-        AccountRecord account,
-        string projectPath,
-        WindowsClientMode mode,
-        bool useDreamSkin,
-        ThemeMode appearanceMode,
-        string appearancePresetId = "manager",
-        string? appearanceLabel = null,
         bool routeOfficialOAuthThroughGateway = false,
         bool forceClientRestart = false)
     {
@@ -2497,10 +2445,6 @@ public sealed partial class CodexCliService
             account,
             projectPath,
             mode,
-            useDreamSkin,
-            appearanceMode,
-            appearancePresetId,
-            appearanceLabel,
             AccessTokenSharedProfileMode.ApiCompatible,
             chatGptFeatureAccount: null,
             routeOfficialOAuthThroughGateway,
@@ -2511,10 +2455,6 @@ public sealed partial class CodexCliService
         AccountRecord account,
         AccountRecord chatGptFeatureAccount,
         string projectPath,
-        bool useDreamSkin,
-        ThemeMode appearanceMode,
-        string appearancePresetId = "manager",
-        string? appearanceLabel = null,
         bool forceClientRestart = false,
         bool routeThroughGateway = false)
     {
@@ -2530,10 +2470,6 @@ public sealed partial class CodexCliService
             account,
             projectPath,
             WindowsClientMode.OfficialCodex,
-            useDreamSkin,
-            appearanceMode,
-            appearancePresetId,
-            appearanceLabel,
             AccessTokenSharedProfileMode.ChatGptDesktop,
             chatGptFeatureAccount,
             routeOfficialOAuthThroughGateway: routeThroughGateway,
@@ -2544,10 +2480,6 @@ public sealed partial class CodexCliService
         AccountRecord account,
         string projectPath,
         WindowsClientMode mode,
-        bool useDreamSkin,
-        ThemeMode appearanceMode,
-        string appearancePresetId,
-        string? appearanceLabel,
         AccessTokenSharedProfileMode accessTokenMode,
         AccountRecord? chatGptFeatureAccount,
         bool routeOfficialOAuthThroughGateway,
@@ -2859,10 +2791,6 @@ public sealed partial class CodexCliService
                     mode,
                     shutdownTargets,
                     switchRequired,
-                    useDreamSkin,
-                    appearanceMode,
-                    appearancePresetId,
-                    appearanceLabel,
                     allowOfficialRendererPatch: ShouldApplyOfficialRendererPatch(
                         account,
                         accessTokenMode,
@@ -2874,14 +2802,6 @@ public sealed partial class CodexCliService
                     successfulLaunchGeneration = launchGeneration;
                 }
 
-            }
-            catch (CodexDreamSkinApplyException ex)
-            {
-                projection.ClientLaunchStarted = ex.OfficialClientRelaunched;
-
-                projection.ClientLaunchError = MaskSensitive(ex.Message);
-                projection.CodexDreamSkinFailed = true;
-                projection.CodexOfficialAppearanceRestored = ex.OfficialAppearanceRestored;
             }
             catch (Exception ex)
             {
@@ -4687,10 +4607,6 @@ public sealed partial class CodexCliService
             mode,
             Array.Empty<WindowsClientProcessSnapshot>(),
             switchRequired: false,
-            useDreamSkin: false,
-            appearanceMode: ThemeMode.System,
-            appearancePresetId: "manager",
-            appearanceLabel: null,
             allowOfficialRendererPatch: false);
     }
 
@@ -4701,10 +4617,6 @@ public sealed partial class CodexCliService
         WindowsClientMode mode,
         IReadOnlyList<WindowsClientProcessSnapshot> shutdownTargets,
         bool switchRequired,
-        bool useDreamSkin,
-        ThemeMode appearanceMode,
-        string appearancePresetId,
-        string? appearanceLabel,
         bool allowOfficialRendererPatch,
         long? expectedLaunchGeneration = null,
         Uri? desktopProxy = null)
@@ -4725,7 +4637,6 @@ public sealed partial class CodexCliService
         if (ShouldPreserveExistingOfficialWindow(
                 switchRequired,
                 mode,
-                useDreamSkin,
                 hasExistingOfficialWindow: true,
                 allowOfficialRendererPatch) && TryReuseExistingOfficialClient())
         {
@@ -4743,10 +4654,6 @@ public sealed partial class CodexCliService
         {
             WindowsClientMode.OfficialCodex => LaunchOfficialCodex(
                 projectPath,
-                useDreamSkin,
-                appearanceMode,
-                appearancePresetId,
-                appearanceLabel,
                 allowOfficialRendererPatch,
                 launchGeneration,
                 desktopProxy),
@@ -4757,13 +4664,11 @@ public sealed partial class CodexCliService
     private static bool ShouldPreserveExistingOfficialWindow(
         bool switchRequired,
         WindowsClientMode mode,
-        bool useDreamSkin,
         bool hasExistingOfficialWindow,
         bool allowOfficialRendererPatch)
     {
         return !switchRequired &&
                mode == WindowsClientMode.OfficialCodex &&
-               !useDreamSkin &&
                hasExistingOfficialWindow;
     }
 
@@ -4776,10 +4681,6 @@ public sealed partial class CodexCliService
 
     private static bool LaunchOfficialCodexWithLegacyRendererReload(
         string projectPath,
-        bool useDreamSkin,
-        ThemeMode appearanceMode,
-        string appearancePresetId,
-        string? appearanceLabel,
         bool allowRendererPatch,
         long launchGeneration)
     {
@@ -4787,30 +4688,6 @@ public sealed partial class CodexCliService
         if (string.IsNullOrWhiteSpace(clientPath) || !File.Exists(clientPath))
         {
             throw new FileNotFoundException("找不到已安装的官方 Codex Windows 客户端。", clientPath);
-        }
-
-        if (useDreamSkin)
-        {
-            ApplyAndStartDreamSkinOrRestore(
-                appearanceMode,
-                appearancePresetId,
-                appearanceLabel,
-                projectPath);
-            if (allowRendererPatch &&
-                (!TryAttachNativeFastBridgeToExistingOfficialCodex(
-                        DreamSkinCdpPortCandidates(),
-                        out var dreamSkinFastReady) ||
-                 !dreamSkinFastReady))
-            {
-                WriteWindowsClientLaunchDiagnostic(
-                    "dream-skin-native-fast-unavailable",
-                    "no verified Dream Skin Codex renderer accepted the native Fast bridge");
-            }
-            // Start() has already opened a verified Codex process. The deep link only selects
-            // the requested project/task, so its failure must not report the successful theme
-            // activation as a failed client launch.
-            TryLaunchOfficialCodexFallback(projectPath, launchGeneration);
-            return true;
         }
 
         // The native Fast bridge performs one controlled renderer reload.  The unmodified
@@ -5575,109 +5452,6 @@ public sealed partial class CodexCliService
             "Logs");
     }
 
-    public string GetCodexDreamSkinStatus() => CodexDreamSkinService.GetStatusText();
-
-    public Task<bool> ApplyCodexDreamSkinAsync(
-        ThemeMode appearanceMode,
-        string presetId,
-        string appearanceLabel,
-        string projectPath)
-    {
-        return Task.Run(() => RunWithWindowsClientSwitchMutex(launchGeneration =>
-        {
-            StopWindowsClientForAppearanceChange(launchGeneration);
-            ApplyAndStartDreamSkinOrRestore(
-                appearanceMode,
-                presetId,
-                appearanceLabel,
-                projectPath);
-            // Dream Skin Start has already reopened Codex; return whether the optional project
-            // deep link was accepted so the UI can show a non-fatal hint when it was not.
-            return TryLaunchOfficialCodexFallback(projectPath, launchGeneration);
-        }));
-    }
-
-    private static void ApplyAndStartDreamSkinOrRestore(
-        ThemeMode appearanceMode,
-        string presetId,
-        string? appearanceLabel,
-        string projectPath)
-    {
-        try
-        {
-            // Refresh the installed engine before every opt-in launch. This prevents an older
-            // %LOCALAPPDATA% copy from running against a newer bundled theme contract.
-            CodexDreamSkinService.Install();
-            CodexDreamSkinService.ApplyAppearance(appearanceMode, presetId, appearanceLabel);
-            CodexDreamSkinService.Start();
-        }
-        catch (Exception applyError)
-        {
-            Exception? restoreError = null;
-            try
-            {
-                CodexDreamSkinService.RestoreOfficialAppearance();
-            }
-            catch (Exception ex)
-            {
-                restoreError = ex;
-            }
-
-            // Both install and start can close the current Codex process. Always make a best-
-            // effort attempt to return the user to the official client after a failed apply.
-            var fallbackStarted = TryLaunchOfficialCodexFallback(projectPath);
-            if (restoreError != null)
-            {
-                throw new CodexDreamSkinApplyException(
-                    "Codex 图片主题应用失败，自动恢复官方外观也未完成。" +
-                    $"应用错误：{applyError.Message} 恢复错误：{restoreError.Message}" +
-                    (fallbackStarted ? string.Empty : " 官方客户端也未能自动重新打开。"),
-                    officialAppearanceRestored: false,
-                    officialClientRelaunched: fallbackStarted,
-                    innerException: new AggregateException(applyError, restoreError));
-            }
-
-            throw new CodexDreamSkinApplyException(
-                "Codex 图片主题应用失败，已自动恢复官方外观" +
-                (fallbackStarted ? "并重新打开 Codex" : "，但 Codex 未能自动重新打开") +
-                $"：{applyError.Message}",
-                officialAppearanceRestored: true,
-                officialClientRelaunched: fallbackStarted,
-                innerException: applyError);
-        }
-    }
-
-    public Task<bool> RestoreOfficialCodexAppearanceAsync(string projectPath)
-    {
-        return Task.Run(() => RunWithWindowsClientSwitchMutex(launchGeneration =>
-        {
-            StopWindowsClientForAppearanceChange(launchGeneration);
-            Exception? restoreError = null;
-            try
-            {
-                CodexDreamSkinService.RestoreOfficialAppearance();
-            }
-            catch (Exception ex)
-            {
-                restoreError = ex;
-            }
-
-            var relaunched = TryLaunchOfficialCodexFallback(projectPath, launchGeneration);
-            if (restoreError != null)
-            {
-                throw new InvalidOperationException(
-                    "恢复 Codex 官方外观失败" +
-                    (relaunched ? "，已重新打开 Codex" : "，Codex 也未能自动重新打开") +
-                    $"：{restoreError.Message}",
-                    restoreError);
-            }
-            // A failed activation must not turn a successful appearance restore into a failed
-            // operation: the caller still needs to persist UseCodexDreamSkin=false. Returning the
-            // activation result lets the UI show a separate "please start Codex manually" hint.
-            return relaunched;
-        }));
-    }
-
     private static T RunWithWindowsClientSwitchMutex<T>(Func<long, T> operation)
     {
         ArgumentNullException.ThrowIfNull(operation);
@@ -5707,25 +5481,6 @@ public sealed partial class CodexCliService
             {
                 switchMutex.ReleaseMutex();
             }
-        }
-    }
-
-    private static void StopWindowsClientForAppearanceChange(long launchGeneration)
-    {
-        var shutdownTargets = CaptureWindowsClientProcessSnapshots();
-        var nativeFastPorts = CaptureOfficialNativeFastPortsOwnedBy(shutdownTargets);
-        StopWindowsClientProcesses(shutdownTargets);
-        if (!WaitForWindowsClientProcessAndPortRelease(
-                shutdownTargets,
-                nativeFastPorts,
-                launchGeneration,
-                OfficialCodexRecoveryReleaseTimeout) ||
-            !WaitForOfficialCodexSwitchQuiescence(
-                launchGeneration,
-                OfficialCodexRecoveryReleaseTimeout))
-        {
-            throw new TimeoutException(
-                "Codex did not remain fully closed before the appearance change; no new client was started.");
         }
     }
 
@@ -6007,17 +5762,6 @@ public sealed partial class CodexCliService
     private static IReadOnlyList<int> OfficialNativeFastCdpPortCandidates()
     {
         return Enumerable.Range(OfficialNativeFastCdpPortBase, OfficialNativeFastCdpPortCount).ToArray();
-    }
-
-    private static IReadOnlyList<int> DreamSkinCdpPortCandidates()
-    {
-        var candidates = Enumerable.Range(DreamSkinCdpPortBase, DreamSkinCdpPortCount).ToList();
-        if (CodexDreamSkinService.TryGetRecordedCdpPort(out var recordedPort) &&
-            !candidates.Contains(recordedPort))
-        {
-            candidates.Insert(0, recordedPort);
-        }
-        return candidates;
     }
 
     private static int SelectOfficialNativeFastCdpPort()
@@ -6786,21 +6530,12 @@ public sealed partial class CodexCliService
         var firstNativeFastPort = nativeFastCandidates[0];
         var lastNativeFastPort = nativeFastCandidates[^1];
         var nativeFastArguments = BuildOfficialNativeFastActivationArguments(firstNativeFastPort);
-        var dreamSkinOwnedPorts = Enumerable.Range(DreamSkinCdpPortBase, DreamSkinCdpPortCount).ToArray();
-        var dreamSkinCandidates = DreamSkinCdpPortCandidates();
-        var dreamSkinLastPort = DreamSkinCdpPortBase + DreamSkinCdpPortCount - 1;
         var selectedAfterTwoOccupiedPorts = SelectOfficialNativeFastCdpPort(
             port => port == firstNativeFastPort + 2);
         if (nativeFastCandidates.Count != OfficialNativeFastCdpPortCount ||
             nativeFastCandidates.Distinct().Count() != nativeFastCandidates.Count ||
-            dreamSkinOwnedPorts[0] != DreamSkinCdpPortBase ||
-            dreamSkinOwnedPorts[^1] != dreamSkinLastPort ||
-            dreamSkinOwnedPorts.Except(dreamSkinCandidates).Any() ||
-            dreamSkinCandidates.Distinct().Count() != dreamSkinCandidates.Count ||
-            dreamSkinOwnedPorts.Intersect(nativeFastCandidates).Any() ||
             firstNativeFastPort != OfficialNativeFastCdpPortBase ||
             lastNativeFastPort != OfficialNativeFastCdpPortBase + OfficialNativeFastCdpPortCount - 1 ||
-            firstNativeFastPort <= dreamSkinLastPort ||
             selectedAfterTwoOccupiedPorts != firstNativeFastPort + 2 ||
             nativeFastArguments !=
                 $"--remote-debugging-address=127.0.0.1 --remote-debugging-port={firstNativeFastPort}" ||
@@ -6946,25 +6681,21 @@ public sealed partial class CodexCliService
         if (!ShouldPreserveExistingOfficialWindow(
                 switchRequired: false,
                 mode: WindowsClientMode.OfficialCodex,
-                useDreamSkin: false,
                 hasExistingOfficialWindow: true,
                 allowOfficialRendererPatch: false) ||
             !ShouldPreserveExistingOfficialWindow(
                 switchRequired: false,
                 mode: WindowsClientMode.OfficialCodex,
-                useDreamSkin: false,
                 hasExistingOfficialWindow: true,
                 allowOfficialRendererPatch: true) ||
             ShouldPreserveExistingOfficialWindow(
                 switchRequired: true,
                 mode: WindowsClientMode.OfficialCodex,
-                useDreamSkin: false,
                 hasExistingOfficialWindow: true,
                 allowOfficialRendererPatch: false) ||
             ShouldPreserveExistingOfficialWindow(
                 switchRequired: false,
                 mode: WindowsClientMode.OfficialCodex,
-                useDreamSkin: false,
                 hasExistingOfficialWindow: false,
                 allowOfficialRendererPatch: false) ||
             !ShouldDeferOfficialCodexReadinessFailure(
@@ -11856,9 +11587,7 @@ public sealed partial class CodexCliService
                 () => service.SwitchWindowsClientAccountWithChatGptFeaturesAsync(
                         oauthA,
                         oauthB,
-                        Path.Combine(root, "missing-project-path"),
-                        useDreamSkin: false,
-                        ThemeMode.System)
+                        Path.Combine(root, "missing-project-path"))
                     .GetAwaiter()
                     .GetResult(),
                 sharedHome);
@@ -17286,8 +17015,6 @@ public sealed class WindowsClientAccountProjection
     public bool FailedLaunchProfileRestored { get; set; }
     public bool PreviousClientRelaunchStarted { get; set; }
     public string? FailedLaunchRecoveryError { get; set; }
-    public bool CodexDreamSkinFailed { get; set; }
-    public bool CodexOfficialAppearanceRestored { get; set; }
     public string? GlobalStatePath { get; set; }
     public string? GlobalStateBackupPath { get; set; }
     public bool GlobalStateExisted { get; set; }

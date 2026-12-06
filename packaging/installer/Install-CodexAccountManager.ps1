@@ -355,8 +355,6 @@ try {
         (Join-Path $payloadRoot 'assets\model-catalog.json'),
         $cliPayload,
         (Join-Path $packageRoot 'Install-ManagerPayload.ps1'),
-        (Join-Path $payloadRoot 'CodexDreamSkin\bundle-version.txt'),
-        (Join-Path $payloadRoot 'CodexDreamSkin\scripts\install-account-manager-theme.ps1'),
         (Join-Path $defaultsRoot 'accounts.json'),
         (Join-Path $defaultsRoot 'appsettings.json'),
         (Join-Path $defaultsRoot 'token-metadata.json'),
@@ -435,7 +433,6 @@ try {
         Write-InstallerProgress -Status '正在安装内置运行组件，请稍候。' -Percent 58
         Copy-DirectoryContents -Source (Join-Path $payloadRoot '.tools') -Destination (Join-Path $installRoot '.tools')
     }
-    Copy-DirectoryContents -Source (Join-Path $payloadRoot 'CodexDreamSkin') -Destination (Join-Path $installRoot 'CodexDreamSkin')
     Unblock-InstallerFiles -PackageRoot $installRoot
 
     if (-not $SkipBinaryCompression) {

@@ -7,12 +7,9 @@ namespace CodexAccountManager;
 public sealed class AppSettings
 {
     [JsonIgnore] public bool LoadFailed { get; internal set; }
-    public ThemeMode ThemeMode { get; set; } = ThemeMode.System;
+    public ThemeMode ThemeMode { get; set; } = ThemeMode.AmethystDark;
     public WindowsClientMode WindowsClientMode { get; set; } =
         global::CodexAccountManager.WindowsClientMode.OfficialCodex;
-    public bool UseCodexDreamSkin { get; set; }
-    public string CodexAppearancePresetId { get; set; } = "preset-midnight-aurora";
-    public CustomCodexTheme CustomCodexTheme { get; set; } = new();
     public string? CurrentAccountName { get; set; }
     public string? ProjectPath { get; set; }
     public string? PatGatewayProxy { get; set; }
@@ -70,30 +67,6 @@ public sealed class AppSettings
     public int? WindowHeight { get; set; }
 }
 
-public sealed class CustomCodexTheme
-{
-    public string Name { get; set; } = "我的主题";
-    public bool IsDark { get; set; } = true;
-    public string CodeThemeId { get; set; } = "tokyo-night";
-    public string AccentColor { get; set; } = "#4DB892";
-    public string SurfaceColor { get; set; } = "#0D1A16";
-    public string InkColor { get; set; } = "#E8F5EE";
-    public string? BackgroundImagePath { get; set; }
-    public int Contrast { get; set; } = 92;
-
-    public CustomCodexTheme Clone() => new()
-    {
-        Name = Name,
-        IsDark = IsDark,
-        CodeThemeId = CodeThemeId,
-        AccentColor = AccentColor,
-        SurfaceColor = SurfaceColor,
-        InkColor = InkColor,
-        BackgroundImagePath = BackgroundImagePath,
-        Contrast = Contrast
-    };
-}
-
 public enum WindowsClientMode
 {
     OfficialCodex = 1
@@ -105,7 +78,10 @@ public enum ThemeMode
     Light = 1,
     Dark = 2,
     PorcelainLight = 3,
-    NebulaDark = 4
+    NebulaDark = 4,
+    AmethystDark = 5,
+    AmethystLight = 6,
+    PureWhite = 7
 }
 
 public sealed class ThemePalette
@@ -200,6 +176,7 @@ public sealed class ThemeService
                                    throw new JsonException("Settings file deserialized to null.");
                 // Legacy value 0 selected the retired client; all desktop launches now use official Codex.
                 deserialized.WindowsClientMode = WindowsClientMode.OfficialCodex;
+                deserialized.ThemeMode = NormalizeThemeMode(deserialized.ThemeMode);
                 deserialized.LoadFailed = false;
                 settings = deserialized;
                 return true;
@@ -365,15 +342,26 @@ public sealed class ThemeService
         var resolved = ResolveEffectiveThemeMode(mode);
         return resolved switch
         {
-            ThemeMode.Dark => CreateDarkPalette(),
-            ThemeMode.PorcelainLight => CreatePorcelainLightPalette(),
-            ThemeMode.NebulaDark => CreateNebulaDarkPalette(),
-            _ => CreateLightPalette()
+            ThemeMode.AmethystDark => CreateAmethystDarkPalette(),
+            ThemeMode.PureWhite => CreatePureWhitePalette(),
+            _ => CreateAmethystLightPalette()
         };
     }
 
-    internal static ThemeMode ResolveEffectiveThemeMode(ThemeMode mode) =>
-        mode == ThemeMode.System ? ResolveSystemTheme() : mode;
+    internal static ThemeMode NormalizeThemeMode(ThemeMode mode) => mode switch
+    {
+        ThemeMode.System => ThemeMode.System,
+        ThemeMode.PureWhite => ThemeMode.PureWhite,
+        ThemeMode.Light or ThemeMode.PorcelainLight or ThemeMode.AmethystLight => ThemeMode.AmethystLight,
+        ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark => ThemeMode.AmethystDark,
+        _ => ThemeMode.System
+    };
+
+    internal static ThemeMode ResolveEffectiveThemeMode(ThemeMode mode)
+    {
+        var normalized = NormalizeThemeMode(mode);
+        return normalized == ThemeMode.System ? ResolveSystemTheme() : normalized;
+    }
 
     private static ThemeMode ResolveSystemTheme()
     {
@@ -383,14 +371,14 @@ public sealed class ThemeService
             var value = key?.GetValue("AppsUseLightTheme");
             if (value is int themeValue)
             {
-                return themeValue == 0 ? ThemeMode.Dark : ThemeMode.Light;
+                return themeValue == 0 ? ThemeMode.AmethystDark : ThemeMode.AmethystLight;
             }
         }
         catch
         {
         }
 
-        return ThemeMode.Light;
+        return ThemeMode.AmethystLight;
     }
 
     private static ThemePalette CreateLightPalette()
@@ -560,6 +548,137 @@ public sealed class ThemeService
             ProgressTrackColor = Color.FromArgb(50, 42, 67)
         };
     }
+    private static ThemePalette CreateAmethystDarkPalette()
+    {
+        // 紫晶星环 (Amethyst Orbit): restrained near-black ink-violet canvas, neutral obsidian
+        // frosted surfaces with crisp hairlines and rich royal-amethyst primary actions.
+        return new ThemePalette
+        {
+            FormBackColor = Color.FromArgb(11, 10, 18),
+            SurfaceColor = Color.FromArgb(18, 16, 28),
+            SurfaceAltColor = Color.FromArgb(25, 22, 38),
+            SidebarColor = Color.FromArgb(9, 8, 15),
+            CardColor = Color.FromArgb(18, 16, 29),
+            BorderColor = Color.FromArgb(44, 40, 62),
+            DividerColor = Color.FromArgb(32, 29, 46),
+            PrimaryColor = Color.FromArgb(124, 58, 237),
+            PrimaryHoverColor = Color.FromArgb(139, 92, 246),
+            PrimaryPressedColor = Color.FromArgb(109, 40, 217),
+            AccentColor = Color.FromArgb(196, 181, 253),
+            SecondaryAccentColor = Color.FromArgb(139, 92, 246),
+            TertiaryAccentColor = Color.FromArgb(167, 139, 250),
+            FocusColor = Color.FromArgb(196, 181, 253),
+            SoftButtonColor = Color.FromArgb(24, 22, 38),
+            SoftButtonHoverColor = Color.FromArgb(35, 31, 56),
+            InputBackColor = Color.FromArgb(14, 12, 23),
+            TextColor = Color.FromArgb(242, 240, 249),
+            MutedTextColor = Color.FromArgb(156, 151, 178),
+            StatusBackColor = Color.FromArgb(12, 11, 20),
+            SuccessColor = Color.FromArgb(110, 231, 183),
+            WarningColor = Color.FromArgb(252, 211, 77),
+            DangerColor = Color.FromArgb(251, 113, 133),
+            SidebarTextColor = Color.FromArgb(242, 240, 249),
+            SidebarMutedTextColor = Color.FromArgb(142, 136, 166),
+            SidebarHoverColor = Color.FromArgb(19, 17, 31),
+            SidebarSelectedColor = Color.FromArgb(25, 20, 44),
+            SidebarBorderColor = Color.FromArgb(52, 42, 86),
+            HeroStartColor = Color.FromArgb(22, 16, 44),
+            HeroEndColor = Color.FromArgb(48, 29, 98),
+            HeroTextColor = Color.FromArgb(250, 248, 255),
+            HeroMutedTextColor = Color.FromArgb(196, 188, 224),
+            ShadowColor = Color.FromArgb(0, 0, 0),
+            DisabledColor = Color.FromArgb(48, 44, 62),
+            ProgressTrackColor = Color.FromArgb(38, 34, 54)
+        };
+    }
+
+    private static ThemePalette CreateAmethystLightPalette()
+    {
+        // 星梦浅色 (Dreamy Starlight Day): soft periwinkle-lavender-sakura sky, dreamy pastel
+        // sidebar, translucent lavender-mist frosted cards, and violet-to-rose primary actions.
+        return new ThemePalette
+        {
+            FormBackColor = Color.FromArgb(223, 219, 248),
+            SurfaceColor = Color.FromArgb(241, 237, 254),
+            SurfaceAltColor = Color.FromArgb(234, 228, 252),
+            SidebarColor = Color.FromArgb(222, 219, 248),
+            CardColor = Color.FromArgb(244, 240, 255),
+            BorderColor = Color.FromArgb(206, 196, 242),
+            DividerColor = Color.FromArgb(218, 210, 246),
+            PrimaryColor = Color.FromArgb(108, 102, 243),
+            PrimaryHoverColor = Color.FromArgb(124, 116, 250),
+            PrimaryPressedColor = Color.FromArgb(92, 86, 222),
+            AccentColor = Color.FromArgb(112, 86, 228),
+            SecondaryAccentColor = Color.FromArgb(236, 106, 174),
+            TertiaryAccentColor = Color.FromArgb(219, 96, 166),
+            FocusColor = Color.FromArgb(139, 92, 246),
+            SoftButtonColor = Color.FromArgb(234, 228, 251),
+            SoftButtonHoverColor = Color.FromArgb(225, 216, 248),
+            InputBackColor = Color.FromArgb(243, 239, 254),
+            TextColor = Color.FromArgb(34, 28, 64),
+            MutedTextColor = Color.FromArgb(94, 86, 132),
+            StatusBackColor = Color.FromArgb(230, 224, 249),
+            SuccessColor = Color.FromArgb(5, 150, 105),
+            WarningColor = Color.FromArgb(180, 83, 9),
+            DangerColor = Color.FromArgb(225, 29, 72),
+            SidebarTextColor = Color.FromArgb(34, 28, 64),
+            SidebarMutedTextColor = Color.FromArgb(92, 84, 130),
+            SidebarHoverColor = Color.FromArgb(230, 225, 251),
+            SidebarSelectedColor = Color.FromArgb(245, 241, 255),
+            SidebarBorderColor = Color.FromArgb(198, 188, 238),
+            HeroStartColor = Color.FromArgb(72, 62, 164),
+            HeroEndColor = Color.FromArgb(176, 78, 148),
+            HeroTextColor = Color.FromArgb(252, 249, 255),
+            HeroMutedTextColor = Color.FromArgb(228, 218, 248),
+            ShadowColor = Color.FromArgb(76, 48, 148),
+            DisabledColor = Color.FromArgb(216, 212, 236),
+            ProgressTrackColor = Color.FromArgb(214, 208, 240)
+        };
+    }
+
+    private static ThemePalette CreatePureWhitePalette()
+    {
+        // 简约纯白 (Minimalist Pure White): crisp white sidebar and cards over a whisper-light
+        // alabaster canvas, neutral hairline borders, and matte charcoal-ink primary actions.
+        return new ThemePalette
+        {
+            FormBackColor = Color.FromArgb(246, 247, 249),
+            SurfaceColor = Color.White,
+            SurfaceAltColor = Color.FromArgb(248, 249, 251),
+            SidebarColor = Color.White,
+            CardColor = Color.White,
+            BorderColor = Color.FromArgb(228, 231, 236),
+            DividerColor = Color.FromArgb(238, 240, 244),
+            PrimaryColor = Color.FromArgb(24, 24, 27),
+            PrimaryHoverColor = Color.FromArgb(46, 46, 52),
+            PrimaryPressedColor = Color.FromArgb(9, 9, 11),
+            AccentColor = Color.FromArgb(39, 39, 42),
+            SecondaryAccentColor = Color.FromArgb(71, 85, 105),
+            TertiaryAccentColor = Color.FromArgb(100, 116, 139),
+            FocusColor = Color.FromArgb(59, 130, 246),
+            SoftButtonColor = Color.FromArgb(249, 250, 251),
+            SoftButtonHoverColor = Color.FromArgb(241, 243, 246),
+            InputBackColor = Color.White,
+            TextColor = Color.FromArgb(17, 24, 39),
+            MutedTextColor = Color.FromArgb(100, 116, 139),
+            StatusBackColor = Color.White,
+            SuccessColor = Color.FromArgb(16, 152, 104),
+            WarningColor = Color.FromArgb(217, 119, 6),
+            DangerColor = Color.FromArgb(220, 38, 38),
+            SidebarTextColor = Color.FromArgb(17, 24, 39),
+            SidebarMutedTextColor = Color.FromArgb(100, 116, 139),
+            SidebarHoverColor = Color.FromArgb(245, 246, 248),
+            SidebarSelectedColor = Color.FromArgb(241, 243, 246),
+            SidebarBorderColor = Color.FromArgb(230, 233, 238),
+            HeroStartColor = Color.FromArgb(24, 24, 27),
+            HeroEndColor = Color.FromArgb(63, 63, 70),
+            HeroTextColor = Color.White,
+            HeroMutedTextColor = Color.FromArgb(212, 212, 216),
+            ShadowColor = Color.FromArgb(15, 23, 42),
+            DisabledColor = Color.FromArgb(228, 231, 236),
+            ProgressTrackColor = Color.FromArgb(229, 233, 240)
+        };
+    }
 }
 
 internal static class ThemeStyler
@@ -591,10 +710,33 @@ internal static class ThemeStyler
         }
     }
 
+    private static readonly Action<Control, ControlStyles, bool>? ControlSetStyleDelegate =
+        CreateControlSetStyleDelegate();
+
+    private static Action<Control, ControlStyles, bool>? CreateControlSetStyleDelegate()
+    {
+        var method = typeof(Control).GetMethod(
+            "SetStyle",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
+            [typeof(ControlStyles), typeof(bool)]);
+        return method?.CreateDelegate<Action<Control, ControlStyles, bool>>();
+    }
+
     public static void ApplyLabel(Label label, ThemePalette palette, bool muted = false)
     {
         label.ForeColor = muted ? palette.MutedTextColor : palette.TextColor;
         label.BackColor = Color.Transparent;
+        try
+        {
+            ControlSetStyleDelegate?.Invoke(
+                label,
+                ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer,
+                true);
+        }
+        catch
+        {
+            // Optional smoothing hint only.
+        }
     }
 
     public static void ApplyPrimaryButton(Button button, ThemePalette palette)
@@ -631,18 +773,30 @@ internal static class ThemeStyler
     public static void ApplySoftButton(Button button, ThemePalette palette)
     {
         var dark = IsDark(palette);
-        var softBase = UiDesign.Blend(
-            palette.SoftButtonColor,
-            palette.PrimaryColor,
-            dark ? 0.08F : 0.035F);
-        var softHover = UiDesign.Blend(
-            palette.SoftButtonHoverColor,
-            palette.PrimaryColor,
-            dark ? 0.16F : 0.14F);
-        var softPressed = UiDesign.Blend(softHover, palette.PrimaryColor, 0.16F);
+        var pureWhite = !dark &&
+            palette.SidebarColor.ToArgb() == Color.White.ToArgb() &&
+            palette.CardColor.ToArgb() == Color.White.ToArgb();
+        var softBase = pureWhite
+            ? Color.White
+            : UiDesign.Blend(
+                palette.SoftButtonColor,
+                palette.PrimaryColor,
+                dark ? 0.08F : 0.035F);
+        var softHover = pureWhite
+            ? Color.FromArgb(243, 244, 246)
+            : UiDesign.Blend(
+                palette.SoftButtonHoverColor,
+                palette.PrimaryColor,
+                dark ? 0.16F : 0.14F);
+        var softPressed = pureWhite
+            ? Color.FromArgb(234, 236, 240)
+            : UiDesign.Blend(softHover, palette.PrimaryColor, 0.16F);
+        var borderColor = pureWhite
+            ? Color.FromArgb(218, 222, 229)
+            : UiDesign.Blend(palette.BorderColor, palette.PrimaryColor, 0.26F);
         button.FlatStyle = FlatStyle.Flat;
         button.FlatAppearance.BorderSize = 1;
-        button.FlatAppearance.BorderColor = UiDesign.Blend(palette.BorderColor, palette.PrimaryColor, 0.26F);
+        button.FlatAppearance.BorderColor = borderColor;
         button.BackColor = softBase;
         button.ForeColor = palette.TextColor;
         button.Cursor = Cursors.Hand;
@@ -654,15 +808,21 @@ internal static class ThemeStyler
             modern.BaseBackColor = softBase;
             modern.HoverBackColor = softHover;
             modern.PressedBackColor = softPressed;
-            modern.BorderColor = UiDesign.Blend(palette.BorderColor, palette.PrimaryColor, 0.28F);
-            modern.GradientBackColor = Color.FromArgb(
-                dark ? 34 : 44,
-                palette.SecondaryAccentColor);
-            modern.ShadowColor = Color.FromArgb(
-                dark ? 50 : 24,
-                UiDesign.Blend(palette.ShadowColor, palette.PrimaryColor, 0.14F));
+            modern.BorderColor = pureWhite
+                ? borderColor
+                : UiDesign.Blend(palette.BorderColor, palette.PrimaryColor, 0.28F);
+            modern.GradientBackColor = pureWhite
+                ? Color.Transparent
+                : Color.FromArgb(
+                    dark ? 34 : 44,
+                    palette.SecondaryAccentColor);
+            modern.ShadowColor = pureWhite
+                ? Color.FromArgb(10, 15, 23, 42)
+                : Color.FromArgb(
+                    dark ? 50 : 24,
+                    UiDesign.Blend(palette.ShadowColor, palette.PrimaryColor, 0.14F));
             modern.TextColor = palette.TextColor;
-            modern.UseSurfaceSheen = true;
+            modern.UseSurfaceSheen = !pureWhite;
             modern.DisabledBackColor = UiDesign.Blend(palette.DisabledColor, palette.FormBackColor, 0.3F);
             modern.DisabledTextColor = UiDesign.Blend(palette.MutedTextColor, palette.FormBackColor, 0.35F);
             modern.FocusColor = palette.FocusColor;

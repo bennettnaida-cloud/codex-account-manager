@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Globalization;
@@ -16,7 +16,6 @@ public partial class Form1 : Form
         StatusCheck,
         QuotaUsage,
         AccountRotation,
-        ThemeSettings,
         SystemConfig,
         ProxyManagement
     }
@@ -80,6 +79,7 @@ public partial class Form1 : Form
 
     private sealed record WorkspaceViewCacheEntry(
         int WorkspaceWidth,
+        BufferedFlowLayoutPanel Panel,
         Control[] Controls);
 
     private readonly record struct TokenRowGeometry(
@@ -90,11 +90,6 @@ public partial class Form1 : Form
         Rectangle Detail,
         Rectangle Badge,
         Rectangle Update);
-
-    private readonly record struct CodexAppearanceRowActionGeometry(
-        Rectangle Detail,
-        Rectangle Launch,
-        int RowHeight);
 
     private readonly record struct StatusTokenRowGeometry(
         int Height,
@@ -232,27 +227,10 @@ public partial class Form1 : Form
         ["未分类", "已归档", "已置顶"];
     private static readonly (string Label, ThemeMode Mode)[] ThemeOptions =
     [
-        ("跟随系统", ThemeMode.System),
-        ("极光浅色", ThemeMode.Light),
-        ("青瓷浅色", ThemeMode.PorcelainLight),
-        ("深海夜色", ThemeMode.Dark),
-        ("星云夜色", ThemeMode.NebulaDark)
-    ];
-    private static readonly CodexAppearanceOption[] CodexAppearanceOptions =
-    [
-        new("manager-light", "极光浅色", "account-manager-aurora-light.jpg", "近白工作台与轻柔蓝紫极光，清爽但不偏蓝。", false, "github", "#4D8DFF", "#FFFFFF", "#172033", 86, 0.76F, 0.435F, ThemeMode.Light, "manager"),
-        new("manager-porcelain-light", "青瓷浅色", "account-manager-porcelain-light.jpg", "Account Manager 的低饱和青瓷绿色浅色风格。", false, "everforest", "#4E8F84", "#F5FAF8", "#183C39", 88, 0.76F, 0.435F, ThemeMode.PorcelainLight, "manager"),
-        new("manager-dark", "深海夜色", "account-manager-deep-sea.jpg", "Account Manager 的深海蓝黑高可读夜间风格。", true, "tokyo-night", "#60A5FA", "#091526", "#F1F6FF", 92, 0.76F, 0.435F, ThemeMode.Dark, "manager"),
-        new("manager-nebula-dark", "星云夜色", "account-manager-nebula-orbit.jpg", "融合额度玻璃星球与模型轨道的紫色星云夜间风格。", true, "night-owl", "#B49AFF", "#171229", "#FCFAFF", 94, 0.76F, 0.435F, ThemeMode.NebulaDark, "manager"),
-        new("official-default", "Codex 官方默认", null, "移除 Account Manager 写入的图片背景与注入配置，恢复 Codex 官方界面。", false, "Codex 默认", "#5B8CFF", "#F5F6F8", "#20242C", 86, 0.50F, 0.50F),
-        new("preset-gothic-void-crusade", "哥特虚空远征", "preset-gothic-void-crusade.jpg", "哥特科幻背景，左侧留白承载 Codex 原生内容。", true, "tokyo-night", "#C8A55A", "#171513", "#F3EAD7", 94, 0.76F, 0.45F, ThemeMode.Dark, StaticPreviewAssetName: "preset-gothic-void-crusade-preview.jpg"),
-        new("preset-arina-hashimoto", "桥本有菜", "preset-arina-hashimoto.jpg", "玫瑰浅色背景，左侧留白承载 Codex 原生内容。", false, "rose-pine", "#D86A83", "#FFF7F8", "#402C33", 88, 0.72F, 0.45F, ThemeMode.Light, StaticPreviewAssetName: "preset-arina-hashimoto-preview.jpg"),
-        new("preset-midnight-aurora", "午夜极光", "preset-midnight-aurora.jpg", "深蓝夜幕里流动的极光，安静又有张力。", true, "tokyo-night", "#2DE1C2", "#0A0E1A", "#EAF4FF", 94, 0.72F, 0.38F),
-        new("preset-sakura-dawn", "樱粉晨曦", "preset-sakura-dawn.jpg", "把喜欢的粉色调进工作台，温柔但不刺眼。", false, "rose-pine", "#F0607A", "#FDF3F5", "#3A2A30", 88, 0.68F, 0.40F),
-        new("preset-amber-dusk", "琥珀黄昏", "preset-amber-dusk.jpg", "暖金色的黄昏光，适合长时间的深夜编码。", true, "gruvbox", "#FFB347", "#17110C", "#FFF3E6", 94, 0.74F, 0.42F),
-        new("preset-forest-mist", "森野薄雾", "preset-forest-mist.jpg", "墨绿与晨雾，给屏幕一点自然的呼吸。", true, "everforest", "#7FD1B9", "#0D1A16", "#E8F5EE", 94, 0.70F, 0.40F),
-        new("preset-cyber-neon", "赛博霓虹", "preset-cyber-neon.jpg", "近黑底色上的品红与青，高对比的赛博感。", true, "matrix", "#16E0FF", "#07070D", "#EAFCFF", 96, 0.72F, 0.38F),
-        new("custom", "我的自定义主题", null, "使用本地照片，并自定义颜色、对比度与代码配色。", true, "tokyo-night", "#4DB892", "#0D1A16", "#E8F5EE", 92, 0.50F, 0.50F)
+        ("紫晶星环", ThemeMode.AmethystDark),
+        ("星梦浅色", ThemeMode.AmethystLight),
+        ("简约纯白", ThemeMode.PureWhite),
+        ("跟随系统", ThemeMode.System)
     ];
     private static readonly TimeSpan QuotaMinimumRefreshInterval = TimeSpan.FromMilliseconds(250);
     // Live logs can append several related records for one turn.  A sub-second visual update is
@@ -271,7 +249,8 @@ public partial class Form1 : Form
     private readonly SharedThreadTranscriptService _threadTranscript = new();
     private readonly Dictionary<string, LoginStatus> _statusCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly BufferedTableLayoutPanel _accountLayout = new();
-    private readonly BufferedFlowLayoutPanel _cardsPanel = new();
+    private BufferedFlowLayoutPanel _cardsPanel = new();
+    private BufferedViewportHostPanel? _cardsViewportHost;
     private readonly TextBox _searchBox = new();
     private readonly TextBox _projectPathBox = new();
     private readonly TextBox _patGatewayProxyAddressBox = new();
@@ -296,7 +275,6 @@ public partial class Form1 : Form
     private readonly ModernButton _statusCheckNavButton = new();
     private readonly ModernButton _quotaUsageNavButton = new();
     private readonly ModernButton _accountRotationNavButton = new();
-    private readonly ModernButton _themeSettingsNavButton = new();
     private readonly ModernButton _systemConfigNavButton = new();
     private readonly ModernButton _proxyManagementNavButton = new();
     private readonly AppUpdateService _updateService = new();
@@ -373,8 +351,6 @@ public partial class Form1 : Form
     private string? _currentAccountName;
     private string? _launchedOfficialQuotaAccountKey;
     private bool _showAccountDetail;
-    private bool _showCodexAppearanceDetail;
-    private string _selectedCodexAppearanceId = "preset-midnight-aurora";
     private bool _renderingCards;
     private bool _cardsAnimationRefreshQueued;
     private long _lastHeaderAnimationPumpTimestamp;
@@ -385,6 +361,7 @@ public partial class Form1 : Form
     private bool _windowWasMinimized;
     private DateTime _lastQuotaUsageLogWriteTimeUtc;
     private DateTime _quotaUsageLoadedAtUtc;
+    private DateTime _unifiedHistoryLoadedAtUtc;
     private UsageReport? _quotaUsageCache;
     private IReadOnlyList<UnifiedThreadRecord>? _unifiedHistoryCache;
     private IReadOnlyList<CodexThreadSection> _unifiedHistorySections = [];
@@ -477,7 +454,6 @@ public partial class Form1 : Form
         _passiveQuotaMonitoring = new PassiveQuotaMonitoringService(_store.RootPath);
         _quotaSnapshotStore = new QuotaSnapshotStore(_store.RootPath);
         _appSettings = _themeService.LoadSettings();
-        _appSettings.CustomCodexTheme ??= new CustomCodexTheme();
         if (!double.IsFinite(_appSettings.PatAutoRotationUsedPercentThreshold))
         {
             _appSettings.PatAutoRotationUsedPercentThreshold =
@@ -487,22 +463,6 @@ public partial class Form1 : Form
             _appSettings.PatAutoRotationUsedPercentThreshold,
             95D,
             99D);
-        if (string.Equals(_appSettings.CodexAppearancePresetId, "manager", StringComparison.OrdinalIgnoreCase))
-        {
-            _appSettings.CodexAppearancePresetId = _appSettings.ThemeMode switch
-            {
-                ThemeMode.Light => "manager-light",
-                ThemeMode.PorcelainLight => "manager-porcelain-light",
-                ThemeMode.Dark => "manager-dark",
-                ThemeMode.NebulaDark => "manager-nebula-dark",
-                _ => "manager-light"
-            };
-        }
-        else if (FindCodexAppearanceOptionIndex(_appSettings.CodexAppearancePresetId) < 0)
-        {
-            _appSettings.CodexAppearancePresetId = "preset-midnight-aurora";
-        }
-        _selectedCodexAppearanceId = _appSettings.CodexAppearancePresetId;
         _palette = _themeService.GetPalette(_appSettings.ThemeMode);
         _currentAccountName = _appSettings.CurrentAccountName;
 
@@ -789,6 +749,12 @@ public partial class Form1 : Form
             Name = "Sidebar",
             BackColor = _palette.SidebarColor
         };
+        sidebar.Paint += (_, e) =>
+        {
+            if (sidebar.Width <= 1 || sidebar.Height <= 1) return;
+            using var dividerPen = new Pen(_palette.SidebarBorderColor, 1F);
+            e.Graphics.DrawLine(dividerPen, sidebar.Width - 1, 0, sidebar.Width - 1, sidebar.Height);
+        };
         layout.Controls.Add(sidebar, 0, 0);
 
         var logo = new PictureBox
@@ -830,16 +796,14 @@ public partial class Form1 : Form
         ConfigureSidebarNavButton(_statusCheckNavButton, "状态与凭据", 190, WorkspaceView.StatusCheck);
         ConfigureSidebarNavButton(_quotaUsageNavButton, "额度显示", 234, WorkspaceView.QuotaUsage);
         ConfigureSidebarNavButton(_accountRotationNavButton, "账号轮换", 278, WorkspaceView.AccountRotation);
-        ConfigureSidebarNavButton(_themeSettingsNavButton, "Codex 主题", 322, WorkspaceView.ThemeSettings);
-        ConfigureSidebarNavButton(_systemConfigNavButton, "系统配置", 366, WorkspaceView.SystemConfig);
-        ConfigureSidebarNavButton(_proxyManagementNavButton, "代理节点", 410, WorkspaceView.ProxyManagement);
+        ConfigureSidebarNavButton(_systemConfigNavButton, "系统配置", 322, WorkspaceView.SystemConfig);
+        ConfigureSidebarNavButton(_proxyManagementNavButton, "代理节点", 366, WorkspaceView.ProxyManagement);
         sidebar.Controls.Add(_addAccountNavButton);
         sidebar.Controls.Add(_accountSwitchNavButton);
         sidebar.Controls.Add(_unifiedHistoryNavButton);
         sidebar.Controls.Add(_statusCheckNavButton);
         sidebar.Controls.Add(_quotaUsageNavButton);
         sidebar.Controls.Add(_accountRotationNavButton);
-        sidebar.Controls.Add(_themeSettingsNavButton);
         sidebar.Controls.Add(_systemConfigNavButton);
         sidebar.Controls.Add(_proxyManagementNavButton);
 
@@ -915,9 +879,9 @@ public partial class Form1 : Form
         sidebar.Controls.Add(managerAppearanceFooter);
         sidebar.Resize += (_, _) => UpdateSidebarFooterLayout();
         UpdateSidebarFooterLayout();
-        _toolTip.SetToolTip(managerAppearanceLabel, "只切换 Account Manager 的四套内置外观，也可跟随系统。");
+        _toolTip.SetToolTip(managerAppearanceLabel, "切换 Account Manager 的内置外观（紫晶星环 / 星梦浅色 / 简约纯白），也可跟随系统。");
         _toolTip.SetToolTip(_currentVersionLabel, $"当前运行版本：{AppUpdateService.DisplayVersion}");
-        _toolTip.SetToolTip(_themeModePicker, "管理器外观与 Codex 主题相互独立，选择后立即保存并应用。");
+        _toolTip.SetToolTip(_themeModePicker, "选择管理器外观模式，选择后立即保存并应用。");
 
         var content = _contentPanel = new WorkspaceBackdropPanel
         {
@@ -1260,25 +1224,24 @@ public partial class Form1 : Form
         contentLayout.Controls.Add(_accountLayout, 0, 1);
         _proxySidebar = new ProxySidebarPanel(_store.RootPath, () => _accounts, text => _statusBox.Text = text);
 
-        _cardsPanel.Dock = DockStyle.Fill;
-        _cardsPanel.AutoScroll = true;
-        _cardsPanel.WrapContents = false;
-        _cardsPanel.FlowDirection = FlowDirection.TopDown;
-        // Keep the native scrollbar at the far-right edge while giving floating cards
-        // balanced left/right cosmic starry-sky breathing margins.
-        _cardsPanel.Padding = new Padding(0, 2, 16, 0);
-        _cardsPanel.AutoScrollMargin = new Size(0, 14);
-        _cardsPanel.BackColor = _palette.FormBackColor;
-        _cardsPanel.UseBackdropSurface = true;
-        _cardsPanel.ViewportChanged += (_, _) => RefreshCardsAnimationVisibility();
-        _mouseWheelFilter = new WorkspaceMouseWheelFilter(this, _cardsPanel);
+        var cardsViewportHost = _cardsViewportHost = new BufferedViewportHostPanel
+        {
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty,
+            BackColor = _palette.FormBackColor,
+            UseBackdropSurface = true,
+            Name = "WorkspaceViewportHost"
+        };
+        ConfigureCardsHostPanel(_cardsPanel);
+        _mouseWheelFilter = new WorkspaceMouseWheelFilter(this, () => _cardsPanel);
         Application.AddMessageFilter(_mouseWheelFilter);
         _layoutRefreshTimer.Tick += (_, _) =>
         {
             _layoutRefreshTimer.Stop();
             RenderCards();
         };
-        _cardsPanel.SizeChanged += (_, _) =>
+        cardsViewportHost.SizeChanged += (_, _) =>
         {
             if (WindowState == FormWindowState.Minimized)
             {
@@ -1291,7 +1254,7 @@ public partial class Form1 : Form
             // must not trigger a full card rebuild (and a white flash). Card geometry
             // depends on the outer width only, not the viewport height or scrollbar
             // visibility.
-            var outerWidth = _cardsPanel.Width;
+            var outerWidth = cardsViewportHost.Width;
             if (outerWidth <= 0 || outerWidth == _lastCardsPanelOuterWidth)
             {
                 return;
@@ -1301,10 +1264,8 @@ public partial class Form1 : Form
             _layoutRefreshTimer.Stop();
             _layoutRefreshTimer.Start();
         };
-        _cardsPanel.Name = "WorkspaceListPanel";
-        _cardsPanel.HandleCreated += (_, _) =>
-            NativeWindowTheme.ApplyScrollable(_cardsPanel, ThemeStyler.IsDark(_palette));
-        _accountLayout.Controls.Add(_cardsPanel, 0, 0);
+        cardsViewportHost.Controls.Add(_cardsPanel);
+        _accountLayout.Controls.Add(cardsViewportHost, 0, 0);
 
         SizeChanged += (_, _) => RestoreWorkspaceAfterMinimize();
 
@@ -1655,7 +1616,7 @@ public partial class Form1 : Form
         var navGap = Math.Max((int)Math.Round(6 * scale), sidebar.Padding.Bottom / 2);
 
         // Compact window guard: when vertical space is tight (e.g. 800x600 minimum window
-        // while the update button is also visible), gently tighten the 9 sidebar navigation
+        // while the update button is also visible), gently tighten the 8 sidebar navigation
         // buttons so the appearance picker at the bottom is never clipped off-screen.
         Button[] navButtons =
         [
@@ -1665,7 +1626,6 @@ public partial class Form1 : Form
             _statusCheckNavButton,
             _quotaUsageNavButton,
             _accountRotationNavButton,
-            _themeSettingsNavButton,
             _systemConfigNavButton,
             _proxyManagementNavButton
         ];
@@ -1725,14 +1685,26 @@ public partial class Form1 : Form
             }
             else
             {
-                _searchShell.FillColor = resolvedThemeMode == ThemeMode.PorcelainLight
-                    ? Color.FromArgb(250, 253, 252)
-                    : Color.FromArgb(252, 253, 255);
-                _searchShell.BorderColor = resolvedThemeMode == ThemeMode.PorcelainLight
-                    ? Color.FromArgb(199, 223, 218)
-                    : Color.FromArgb(207, 217, 242);
-                _searchShell.FocusBorderColor = _palette.AccentColor;
-                _searchShell.GlyphColor = UiDesign.Blend(_palette.MutedTextColor, _palette.PrimaryColor, 0.28F);
+                _searchShell.FillColor = resolvedThemeMode switch
+                {
+                    ThemeMode.PureWhite => Color.FromArgb(246, 247, 249),
+                    ThemeMode.AmethystLight => Color.FromArgb(241, 236, 254),
+                    ThemeMode.PorcelainLight => Color.FromArgb(250, 253, 252),
+                    _ => Color.FromArgb(252, 253, 255)
+                };
+                _searchShell.BorderColor = resolvedThemeMode switch
+                {
+                    ThemeMode.PureWhite => Color.FromArgb(224, 227, 234),
+                    ThemeMode.AmethystLight => Color.FromArgb(196, 186, 238),
+                    ThemeMode.PorcelainLight => Color.FromArgb(199, 223, 218),
+                    _ => Color.FromArgb(207, 217, 242)
+                };
+                _searchShell.FocusBorderColor = resolvedThemeMode == ThemeMode.PureWhite
+                    ? _palette.PrimaryColor
+                    : _palette.AccentColor;
+                _searchShell.GlyphColor = resolvedThemeMode == ThemeMode.PureWhite
+                    ? Color.FromArgb(113, 113, 122)
+                    : UiDesign.Blend(_palette.MutedTextColor, _palette.PrimaryColor, 0.28F);
             }
             _searchBox.BackColor = _searchShell.FillColor;
             _searchBox.ForeColor = _palette.TextColor;
@@ -1762,7 +1734,9 @@ public partial class Form1 : Form
         var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
         return resolvedThemeMode switch
         {
-            ThemeMode.Dark or ThemeMode.NebulaDark => _palette.HeroTextColor,
+            ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark => _palette.HeroTextColor,
+            ThemeMode.PureWhite => Color.FromArgb(17, 24, 39),
+            ThemeMode.AmethystLight => Color.FromArgb(31, 27, 46),
             ThemeMode.PorcelainLight => Color.FromArgb(19, 43, 40),
             _ => Color.FromArgb(19, 29, 54)
         };
@@ -1773,7 +1747,9 @@ public partial class Form1 : Form
         var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
         return resolvedThemeMode switch
         {
-            ThemeMode.Dark or ThemeMode.NebulaDark => UiDesign.Blend(_palette.HeroMutedTextColor, Color.White, 0.28F),
+            ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark => UiDesign.Blend(_palette.HeroMutedTextColor, Color.White, 0.28F),
+            ThemeMode.PureWhite => Color.FromArgb(100, 116, 139),
+            ThemeMode.AmethystLight => Color.FromArgb(105, 98, 132),
             ThemeMode.PorcelainLight => Color.FromArgb(72, 102, 98),
             _ => Color.FromArgb(75, 92, 126)
         };
@@ -1784,7 +1760,9 @@ public partial class Form1 : Form
         var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
         return resolvedThemeMode switch
         {
-            ThemeMode.Dark or ThemeMode.NebulaDark => UiDesign.Blend(_palette.HeroMutedTextColor, Color.White, 0.32F),
+            ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark => UiDesign.Blend(_palette.HeroMutedTextColor, Color.White, 0.32F),
+            ThemeMode.PureWhite => Color.FromArgb(75, 85, 99),
+            ThemeMode.AmethystLight => Color.FromArgb(93, 86, 120),
             ThemeMode.PorcelainLight => Color.FromArgb(58, 86, 82),
             _ => Color.FromArgb(61, 78, 112)
         };
@@ -1792,6 +1770,20 @@ public partial class Form1 : Form
 
     private byte GetFloatingCardOpacity(bool emphasized = false)
     {
+        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        if (resolvedThemeMode == ThemeMode.PureWhite)
+        {
+            return 255;
+        }
+        if (resolvedThemeMode == ThemeMode.AmethystDark)
+        {
+            return emphasized ? (byte)192 : (byte)174;
+        }
+        if (resolvedThemeMode == ThemeMode.AmethystLight)
+        {
+            return emphasized ? (byte)190 : (byte)172;
+        }
+
         var dark = ThemeStyler.IsDark(_palette);
         if (dark)
         {
@@ -1802,6 +1794,26 @@ public partial class Form1 : Form
 
     private Color GetFloatingCardBorderColor(Color accent, bool emphasized = false)
     {
+        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        if (resolvedThemeMode == ThemeMode.PureWhite)
+        {
+            return emphasized
+                ? Color.FromArgb(203, 213, 225)
+                : Color.FromArgb(228, 231, 236);
+        }
+        if (resolvedThemeMode == ThemeMode.AmethystDark)
+        {
+            return emphasized
+                ? Color.FromArgb(164, UiDesign.Blend(_palette.BorderColor, accent, 0.58F))
+                : Color.FromArgb(84, 214, 206, 250);
+        }
+        if (resolvedThemeMode == ThemeMode.AmethystLight)
+        {
+            return emphasized
+                ? Color.FromArgb(210, UiDesign.Blend(Color.FromArgb(167, 139, 250), accent, 0.35F))
+                : Color.FromArgb(204, 252, 250, 255);
+        }
+
         var dark = ThemeStyler.IsDark(_palette);
         if (dark)
         {
@@ -1810,7 +1822,6 @@ public partial class Form1 : Form
                 : Color.FromArgb(132, UiDesign.Blend(_palette.BorderColor, _palette.AccentColor, 0.30F));
         }
 
-        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
         var hairline = resolvedThemeMode == ThemeMode.PorcelainLight
             ? Color.FromArgb(199, 223, 218)  // #C7DFDA
             : Color.FromArgb(207, 217, 242); // #CFD9F2
@@ -1828,9 +1839,13 @@ public partial class Form1 : Form
         }
 
         var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
-        return resolvedThemeMode == ThemeMode.PorcelainLight
-            ? Color.FromArgb(emphasized ? 34 : 24, 34, 78, 72)
-            : Color.FromArgb(emphasized ? 36 : 26, 48, 68, 128);
+        return resolvedThemeMode switch
+        {
+            ThemeMode.PureWhite => Color.FromArgb(emphasized ? 18 : 10, 15, 23, 42),
+            ThemeMode.AmethystLight => Color.FromArgb(emphasized ? 28 : 18, 76, 29, 149),
+            ThemeMode.PorcelainLight => Color.FromArgb(emphasized ? 34 : 24, 34, 78, 72),
+            _ => Color.FromArgb(emphasized ? 36 : 26, 48, 68, 128)
+        };
     }
 
     private void ApplyHeaderPanelTheme()
@@ -1850,6 +1865,36 @@ public partial class Form1 : Form
                 _headerPanel.BorderColor = Color.FromArgb(96, 76, 194, 244);
                 _headerPanel.DecorationColor = Color.FromArgb(165, _palette.AccentColor);
                 _headerPanel.ShowStarfield = true;
+                break;
+
+            case ThemeMode.PureWhite:
+                // 简约纯白: clean crisp white header with subtle neutral hairline divider.
+                _headerPanel.BackColor = Color.White;
+                _headerPanel.GradientColor = Color.FromArgb(252, 252, 253);
+                _headerPanel.SurfaceOpacity = 255;
+                _headerPanel.BorderColor = Color.FromArgb(232, 235, 240);
+                _headerPanel.DecorationColor = Color.Transparent;
+                _headerPanel.ShowStarfield = false;
+                break;
+
+            case ThemeMode.AmethystLight:
+                // 星梦浅色: translucent pastel lavender mist so the crescent moon, pastel planet and clouds glow through.
+                _headerPanel.BackColor = Color.FromArgb(236, 232, 253);
+                _headerPanel.GradientColor = Color.FromArgb(244, 234, 251);
+                _headerPanel.SurfaceOpacity = 32;
+                _headerPanel.BorderColor = Color.FromArgb(148, 255, 255, 255);
+                _headerPanel.DecorationColor = Color.FromArgb(56, _palette.AccentColor);
+                _headerPanel.ShowStarfield = false;
+                break;
+
+            case ThemeMode.AmethystDark:
+                // 紫晶星环: light frosted ink glass so the console-style planet and nebula show through.
+                _headerPanel.BackColor = Color.FromArgb(12, 10, 22);
+                _headerPanel.GradientColor = Color.FromArgb(16, 13, 30);
+                _headerPanel.SurfaceOpacity = 30;
+                _headerPanel.BorderColor = Color.FromArgb(46, 255, 255, 255);
+                _headerPanel.DecorationColor = Color.FromArgb(150, _palette.AccentColor);
+                _headerPanel.ShowStarfield = false;
                 break;
 
             case ThemeMode.NebulaDark:
@@ -1883,6 +1928,7 @@ public partial class Form1 : Form
         }
 
         _headerPanel.ShadowColor = Color.Transparent;
+        _headerPanel.CoolStarTint = resolvedThemeMode == ThemeMode.AmethystDark;
         _headerTitle.ForeColor = GetWorkspaceChromeTitleColor();
         _headerSubtitle.ForeColor = GetWorkspaceChromeSubtitleColor();
         _headerTitle.BackColor = Color.Transparent;
@@ -1902,6 +1948,27 @@ public partial class Form1 : Form
                     _statusBarPanel.GradientColor = Color.FromArgb(14, 26, 58);
                     _statusBarPanel.SurfaceOpacity = 92;
                     _statusBarPanel.BorderColor = Color.FromArgb(84, 72, 188, 240);
+                    break;
+
+                case ThemeMode.PureWhite:
+                    _statusBarPanel.BackColor = Color.White;
+                    _statusBarPanel.GradientColor = Color.White;
+                    _statusBarPanel.SurfaceOpacity = 255;
+                    _statusBarPanel.BorderColor = Color.FromArgb(232, 235, 240);
+                    break;
+
+                case ThemeMode.AmethystLight:
+                    _statusBarPanel.BackColor = Color.FromArgb(230, 224, 249);
+                    _statusBarPanel.GradientColor = Color.FromArgb(238, 228, 249);
+                    _statusBarPanel.SurfaceOpacity = 188;
+                    _statusBarPanel.BorderColor = Color.FromArgb(154, 255, 255, 255);
+                    break;
+
+                case ThemeMode.AmethystDark:
+                    _statusBarPanel.BackColor = Color.FromArgb(11, 10, 18);
+                    _statusBarPanel.GradientColor = Color.FromArgb(15, 13, 25);
+                    _statusBarPanel.SurfaceOpacity = 200;
+                    _statusBarPanel.BorderColor = Color.FromArgb(40, 255, 255, 255);
                     break;
 
                 case ThemeMode.NebulaDark:
@@ -1928,6 +1995,7 @@ public partial class Form1 : Form
             _statusBarPanel.ShadowColor = Color.Transparent;
             _statusBarPanel.Invalidate(invalidateChildren: true);
         }
+        _cardsPanel.InvalidateCardSprites();
 
         _statusBox.BackColor = Color.Transparent;
         _statusBox.ForeColor = GetWorkspaceStatusTextColor();
@@ -2115,7 +2183,6 @@ public partial class Form1 : Form
                 WorkspaceView.StatusCheck => ModernButtonGlyph.StatusCheck,
                 WorkspaceView.QuotaUsage => ModernButtonGlyph.QuotaUsage,
                 WorkspaceView.AccountRotation => ModernButtonGlyph.AccountRotation,
-                WorkspaceView.ThemeSettings => ModernButtonGlyph.ThemeSettings,
                 WorkspaceView.SystemConfig => ModernButtonGlyph.SystemConfig,
                 WorkspaceView.ProxyManagement => ModernButtonGlyph.ProxyManagement,
                 _ => ModernButtonGlyph.None
@@ -2152,6 +2219,51 @@ public partial class Form1 : Form
         ThemeStyler.ApplyPrimaryButton(button, _palette);
     }
 
+    private void ConfigureCardsHostPanel(BufferedFlowLayoutPanel panel)
+    {
+        var dpiScale = Math.Max(1F, DeviceDpi / 96F);
+        panel.Dock = DockStyle.Fill;
+        panel.AutoScroll = true;
+        panel.WrapContents = false;
+        panel.FlowDirection = FlowDirection.TopDown;
+        // Keep the native scrollbar at the far-right edge while giving floating cards
+        // balanced left/right cosmic starry-sky breathing margins.
+        panel.Padding = new Padding(0, (int)Math.Round(2F * dpiScale), (int)Math.Round(16F * dpiScale), 0);
+        panel.AutoScrollMargin = new Size(0, 14);
+        panel.BackColor = _palette.FormBackColor;
+        panel.UseBackdropSurface = true;
+        panel.Name = "WorkspaceListPanel";
+        if (_cardsViewportHost is { ClientSize: { Width: > 0, Height: > 0 } hostSize })
+        {
+            panel.Size = hostSize;
+        }
+        panel.ViewportChanged += (sender, _) =>
+        {
+            if (ReferenceEquals(sender, _cardsPanel) && !_cardsPanel.IsScrollInProgress)
+            {
+                RefreshCardsAnimationVisibility();
+            }
+        };
+        panel.HandleCreated += (sender, _) =>
+        {
+            if (sender is Control created)
+            {
+                NativeWindowTheme.ApplyScrollable(created, ThemeStyler.IsDark(_palette));
+            }
+        };
+    }
+
+    private BufferedFlowLayoutPanel CreateCardsHostPanel(bool attachToHost = true)
+    {
+        var panel = new BufferedFlowLayoutPanel();
+        ConfigureCardsHostPanel(panel);
+        if (attachToHost && _cardsViewportHost is { IsDisposed: false })
+        {
+            _cardsViewportHost.Controls.Add(panel);
+        }
+        return panel;
+    }
+
     private void ChangeWorkspaceView(WorkspaceView view)
     {
         if (_activeView == view)
@@ -2162,74 +2274,86 @@ public partial class Form1 : Form
         // WM_SETREDRAW on a top-level Form temporarily clears WS_VISIBLE on Windows,
         // which makes its taskbar button disappear and reappear. Freeze only the
         // buffered child workspace while the page contents are replaced.
-        CacheActiveWorkspaceView();
         using var redraw = NativeWindowTheme.SuspendRedraw(_accountLayout);
-        SuspendLayout();
+        var hasMatchingCachedTarget =
+            _workspaceViewCache.TryGetValue(view, out var peekTarget) &&
+            peekTarget.WorkspaceWidth == GetWorkspaceWidth();
+        CacheActiveWorkspaceView(createStandbyPanel: !hasMatchingCachedTarget);
+        _activeView = view;
+        var loadGeneration = ++_workspaceLoadGeneration;
+        _showAccountDetail = false;
+
+        _suppressSearchRender = true;
         try
         {
-            _activeView = view;
-            var loadGeneration = ++_workspaceLoadGeneration;
-            _showAccountDetail = false;
-            _showCodexAppearanceDetail = false;
-            if (_activeView == WorkspaceView.UnifiedHistory)
-            {
-                ResetUnifiedHistoryGroupPagination();
-            }
-
-            _suppressSearchRender = true;
-            try
+            if (_searchBox.TextLength > 0)
             {
                 _searchBox.Clear();
-            }
-            finally
-            {
-                _suppressSearchRender = false;
-            }
-
-            if (_activeView == WorkspaceView.QuotaUsage)
-            {
-                _usageTracker.EnsureCurrentAccountTracking(GetCurrentAccountRecord());
-            }
-
-            UpdateWorkspaceChrome();
-            ApplySidebarNavButtons();
-            if (!TryRestoreWorkspaceView(view))
-            {
-                RenderCards();
-            }
-            // All workspace views share the same native AutoScroll host.  Without resetting
-            // it, entering the compact account-switch list after a long quota/detail page can
-            // retain a stale vertical offset: the first rows are clipped and the exposed area
-            // looks like an empty, frozen card until another repaint arrives.
-            ResetCardsScrollPosition();
-            _statusBox.Text = $"已切换到：{GetWorkspaceTitle(view)}";
-            if (_activeView == WorkspaceView.QuotaUsage)
-            {
-                _ = RefreshQuotaUsageAsync(force: false, loadGeneration);
-            }
-            else if (_activeView == WorkspaceView.UnifiedHistory)
-            {
-                _ = RefreshUnifiedHistoryAsync(force: false, loadGeneration);
             }
         }
         finally
         {
-            ResumeLayout(performLayout: true);
+            _suppressSearchRender = false;
+        }
+
+        if (_activeView == WorkspaceView.QuotaUsage)
+        {
+            _usageTracker.EnsureCurrentAccountTracking(GetCurrentAccountRecord());
+        }
+
+        UpdateWorkspaceChrome();
+        ApplySidebarNavButtons();
+        var restored = TryRestoreWorkspaceView(view);
+        if (!restored)
+        {
+            if (_activeView == WorkspaceView.UnifiedHistory)
+            {
+                ResetUnifiedHistoryGroupPagination();
+            }
+            RenderCards(skipChromeUpdate: true);
+        }
+        // Reset vertical scroll offset cleanly inside the suspended redraw scope so
+        // entering a compact list after a scrolled page never flashes a clipped first row.
+        ResetCardsScrollPosition();
+        _statusBox.Text = $"已切换到：{GetWorkspaceTitle(view)}";
+        if (_activeView == WorkspaceView.QuotaUsage)
+        {
+            _ = RefreshQuotaUsageAsync(force: false, loadGeneration);
+        }
+        else if (_activeView == WorkspaceView.UnifiedHistory)
+        {
+            _ = RefreshUnifiedHistoryAsync(force: false, loadGeneration);
         }
     }
 
     private static bool IsWorkspaceViewCacheable(WorkspaceView view) =>
         view is WorkspaceView.AccountSwitch or
+            WorkspaceView.UnifiedHistory or
             WorkspaceView.StatusCheck or
-            WorkspaceView.QuotaUsage;
+            WorkspaceView.QuotaUsage or
+            WorkspaceView.AccountRotation or
+            WorkspaceView.SystemConfig or
+            WorkspaceView.ProxyManagement;
 
-    private void CacheActiveWorkspaceView()
+    private void CacheActiveWorkspaceView() => CacheActiveWorkspaceView(createStandbyPanel: true);
+
+    private void CacheActiveWorkspaceView(bool createStandbyPanel)
     {
         if (_cardsPanel.IsDisposed ||
             _cardsPanel.Controls.Count == 0 ||
             _showAccountDetail ||
             !string.IsNullOrWhiteSpace(_searchBox.Text) ||
             !IsWorkspaceViewCacheable(_activeView))
+        {
+            return;
+        }
+
+        if (_activeView == WorkspaceView.UnifiedHistory && _unifiedHistoryCache == null)
+        {
+            // Never cache the transient loading or error state for UnifiedHistory.
+            return;
+        }
+        if (_activeView == WorkspaceView.QuotaUsage && _quotaUsageCache == null)
         {
             return;
         }
@@ -2246,32 +2370,32 @@ public partial class Form1 : Form
             return;
         }
 
-        if (_workspaceViewCache.Remove(_activeView, out var previous))
+        if (_workspaceViewCache.Remove(_activeView, out var previous) &&
+            !ReferenceEquals(previous.Panel, _cardsPanel))
         {
-            foreach (var control in previous.Controls)
-            {
-                DisposeWorkspaceControl(control);
-            }
+            DisposeCachedWorkspacePanel(previous.Panel);
         }
 
-        // ProxySidebarPanel is persistent because it owns a node resolver/core pool.
-        // Detach it before caching/disposal; otherwise switching directories while a
-        // test is running disposes its controls and the continuation raises
-        // ObjectDisposedException on the UI thread.
-        DetachPersistentControl(_proxySidebar);
-        var controls = _cardsPanel.Controls.Cast<Control>().ToArray();
-        _cardsPanel.SuspendLayout();
-        try
-        {
-            _cardsPanel.Controls.Clear();
-        }
-        finally
-        {
-            _cardsPanel.ResumeLayout(performLayout: false);
-        }
+        // Zero-reparenting cache: keep every card, native ComboBox, ListView, DataGridView,
+        // and scroll glide sprite permanently parented inside its own BufferedFlowLayoutPanel
+        // and simply toggle Visible = false. This eliminates Win32 ParkingWindow SetParent
+        // and 200%-DPI reparenting storms on tab switches.
+        var cachedPanel = _cardsPanel;
+        cachedPanel.CancelSmoothGlide(clearSprites: false);
+        var controls = cachedPanel.Controls.Cast<Control>().ToArray();
+        cachedPanel.Visible = false;
         _workspaceViewCache[_activeView] = new WorkspaceViewCacheEntry(
             cacheWorkspaceWidth,
+            cachedPanel,
             controls);
+
+        if (createStandbyPanel)
+        {
+            var nextPanel = CreateCardsHostPanel(attachToHost: true);
+            nextPanel.Visible = true;
+            nextPanel.BringToFront();
+            _cardsPanel = nextPanel;
+        }
     }
 
     private bool TryRestoreWorkspaceView(WorkspaceView view)
@@ -2282,67 +2406,130 @@ public partial class Form1 : Form
         }
 
         var currentWorkspaceWidth = GetWorkspaceWidth();
-        if (entry.WorkspaceWidth != currentWorkspaceWidth)
+        if (entry.WorkspaceWidth != currentWorkspaceWidth || entry.Panel.IsDisposed)
         {
-            foreach (var control in entry.Controls)
-            {
-                DisposeWorkspaceControl(control);
-            }
+            DisposeCachedWorkspacePanel(entry.Panel);
+            EnsureActiveCardsPanelAttached();
             return false;
         }
 
-        _cardsPanel.SuspendLayout();
-        try
+        var previousPanel = _cardsPanel;
+        if (previousPanel != null &&
+            !previousPanel.IsDisposed &&
+            !ReferenceEquals(previousPanel, entry.Panel))
         {
-            // The system-config inputs are owned by the form and reused whenever that
-            // page is rebuilt.  Detach them before disposing the transient page panel;
-            // otherwise returning from SystemConfig destroys the project-path textbox
-            // and the next account launch sees an empty directory.
-            DetachPersistentSystemConfigControls();
-            DetachPersistentControl(_proxySidebar);
-            foreach (var current in _cardsPanel.Controls.Cast<Control>().ToArray())
+            var previousIsCached = _workspaceViewCache.Values.Any(item => ReferenceEquals(item.Panel, previousPanel));
+            if (previousIsCached)
             {
-                DisposeWorkspaceControl(current);
+                previousPanel.Visible = false;
             }
-            _cardsPanel.Controls.Clear();
-            _cardsPanel.Controls.AddRange(entry.Controls);
+            else
+            {
+                DisposeCachedWorkspacePanel(previousPanel);
+            }
         }
-        finally
+
+        _cardsPanel = entry.Panel;
+        if (_cardsPanel.Parent == null && _cardsViewportHost is { IsDisposed: false })
         {
-            _cardsPanel.ResumeLayout(performLayout: true);
+            _cardsViewportHost.Controls.Add(_cardsPanel);
+        }
+        _cardsPanel.Visible = true;
+        _cardsPanel.BringToFront();
+
+        if (view == WorkspaceView.ProxyManagement && _proxySidebar != null && !_proxySidebar.IsDisposed)
+        {
+            var targetWidth = Math.Max(320, currentWorkspaceWidth);
+            var targetHeight = Math.Max(ScaleUi(560), _cardsPanel.ClientSize.Height - 4);
+            if (_proxySidebar.Width != targetWidth) _proxySidebar.Width = targetWidth;
+            if (_proxySidebar.Height != targetHeight) _proxySidebar.Height = targetHeight;
+            _proxySidebar.SetAccounts(_accounts, _selectedAccountName);
         }
 
         _renderedWorkspaceWidth = entry.WorkspaceWidth;
+        _cardsPanel.ScheduleSpritePrewarm(220);
         QueueCardsAnimationVisibilityRefresh();
         return true;
     }
 
+    private void EnsureActiveCardsPanelAttached()
+    {
+        if (_cardsPanel == null ||
+            _cardsPanel.IsDisposed ||
+            _workspaceViewCache.Values.Any(item => ReferenceEquals(item.Panel, _cardsPanel)))
+        {
+            _cardsPanel = CreateCardsHostPanel(attachToHost: true);
+        }
+        else if (_cardsPanel.Parent == null && _cardsViewportHost is { IsDisposed: false })
+        {
+            _cardsViewportHost.Controls.Add(_cardsPanel);
+        }
+        _cardsPanel.Visible = true;
+        _cardsPanel.BringToFront();
+    }
+
+    private void DisposeCachedWorkspacePanel(BufferedFlowLayoutPanel? panel)
+    {
+        if (panel == null || panel.IsDisposed)
+        {
+            return;
+        }
+
+        panel.CancelSmoothGlideAndClearSprites();
+        foreach (var child in panel.Controls.Cast<Control>().ToArray())
+        {
+            DisposeWorkspaceControl(child);
+        }
+        panel.Controls.Clear();
+        panel.Parent?.Controls.Remove(panel);
+        panel.Dispose();
+    }
+
+    private void EvictWorkspaceViewCache(WorkspaceView view)
+    {
+        if (_workspaceViewCache.Remove(view, out var entry))
+        {
+            DisposeCachedWorkspacePanel(entry.Panel);
+        }
+    }
+
     private void ClearWorkspaceViewCache()
     {
-        foreach (var entry in _workspaceViewCache.Values)
+        var entries = _workspaceViewCache.Values.ToArray();
+        _workspaceViewCache.Clear();
+        foreach (var entry in entries)
         {
-            foreach (var control in entry.Controls)
+            if (!ReferenceEquals(entry.Panel, _cardsPanel))
             {
-                DisposeWorkspaceControl(control);
+                DisposeCachedWorkspacePanel(entry.Panel);
             }
         }
-        _workspaceViewCache.Clear();
+        if (!_cardsPanel.IsDisposed)
+        {
+            _cardsPanel.CancelSmoothGlideAndClearSprites();
+        }
     }
 
     private void DisposeWorkspaceControl(Control control)
     {
         // Cached pages own their temporary rows, but not form-owned controls nested
         // inside them. Account changes, cache replacement and width invalidation all
-        // dispose cached headers; preserve the bulk action on every disposal path.
-        // Only detach descendants of this tree, so clearing an unrelated cache cannot
-        // remove the bulk action from the currently visible quota page.
+        // dispose cached headers; preserve persistent form-owned controls on every
+        // disposal path. Only detach descendants of this tree, so clearing an unrelated
+        // cache cannot detach controls from another currently visible or cached page.
         if (ReferenceEquals(control, _bulkQuotaTestButton) ||
-            ReferenceEquals(control, _proxySidebar))
+            ReferenceEquals(control, _proxySidebar) ||
+            IsPersistentSystemConfigControl(control))
             return;
         if (control.Contains(_bulkQuotaTestButton))
             DetachPersistentControl(_bulkQuotaTestButton);
         if (_proxySidebar != null && control.Contains(_proxySidebar))
             DetachPersistentControl(_proxySidebar);
+        DetachPersistentSystemConfigControlsIn(control);
+        if (!_cardsPanel.IsDisposed)
+        {
+            _cardsPanel.ReleaseCardSprite(control);
+        }
         control.Dispose();
     }
 
@@ -2353,40 +2540,22 @@ public partial class Form1 : Form
             return;
         }
 
-        void Reset()
-        {
-            if (_cardsPanel.IsDisposed || !_cardsPanel.IsHandleCreated)
-            {
-                return;
-            }
-
-            // The panel is rebuilt while layout is suspended.  Setting the offset once
-            // during that window is racy: WinForms can restore the old offset during its
-            // next layout pass, leaving the first account row clipped.  Re-apply it after
-            // layout has settled and repaint the viewport in the same UI turn.
-            _cardsPanel.PerformLayout();
-            _cardsPanel.AutoScrollPosition = Point.Empty;
-            if (_cardsPanel.Controls.Count > 0)
-            {
-                _cardsPanel.ScrollControlIntoView(_cardsPanel.Controls[0]);
-                _cardsPanel.AutoScrollPosition = Point.Empty;
-            }
-            _cardsPanel.InvalidateVisibleViewport(flush: true);
-        }
-
-        Reset();
+        _cardsPanel.ResetScrollPositionFast();
         try
         {
             BeginInvoke((Action)(() =>
             {
-                Reset();
-                try
+                if (_cardsPanel.IsDisposed || !_cardsPanel.IsHandleCreated)
                 {
-                    BeginInvoke((Action)Reset);
+                    return;
                 }
-                catch (InvalidOperationException)
+
+                // Only intervene if WinForms layout drifted AutoScrollPosition away from
+                // the top after the switch turn; otherwise avoid redundant full repaints.
+                if (_cardsPanel.AutoScrollPosition != Point.Empty)
                 {
-                    // The form may close between the two layout turns.
+                    _cardsPanel.ResetScrollPositionFast();
+                    _cardsPanel.InvalidateVisibleViewport(flush: true);
                 }
             }));
         }
@@ -3527,6 +3696,16 @@ public partial class Form1 : Form
             return;
         }
 
+        if (!force &&
+            _unifiedHistoryCache != null &&
+            _unifiedHistoryCacheVersion == _unifiedHistoryInvalidationVersion &&
+            _unifiedHistorySyncedWithCodex &&
+            _unifiedHistoryLoadedAtUtc != default &&
+            DateTime.UtcNow - _unifiedHistoryLoadedAtUtc < TimeSpan.FromSeconds(30))
+        {
+            return;
+        }
+
         var loadTask = _unifiedHistoryLoadTask;
         if (loadTask == null)
         {
@@ -3546,6 +3725,7 @@ public partial class Form1 : Form
                 _unifiedHistorySections = result.Sections;
                 _unifiedHistoryCacheVersion = result.InvalidationVersion;
                 _unifiedHistorySyncedWithCodex = result.SyncedWithCodex;
+                _unifiedHistoryLoadedAtUtc = DateTime.UtcNow;
                 _unifiedHistoryLoadError = null;
             }
 
@@ -4001,6 +4181,11 @@ public partial class Form1 : Form
 
     private void InvalidateQuotaUsageCache(bool clearCachedData)
     {
+        EvictWorkspaceViewCache(WorkspaceView.AccountRotation);
+        if (clearCachedData)
+        {
+            EvictWorkspaceViewCache(WorkspaceView.QuotaUsage);
+        }
         _quotaUsageInvalidationVersion++;
         _quotaUsageLoadError = null;
         _passiveQuotaMonitoringInputSignatures.Clear();
@@ -4017,6 +4202,7 @@ public partial class Form1 : Form
 
     private void InvalidateUnifiedHistoryCache(bool clearCachedData)
     {
+        EvictWorkspaceViewCache(WorkspaceView.UnifiedHistory);
         _unifiedHistoryInvalidationVersion++;
         _unifiedHistoryLoadError = null;
         _unifiedHistoryContentIndexCancellation?.Cancel();
@@ -4054,7 +4240,6 @@ public partial class Form1 : Form
             WorkspaceView.StatusCheck => "检查登录状态并管理账号凭据。",
             WorkspaceView.QuotaUsage => GetQuotaWorkspaceSubtitle(),
             WorkspaceView.AccountRotation => "配置账号参与范围与轮换顺序。",
-            WorkspaceView.ThemeSettings => "选择、预览并应用 Codex 外观。",
             WorkspaceView.SystemConfig => "启动目录与项目设置。",
             WorkspaceView.ProxyManagement => "管理代理节点，并为每个账号绑定独立出口。",
             _ => ""
@@ -4068,7 +4253,6 @@ public partial class Form1 : Form
             WorkspaceView.QuotaUsage =>
                 "按账号凭据显示官方 5h、周或月额度窗口；不会在后台轮流登录账号。",
             WorkspaceView.AccountRotation => "使用池优先；全部不可用时进入备用池，并从上次使用位置继续。",
-            WorkspaceView.ThemeSettings => "Codex 主题可以独立启用、应用或恢复，不影响账号与聊天记录。",
             WorkspaceView.SystemConfig => "项目根目录保存本地配置，启动目录用于打开 Codex。",
             WorkspaceView.ProxyManagement => "账号绑定使用稳定 AccountKey；自动轮换时会随实际账号同步切换代理。",
             _ => _headerSubtitle.Text
@@ -4125,7 +4309,6 @@ public partial class Form1 : Form
             WorkspaceView.StatusCheck => "状态与凭据",
             WorkspaceView.QuotaUsage => "额度显示",
             WorkspaceView.AccountRotation => "账号轮换",
-            WorkspaceView.ThemeSettings => "Codex 主题",
             WorkspaceView.SystemConfig => "系统配置",
             WorkspaceView.ProxyManagement => "代理节点",
             _ => "账号工作台"
@@ -4139,23 +4322,28 @@ public partial class Form1 : Form
         ApplySidebarNavButton(_statusCheckNavButton, _activeView == WorkspaceView.StatusCheck);
         ApplySidebarNavButton(_quotaUsageNavButton, _activeView == WorkspaceView.QuotaUsage);
         ApplySidebarNavButton(_accountRotationNavButton, _activeView == WorkspaceView.AccountRotation);
-        ApplySidebarNavButton(_themeSettingsNavButton, _activeView == WorkspaceView.ThemeSettings);
         ApplySidebarNavButton(_systemConfigNavButton, _activeView == WorkspaceView.SystemConfig);
         ApplySidebarNavButton(_proxyManagementNavButton, _activeView == WorkspaceView.ProxyManagement);
     }
 
     private void ApplySidebarNavButton(Button button, bool selected)
     {
-        var accent = button switch
-        {
-            _ when ReferenceEquals(button, _unifiedHistoryNavButton) => _palette.SecondaryAccentColor,
-            _ when ReferenceEquals(button, _statusCheckNavButton) => _palette.SuccessColor,
-            _ when ReferenceEquals(button, _accountRotationNavButton) => _palette.TertiaryAccentColor,
-            _ when ReferenceEquals(button, _themeSettingsNavButton) => _palette.AccentColor,
-            _ when ReferenceEquals(button, _systemConfigNavButton) => _palette.SecondaryAccentColor,
-            _ when ReferenceEquals(button, _proxyManagementNavButton) => _palette.TertiaryAccentColor,
-            _ => _palette.AccentColor
-        };
+        var resolvedMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        var amethystDark = resolvedMode == ThemeMode.AmethystDark;
+        var amethystLight = resolvedMode == ThemeMode.AmethystLight;
+        var pureWhite = resolvedMode == ThemeMode.PureWhite;
+        var amethyst = amethystDark || amethystLight;
+        var accent = amethyst || pureWhite
+            ? _palette.AccentColor
+            : button switch
+            {
+                _ when ReferenceEquals(button, _unifiedHistoryNavButton) => _palette.SecondaryAccentColor,
+                _ when ReferenceEquals(button, _statusCheckNavButton) => _palette.SuccessColor,
+                _ when ReferenceEquals(button, _accountRotationNavButton) => _palette.TertiaryAccentColor,
+                _ when ReferenceEquals(button, _systemConfigNavButton) => _palette.SecondaryAccentColor,
+                _ when ReferenceEquals(button, _proxyManagementNavButton) => _palette.TertiaryAccentColor,
+                _ => _palette.AccentColor
+            };
         button.FlatStyle = FlatStyle.Flat;
         button.FlatAppearance.BorderSize = 0;
         button.FlatAppearance.BorderColor = _palette.SidebarColor;
@@ -4167,20 +4355,34 @@ public partial class Form1 : Form
         {
             modern.BaseBackColor = selected ? _palette.SidebarSelectedColor : _palette.SidebarColor;
             modern.HoverBackColor = selected
-                ? UiDesign.Blend(_palette.SidebarSelectedColor, accent, 0.16F)
+                ? (pureWhite
+                    ? Color.FromArgb(234, 237, 242)
+                    : UiDesign.Blend(_palette.SidebarSelectedColor, accent, amethystLight ? 0.08F : 0.14F))
                 : _palette.SidebarHoverColor;
-            modern.PressedBackColor = UiDesign.Blend(_palette.SidebarHoverColor, accent, 0.20F);
-            modern.BorderColor = selected ? Color.FromArgb(82, accent) : Color.Transparent;
+            modern.PressedBackColor = pureWhite
+                ? Color.FromArgb(228, 232, 238)
+                : UiDesign.Blend(_palette.SidebarHoverColor, accent, amethystLight ? 0.14F : 0.20F);
+            modern.BorderColor = selected
+                ? (pureWhite
+                    ? Color.FromArgb(224, 228, 235)
+                    : amethystLight
+                        ? Color.FromArgb(168, 167, 139, 250)
+                        : Color.FromArgb(amethystDark ? 96 : 82, amethystDark ? Color.FromArgb(167, 139, 250) : accent))
+                : Color.Transparent;
             modern.GradientBackColor = selected
-                ? Color.FromArgb(46, accent)
+                ? (pureWhite
+                    ? Color.Transparent
+                    : amethystLight
+                        ? Color.FromArgb(20, _palette.SecondaryAccentColor)
+                        : Color.FromArgb(amethystDark ? 26 : 46, amethystDark ? _palette.SecondaryAccentColor : accent))
                 : Color.Transparent;
             modern.ShadowColor = Color.Transparent;
             modern.IconTileColor = selected
-                ? Color.FromArgb(66, accent)
-                : Color.FromArgb(28, accent);
+                ? Color.FromArgb(pureWhite ? 20 : amethystLight ? 32 : amethystDark ? 54 : 66, accent)
+                : Color.FromArgb(pureWhite ? 9 : amethystLight ? 14 : amethystDark ? 16 : 28, accent);
             modern.IconTileBorderColor = selected
-                ? Color.FromArgb(104, accent)
-                : Color.FromArgb(46, accent);
+                ? Color.FromArgb(pureWhite ? 34 : amethystLight ? 72 : amethystDark ? 96 : 104, accent)
+                : Color.FromArgb(pureWhite ? 18 : amethystLight ? 28 : amethystDark ? 32 : 46, accent);
             modern.UseSurfaceSheen = false;
             modern.TextColor = selected ? _palette.SidebarTextColor : _palette.SidebarMutedTextColor;
             modern.DisabledBackColor = _palette.SidebarColor;
@@ -4202,244 +4404,10 @@ public partial class Form1 : Form
         _statusBox.Text = $"已切换外观模式：{_themeModePicker.Text}";
     }
 
-    private int FindCodexAppearanceOptionIndex(string? id)
-    {
-        return Array.FindIndex(
-            CodexAppearanceOptions,
-            option => string.Equals(option.Id, id, StringComparison.OrdinalIgnoreCase));
-    }
-
-    private CodexAppearanceOption GetSelectedCodexAppearanceOption()
-    {
-        var index = FindCodexAppearanceOptionIndex(_selectedCodexAppearanceId);
-        index = index < 0 ? 0 : index;
-        return CodexAppearanceOptions[index];
-    }
-
-    private CodexAppearanceOption GetCodexAppearanceOptionById(string? id)
-    {
-        var index = FindCodexAppearanceOptionIndex(id);
-        return CodexAppearanceOptions[index < 0 ? 0 : index];
-    }
-
-    private ThemeMode GetCodexAppearanceRuntimeMode(CodexAppearanceOption appearance) =>
-        appearance.RuntimeMode ?? _appSettings.ThemeMode;
-
-    private static string GetCodexAppearanceRuntimePresetId(CodexAppearanceOption appearance) =>
-        string.IsNullOrWhiteSpace(appearance.RuntimePresetId)
-            ? appearance.Id
-            : appearance.RuntimePresetId;
-
-    private string GetSelectedCodexAppearanceLabel()
-    {
-        var option = GetSelectedCodexAppearanceOption();
-        return option.Id == "custom" ? _appSettings.CustomCodexTheme.Name : option.Label;
-    }
-
-    private string GetCodexAppearanceLabelById(string? id)
-    {
-        var index = FindCodexAppearanceOptionIndex(id);
-        if (index < 0)
-        {
-            return CodexAppearanceOptions[0].Label;
-        }
-        return CodexAppearanceOptions[index].Id == "custom"
-            ? _appSettings.CustomCodexTheme.Name
-            : CodexAppearanceOptions[index].Label;
-    }
-
-    private void ShowCodexAppearanceDetail(string id)
-    {
-        if (FindCodexAppearanceOptionIndex(id) < 0)
-        {
-            return;
-        }
-
-        _selectedCodexAppearanceId = id;
-        _showCodexAppearanceDetail = true;
-        _statusBox.Text = $"正在预览：{GetSelectedCodexAppearanceLabel()}";
-        RenderCards();
-        ResetCardsScrollPosition();
-    }
-
-    private void ShowCodexAppearanceLibrary()
-    {
-        _showCodexAppearanceDetail = false;
-        _statusBox.Text = "已返回 Codex 主题库。";
-        RenderCards();
-        ResetCardsScrollPosition();
-    }
-
-    private static bool IsOfficialCodexAppearance(CodexAppearanceOption appearance) =>
-        string.Equals(appearance.Id, "official-default", StringComparison.OrdinalIgnoreCase);
-
-    private bool IsCodexAppearanceStartupSelected(CodexAppearanceOption appearance)
-    {
-        if (IsOfficialCodexAppearance(appearance))
-        {
-            // Official appearance is a restore action, never a Dream Skin startup preset.
-            return false;
-        }
-
-        var idMatches = string.Equals(
-            _appSettings.CodexAppearancePresetId,
-            appearance.Id,
-            StringComparison.OrdinalIgnoreCase);
-        return _appSettings.UseCodexDreamSkin && idMatches;
-    }
-
-    private bool TryEnableCodexStartupTheme(CodexAppearanceOption appearance)
-    {
-        if (IsOfficialCodexAppearance(appearance))
-        {
-            return false;
-        }
-
-        try
-        {
-            if (appearance.Id == "custom")
-            {
-                CodexDreamSkinService.SaveCustomAppearance(_appSettings.CustomCodexTheme);
-            }
-        }
-        catch (Exception ex)
-        {
-            ShowError(ex.Message);
-            return false;
-        }
-
-        _selectedCodexAppearanceId = appearance.Id;
-        _appSettings.CodexAppearancePresetId = appearance.Id;
-        _appSettings.UseCodexDreamSkin = true;
-        _themeService.SaveSettings(_appSettings);
-        return true;
-    }
-
-    private Task StartCodexAppearanceAsync(CodexAppearanceOption appearance)
-    {
-        return ApplyCodexDreamSkinAsync(appearance);
-    }
-
-    private void ToggleCodexDreamSkinPreference()
-    {
-        var selected = GetSelectedCodexAppearanceOption();
-        if (IsOfficialCodexAppearance(selected))
-        {
-            return;
-        }
-        var enabledForSelected = _appSettings.UseCodexDreamSkin &&
-                                 string.Equals(
-                                     _appSettings.CodexAppearancePresetId,
-                                     selected.Id,
-                                     StringComparison.OrdinalIgnoreCase);
-        var enable = !enabledForSelected;
-        if (enable)
-        {
-            if (!TryEnableCodexStartupTheme(selected))
-            {
-                return;
-            }
-        }
-        else
-        {
-            _appSettings.UseCodexDreamSkin = false;
-        }
-        _themeService.SaveSettings(_appSettings);
-        _statusBox.Text = _appSettings.UseCodexDreamSkin
-            ? $"Codex 启动时将同步“{GetCodexAppearanceLabelById(_appSettings.CodexAppearancePresetId)}”。"
-            : "已关闭 Codex 启动同步；当前 Codex 外观不会被改动。";
-        RenderCards();
-    }
-
-    private async Task ApplyCodexDreamSkinAsync(CodexAppearanceOption appearance)
-    {
-        _selectedCodexAppearanceId = appearance.Id;
-        if (IsOfficialCodexAppearance(appearance))
-        {
-            await RestoreOfficialCodexAppearanceAsync();
-            return;
-        }
-        var appearanceLabel = GetCodexAppearanceLabel(appearance);
-        var projectPath = GetProjectPathForCodexAppearance();
-        var confirmation = MessageBox.Show(
-            this,
-            $"应用“{appearanceLabel}”会关闭当前 Codex 一次，安装图片背景并以安全的本地注入模式重新打开。账号、聊天记录和插件不会被修改。",
-            "应用 Codex 外观",
-            MessageBoxButtons.OKCancel,
-            MessageBoxIcon.Information,
-            MessageBoxDefaultButton.Button2);
-        if (confirmation != DialogResult.OK)
-        {
-            return;
-        }
-
-        await RunBusyAsync(async () =>
-        {
-            _statusBox.Text = $"正在将“{appearanceLabel}”同步到 Codex…";
-            if (appearance.Id == "custom")
-            {
-                CodexDreamSkinService.SaveCustomAppearance(_appSettings.CustomCodexTheme);
-            }
-            try
-            {
-                var projectOpened = await _codex.ApplyCodexDreamSkinAsync(
-                    GetCodexAppearanceRuntimeMode(appearance),
-                    GetCodexAppearanceRuntimePresetId(appearance),
-                    appearanceLabel,
-                    projectPath);
-                _statusBox.Text = projectOpened
-                    ? $"Codex 已同步为“{appearanceLabel}”。"
-                    : $"Codex 已同步为“{appearanceLabel}”，但项目链接未自动打开。";
-            }
-            catch (CodexDreamSkinApplyException ex) when (ex.OfficialAppearanceRestored)
-            {
-                _appSettings.UseCodexDreamSkin = false;
-                _themeService.SaveSettings(_appSettings);
-                _statusBox.Text = "主题应用失败，已自动恢复 Codex 官方外观。";
-                RenderCards();
-                throw;
-            }
-            _appSettings.UseCodexDreamSkin = true;
-            _appSettings.CodexAppearancePresetId = appearance.Id;
-            _themeService.SaveSettings(_appSettings);
-            RenderCards();
-        });
-    }
-
-    private async Task RestoreOfficialCodexAppearanceAsync()
-    {
-        var projectPath = GetProjectPathForCodexAppearance();
-        var confirmation = MessageBox.Show(
-            this,
-            "恢复会关闭当前 Codex 一次，移除 Account Manager 写入的外观配置后重新打开官方客户端。",
-            "恢复 Codex 官方外观",
-            MessageBoxButtons.OKCancel,
-            MessageBoxIcon.Warning,
-            MessageBoxDefaultButton.Button2);
-        if (confirmation != DialogResult.OK)
-        {
-            return;
-        }
-
-        await RunBusyAsync(async () =>
-        {
-            _statusBox.Text = "正在恢复 Codex 官方外观…";
-            var reopened = await _codex.RestoreOfficialCodexAppearanceAsync(projectPath);
-            _appSettings.UseCodexDreamSkin = false;
-            _selectedCodexAppearanceId = "official-default";
-            _themeService.SaveSettings(_appSettings);
-            _statusBox.Text = reopened
-                ? "Codex 已恢复官方外观。"
-                : "Codex 外观已恢复，请从开始菜单手动启动 Codex。";
-            RenderCards();
-        });
-    }
-
     private bool IsHeaderCompactMode() =>
         (_showAccountDetail &&
          _activeView is WorkspaceView.AccountSwitch or WorkspaceView.QuotaUsage) ||
-        (_showCodexAppearanceDetail && _activeView == WorkspaceView.ThemeSettings) ||
-        _activeView is WorkspaceView.ThemeSettings or WorkspaceView.SystemConfig or WorkspaceView.ProxyManagement;
+        _activeView is WorkspaceView.SystemConfig or WorkspaceView.ProxyManagement;
 
     private void UpdateHeaderControlLayout()
     {
@@ -5170,7 +5138,9 @@ public partial class Form1 : Form
         SetCurrentAccount(rememberedLogical?.Name, false, persistSettings: persistSettings);
     }
 
-    private void RenderCards()
+    private void RenderCards() => RenderCards(skipChromeUpdate: false);
+
+    private void RenderCards(bool skipChromeUpdate)
     {
         if (_cardsPanel.IsDisposed || _renderingCards)
         {
@@ -5180,60 +5150,60 @@ public partial class Form1 : Form
         _renderingCards = true;
         try
         {
-            RenderCardsCore();
+            RenderCardsCore(skipChromeUpdate);
         }
         finally
         {
             _renderingCards = false;
             if (_buttonDisableDepth > 0 && !_cardsPanel.IsDisposed)
                 SetButtonsEnabledRecursive(_cardsPanel, enabled: false);
-            // RenderCardsCore has now restored WM_SETREDRAW on the parent. Before
-            // that point its descendants appear hidden and viewport repaint skips them.
-            // A nested close/cache operation can dispose the panel while RenderCardsCore
-            // is unwinding. Do not turn that benign lifetime race into the generic
-            // "operation failed" dialog on the UI thread.
+            // RenderCardsCore has now restored WM_SETREDRAW on the parent unless an outer
+            // ChangeWorkspaceView scope still holds redraw suspended (in which case that
+            // outer scope will perform a single atomic RedrawWindow when it finishes).
             if (!_formClosed && !_cardsPanel.IsDisposed)
             {
-                _cardsPanel.InvalidateVisibleViewport(flush: true);
+                if (!NativeWindowTheme.IsRedrawSuspended(_accountLayout))
+                {
+                    _cardsPanel.InvalidateVisibleViewport(flush: true);
+                }
                 QueueCardsAnimationVisibilityRefresh();
             }
         }
     }
 
-    private void RenderCardsCore()
+    private void RenderCardsCore(bool skipChromeUpdate = false)
     {
         using var redraw = NativeWindowTheme.SuspendRedraw(_accountLayout);
+        EnsureActiveCardsPanelAttached();
+        _cardsPanel.CancelSmoothGlide(clearSprites: false);
         ApplyDetailViewportMode();
         _cardsPanel.SuspendLayout();
-        DetachPersistentSystemConfigControls();
-        DetachPersistentControl(_proxySidebar);
+        if (_proxySidebar != null && _cardsPanel.Contains(_proxySidebar))
+        {
+            DetachPersistentControl(_proxySidebar);
+        }
         // This button is a persistent field but its parent is recreated with the quota
         // group header on every render. Detach it before disposing old cards so the
         // persistent control is not disposed together with the previous header.
-        DetachPersistentControl(_bulkQuotaTestButton);
-        _bulkQuotaTestButton.Visible = false;
-        foreach (var oldControl in _cardsPanel.Controls.Cast<Control>().ToArray())
+        if (_cardsPanel.Contains(_bulkQuotaTestButton))
         {
-            DisposeWorkspaceControl(oldControl);
+            DetachPersistentControl(_bulkQuotaTestButton);
+            _bulkQuotaTestButton.Visible = false;
         }
-        _cardsPanel.Controls.Clear();
-        UpdateWorkspaceChrome();
+        if (_cardsPanel.Controls.Count > 0)
+        {
+            foreach (var oldControl in _cardsPanel.Controls.Cast<Control>().ToArray())
+            {
+                DisposeWorkspaceControl(oldControl);
+            }
+            _cardsPanel.Controls.Clear();
+        }
+        if (!skipChromeUpdate)
+        {
+            UpdateWorkspaceChrome();
+        }
         var workspaceWidth = GetWorkspaceWidth();
         _renderedWorkspaceWidth = workspaceWidth;
-
-        if (_activeView == WorkspaceView.ThemeSettings)
-        {
-            if (_showCodexAppearanceDetail)
-            {
-                _cardsPanel.Controls.Add(CreateCodexAppearanceDetailPanel(workspaceWidth));
-            }
-            else
-            {
-                RenderThemeSettingsPanel(workspaceWidth);
-            }
-            _cardsPanel.ResumeLayout();
-            return;
-        }
 
         var query = _searchBox.Text.Trim();
         if (_activeView == WorkspaceView.AccountRotation)
@@ -5279,7 +5249,7 @@ public partial class Form1 : Form
                 // Proxy metrics and test diagnostics need a little tail room even
                 // when the main window is short; the workspace itself remains
                 // vertically scrollable instead of cropping the bottom card.
-                _proxySidebar.Height = Math.Max(760, _cardsPanel.ClientSize.Height - 4);
+                _proxySidebar.Height = Math.Max(ScaleUi(560), _cardsPanel.ClientSize.Height - 4);
                 _proxySidebar.Visible = true;
                 _proxySidebar.SetAccounts(_accounts, _selectedAccountName);
                 _cardsPanel.Controls.Add(_proxySidebar);
@@ -5397,6 +5367,40 @@ public partial class Form1 : Form
         _cardsPanel.ResumeLayout();
     }
 
+    private bool IsPersistentSystemConfigControl(Control control) =>
+        ReferenceEquals(control, _projectPathShell) ||
+        ReferenceEquals(control, _patGatewayProxyAddressShell) ||
+        ReferenceEquals(control, _patGatewayProxyPortShell) ||
+        ReferenceEquals(control, _patGatewayProxyDetectionLabel) ||
+        ReferenceEquals(control, _patGatewayRuntimeStatusLabel) ||
+        ReferenceEquals(control, _patGatewayToggleButton) ||
+        ReferenceEquals(control, _patAutoRotationStatusLabel) ||
+        ReferenceEquals(control, _patAutoRotationToggleButton) ||
+        ReferenceEquals(control, _patAutoRotationThresholdBadge);
+
+    private void DetachPersistentSystemConfigControlsIn(Control root)
+    {
+        Control?[] persistent =
+        [
+            _projectPathShell,
+            _patGatewayProxyAddressShell,
+            _patGatewayProxyPortShell,
+            _patGatewayProxyDetectionLabel,
+            _patGatewayRuntimeStatusLabel,
+            _patGatewayToggleButton,
+            _patAutoRotationStatusLabel,
+            _patAutoRotationToggleButton,
+            _patAutoRotationThresholdBadge
+        ];
+        foreach (var control in persistent)
+        {
+            if (control != null && !control.IsDisposed && root.Contains(control))
+            {
+                DetachPersistentControl(control);
+            }
+        }
+    }
+
     private void DetachPersistentSystemConfigControls()
     {
         DetachPersistentControl(_projectPathShell);
@@ -5455,11 +5459,23 @@ public partial class Form1 : Form
         var leftPad = (int)Math.Round(22F * dpiScale);
         var rightPad = (int)Math.Round(6F * dpiScale);
         var topPad = (int)Math.Round((compact ? 8F : 10F) * dpiScale);
-        _accountLayout.Padding = new Padding(leftPad, topPad, rightPad, 0);
+        var accountPadding = new Padding(leftPad, topPad, rightPad, 0);
+        if (_accountLayout.Padding != accountPadding)
+        {
+            _accountLayout.Padding = accountPadding;
+        }
         var cardRightBreathingPad = (int)Math.Round(16F * dpiScale);
         var cardTopPad = (int)Math.Round(2F * dpiScale);
-        _cardsPanel.Padding = new Padding(0, cardTopPad, cardRightBreathingPad, 0);
-        _statusBox.Padding = new Padding(leftPad, (int)Math.Round(2F * dpiScale), leftPad, (int)Math.Round(2F * dpiScale));
+        var cardsPadding = new Padding(0, cardTopPad, cardRightBreathingPad, 0);
+        if (_cardsPanel.Padding != cardsPadding)
+        {
+            _cardsPanel.Padding = cardsPadding;
+        }
+        var statusPadding = new Padding(leftPad, (int)Math.Round(2F * dpiScale), leftPad, (int)Math.Round(2F * dpiScale));
+        if (_statusBox.Padding != statusPadding)
+        {
+            _statusBox.Padding = statusPadding;
+        }
     }
 
     private IReadOnlyList<AccountGroupSection> BuildAccountGroups(
@@ -6299,44 +6315,49 @@ public partial class Form1 : Form
             var searching = !string.IsNullOrWhiteSpace(query);
             foreach (var group in groups)
             {
-                var groupRows = new List<Control>();
-                var groupLimit = GetUnifiedHistoryGroupVisibleLimit(group.Key);
-                foreach (var thread in group.Threads.Take(groupLimit))
-                {
-                    string? matchSnippet = null;
-                    if (searching &&
-                        contentIndexReady &&
-                        _unifiedHistoryContentIndex.TryGetValue(thread.Id, out var searchText) &&
-                        searchText.Contains(query, StringComparison.CurrentCultureIgnoreCase))
-                    {
-                        matchSnippet = CreateUnifiedHistorySearchSnippet(searchText, query);
-                    }
-                    groupRows.Add(CreateUnifiedHistoryRow(thread, width, matchSnippet));
-                }
-
-                if (group.Threads.Count > groupLimit)
-                {
-                    groupRows.Add(CreateUnifiedHistoryGroupLoadMoreRow(
-                        group,
-                        width,
-                        groupLimit));
-                }
-
+                var capturedGroup = group;
                 var collapsed = !searching &&
-                                !_expandedUnifiedHistoryGroups.Contains(group.Key);
-                foreach (var row in groupRows)
+                                !_expandedUnifiedHistoryGroups.Contains(capturedGroup.Key);
+
+                List<Control> BuildGroupRows()
                 {
-                    row.Visible = !collapsed;
+                    var rows = new List<Control>();
+                    var groupLimit = GetUnifiedHistoryGroupVisibleLimit(capturedGroup.Key);
+                    foreach (var thread in capturedGroup.Threads.Take(groupLimit))
+                    {
+                        string? matchSnippet = null;
+                        if (searching &&
+                            contentIndexReady &&
+                            _unifiedHistoryContentIndex.TryGetValue(thread.Id, out var searchText) &&
+                            searchText.Contains(query, StringComparison.CurrentCultureIgnoreCase))
+                        {
+                            matchSnippet = CreateUnifiedHistorySearchSnippet(searchText, query);
+                        }
+                        rows.Add(CreateUnifiedHistoryRow(thread, width, matchSnippet));
+                    }
+
+                    if (capturedGroup.Threads.Count > groupLimit)
+                    {
+                        rows.Add(CreateUnifiedHistoryGroupLoadMoreRow(
+                            capturedGroup,
+                            width,
+                            groupLimit));
+                    }
+                    return rows;
                 }
 
+                // Defer creating child rows for collapsed folders until the user actually
+                // expands them, avoiding hundreds of hidden controls on first open.
+                var groupRows = collapsed ? new List<Control>() : BuildGroupRows();
                 _cardsPanel.Controls.Add(CreateUnifiedHistoryGroupHeader(
-                    group,
+                    capturedGroup,
                     width,
                     groupRows,
-                    searching));
-                foreach (var row in groupRows)
+                    searching,
+                    collapsed ? BuildGroupRows : null));
+                if (groupRows.Count > 0)
                 {
-                    _cardsPanel.Controls.Add(row);
+                    _cardsPanel.Controls.AddRange(groupRows.ToArray());
                 }
                 PumpHeaderAnimationFrame();
             }
@@ -6539,8 +6560,9 @@ public partial class Form1 : Form
     private Control CreateUnifiedHistoryGroupHeader(
         UnifiedHistoryGroup group,
         int width,
-        IReadOnlyList<Control> groupRows,
-        bool searching)
+        List<Control> groupRows,
+        bool searching,
+        Func<List<Control>>? materializeRows = null)
     {
         var collapsed = !searching && !_expandedUnifiedHistoryGroups.Contains(group.Key);
         var hasManagement = group.Section is { IsPinned: false };
@@ -6643,6 +6665,7 @@ public partial class Form1 : Form
         _toolTip.SetToolTip(toggle, searching ? "搜索时自动展开匹配目录" : toggle.AccessibleName);
         panel.Controls.Add(toggle);
 
+        var rowsMaterialized = materializeRows == null;
         EventHandler toggleGroup = (_, _) =>
         {
             if (searching)
@@ -6660,9 +6683,28 @@ public partial class Form1 : Form
                 _cardsPanel.SuspendLayout();
                 try
                 {
-                    foreach (var row in groupRows)
+                    if (expandRows && !rowsMaterialized && materializeRows != null)
                     {
-                        row.Visible = expandRows;
+                        rowsMaterialized = true;
+                        var built = materializeRows();
+                        groupRows.AddRange(built);
+                        var insertIndex = _cardsPanel.Controls.GetChildIndex(panel);
+                        foreach (var row in built)
+                        {
+                            row.Visible = true;
+                            _cardsPanel.Controls.Add(row);
+                            if (insertIndex >= 0)
+                            {
+                                _cardsPanel.Controls.SetChildIndex(row, ++insertIndex);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        foreach (var row in groupRows)
+                        {
+                            row.Visible = expandRows;
+                        }
                     }
                     toggle.Text = expandRows ? "收起" : "展开";
                     toggle.AccessibleName = expandRows ? "收起目录" : "展开目录";
@@ -6879,11 +6921,19 @@ public partial class Form1 : Form
         }
         else
         {
-            var classificationMenu = CreateUnifiedHistoryClassificationMenu(thread);
-            classify.Click += (_, _) => classificationMenu.Show(
-                classify,
-                new Point(0, classify.Height + 2));
-            classify.Disposed += (_, _) => classificationMenu.Dispose();
+            ContextMenuStrip? classificationMenu = null;
+            classify.Click += (_, _) =>
+            {
+                classificationMenu ??= CreateUnifiedHistoryClassificationMenu(thread);
+                classificationMenu.Show(
+                    classify,
+                    new Point(0, classify.Height + 2));
+            };
+            classify.Disposed += (_, _) =>
+            {
+                classificationMenu?.Dispose();
+                classificationMenu = null;
+            };
             _toolTip.SetToolTip(
                 classify,
                 thread.SectionId.Equals(CodexAppServerClient.PinnedSectionId, StringComparison.OrdinalIgnoreCase)
@@ -7726,8 +7776,11 @@ public partial class Form1 : Form
         // value made every fold/unfold change card width. One exact system scrollbar slot
         // now stays reserved at all times, while the scrollbar itself remains native and
         // hidden when it is unnecessary.
+        var outerWidth = _cardsViewportHost is { IsDisposed: false, ClientSize.Width: > 0 }
+            ? _cardsViewportHost.ClientSize.Width
+            : _cardsPanel.Width;
         return CalculateStableWorkspaceWidth(
-            _cardsPanel.Width,
+            outerWidth,
             _cardsPanel.Padding.Horizontal,
             SystemInformation.VerticalScrollBarWidth);
     }
@@ -8105,124 +8158,6 @@ public partial class Form1 : Form
         }
     }
 
-    internal static void ValidateCodexAppearanceLayouts()
-    {
-        var managerAppearances = CodexAppearanceOptions
-            .Where(option => option.Id.StartsWith("manager-", StringComparison.OrdinalIgnoreCase))
-            .ToArray();
-        var expectedManagerModes = new HashSet<ThemeMode>
-        {
-            ThemeMode.Light,
-            ThemeMode.PorcelainLight,
-            ThemeMode.Dark,
-            ThemeMode.NebulaDark
-        };
-        var actualManagerModes = managerAppearances
-            .Where(option => option.RuntimeMode.HasValue)
-            .Select(option => option.RuntimeMode!.Value)
-            .ToHashSet();
-        var official = CodexAppearanceOptions
-            .SingleOrDefault(option => string.Equals(
-                option.Id,
-                "official-default",
-                StringComparison.OrdinalIgnoreCase));
-        if (managerAppearances.Length != 4 ||
-            !actualManagerModes.SetEquals(expectedManagerModes) ||
-            official == null ||
-            official.PreviewAssetName != null ||
-            official.StaticPreviewAssetName != null)
-        {
-            throw new InvalidOperationException(
-                "Codex appearance catalog must contain four manager themes and one image-free official theme.");
-        }
-
-        foreach (var scale in new[] { 1F, 1.5F, 2F })
-        {
-            using var actionFont = new Font("Microsoft YaHei UI", 9F * scale, FontStyle.Bold);
-            var detailTextWidth = TextRenderer.MeasureText(
-                "查看详情",
-                actionFont,
-                Size.Empty,
-                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width;
-            var launchTextWidth = Math.Max(
-                TextRenderer.MeasureText(
-                    "启动主题 ✓",
-                    actionFont,
-                    Size.Empty,
-                    TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width,
-                TextRenderer.MeasureText(
-                    "恢复官方外观",
-                    actionFont,
-                    Size.Empty,
-                    TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width);
-            var horizontalPadding = (int)Math.Ceiling(44 * scale);
-            var detailWidth = Math.Max(112, detailTextWidth + horizontalPadding);
-            var launchWidth = Math.Max(136, launchTextWidth + horizontalPadding);
-            var gap = Math.Max(10, (int)Math.Round(10F * scale));
-            var actionHeight = Math.Max(42, (int)Math.Ceiling(42F * scale));
-            var bodyBottom = Math.Max(136, (int)Math.Ceiling(142F * scale));
-
-            foreach (var logicalWidth in new[] { 560, 720, 819, 820, 960, 1600 })
-            {
-                var width = Math.Max(AccountRowMinWidth, (int)Math.Round(logicalWidth * scale));
-                var geometry = CalculateCodexAppearanceRowActionGeometry(
-                    width,
-                    bodyBottom,
-                    actionHeight,
-                    detailWidth,
-                    launchWidth,
-                    gap);
-                var rowBounds = new Rectangle(0, 0, width, geometry.RowHeight);
-                if (!rowBounds.Contains(geometry.Detail) ||
-                    !rowBounds.Contains(geometry.Launch) ||
-                    geometry.Detail.IntersectsWith(geometry.Launch) ||
-                    geometry.Detail.Width < 112 ||
-                    geometry.Launch.Width < 136)
-                {
-                    throw new InvalidOperationException(
-                        $"Codex theme-card actions overlap or clip at {logicalWidth}px/{scale:P0} DPI.");
-                }
-            }
-
-            using var pickerFont = new Font("Microsoft YaHei UI", 9F * scale);
-            var pickerTextWidth = ThemeOptions.Max(option => TextRenderer.MeasureText(
-                option.Label,
-                pickerFont,
-                Size.Empty,
-                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width);
-            var pickerAvailableWidth = Math.Max(1, 228 - (int)Math.Ceiling(52F * scale));
-            var lastNavBottom = (int)Math.Round((378 + 44) * scale);
-            var sidebarFooterHeight = (int)Math.Round(122 * scale);
-            var sidebarBottomInset = (int)Math.Round(18 * scale);
-            var sidebarNavGap = Math.Max(8, (int)Math.Round(12 * scale));
-            var sidebarFooterTop = Math.Max(
-                lastNavBottom + sidebarNavGap,
-                (int)Math.Round((560 * scale) - sidebarBottomInset - sidebarFooterHeight));
-            if (pickerTextWidth > pickerAvailableWidth || sidebarFooterTop <= lastNavBottom)
-            {
-                throw new InvalidOperationException(
-                    $"Sidebar manager-appearance picker clips at {scale:P0} DPI.");
-            }
-        }
-
-        foreach (var innerWidth in new[] { 320, 720, 939, 940, 1299, 1300, 1600 })
-        {
-            var preview = CalculateCodexAppearanceDetailPreviewSize(innerWidth);
-            var expectedHeight = (int)Math.Round(preview.Width * 9D / 16D);
-            var detailReserve = innerWidth >= 1300 ? innerWidth - preview.Width - 28 : 0;
-            if (preview.Width <= 0 ||
-                preview.Height <= 0 ||
-                preview.Width > innerWidth ||
-                Math.Abs(preview.Height - expectedHeight) > 1 ||
-                (innerWidth >= 1300 && detailReserve < 360) ||
-                (innerWidth is >= 1300 and <= 1600 && preview.Width < innerWidth * 0.68D))
-            {
-                throw new InvalidOperationException(
-                    $"Codex theme-detail preview is not responsive at {innerWidth}px.");
-            }
-        }
-    }
-
     internal static int CalculateStableWorkspaceWidth(
         int panelOuterWidth,
         int horizontalPadding,
@@ -8338,788 +8273,6 @@ public partial class Form1 : Form
 
         panel.Height = actionBtn.Bottom + 20;
         return panel;
-    }
-
-    private void RenderThemeSettingsPanel(int width)
-    {
-        var libraryTitleFont = UiFontCache.Get(Font.FontFamily, 11F, FontStyle.Bold);
-        var librarySubtitleFont = UiFontCache.Get(Font.FontFamily, 8.8F);
-        var librarySubtitleText =
-            $"可用 Codex 主题 {CodexAppearanceOptions.Length} 套 · 可直接设为启动主题，或进入详情预览与应用";
-        var libraryTitleHeight = MeasureThemeTextHeight(
-            "Codex 主题库",
-            libraryTitleFont,
-            Math.Max(1, width - 250),
-            minimumHeight: 32,
-            verticalPadding: 8,
-            wrap: false);
-        var librarySubtitleTop = 2 + libraryTitleHeight + 2;
-        var librarySubtitleHeight = MeasureThemeTextHeight(
-            librarySubtitleText,
-            librarySubtitleFont,
-            Math.Max(1, width - 250),
-            minimumHeight: 28,
-            verticalPadding: 6,
-            wrap: true);
-        var libraryHeaderHeight = Math.Max(68, librarySubtitleTop + librarySubtitleHeight + 6);
-        var libraryHeader = new Panel
-        {
-            Width = width,
-            Height = libraryHeaderHeight,
-            BackColor = Color.Transparent,
-            Margin = new Padding(0, 0, 0, 8)
-        };
-        var libraryTitle = new Label
-        {
-            Text = "Codex 主题库",
-            Left = 4,
-            Top = 2,
-            Width = Math.Max(220, width - 250),
-            Height = libraryTitleHeight,
-            Font = libraryTitleFont,
-            TextAlign = ContentAlignment.MiddleLeft
-        };
-        libraryTitle.BackColor = Color.Transparent;
-        libraryTitle.ForeColor = GetWorkspaceChromeTitleColor();
-        libraryHeader.Controls.Add(libraryTitle);
-        var librarySubtitle = new Label
-        {
-            Text = librarySubtitleText,
-            Left = 4,
-            Top = librarySubtitleTop,
-            Width = Math.Max(260, width - 250),
-            Height = librarySubtitleHeight,
-            Font = librarySubtitleFont,
-            TextAlign = ContentAlignment.MiddleLeft,
-            AutoEllipsis = false,
-            UseCompatibleTextRendering = true
-        };
-        librarySubtitle.BackColor = Color.Transparent;
-        librarySubtitle.ForeColor = GetWorkspaceChromeSubtitleColor();
-        libraryHeader.Controls.Add(librarySubtitle);
-        var editCustom = MakeActionButton(
-            "自定义主题",
-            Math.Max(4, width - 190),
-            Math.Max(4, (libraryHeaderHeight - 42) / 2),
-            176,
-            false);
-        editCustom.Height = 42;
-        editCustom.Click += (_, _) => EditCustomCodexTheme();
-        libraryHeader.Controls.Add(editCustom);
-        _cardsPanel.Controls.Add(libraryHeader);
-
-        var previousAppearanceGroup = string.Empty;
-        foreach (var appearance in CodexAppearanceOptions)
-        {
-            var appearanceGroup = GetCodexAppearanceGroupKey(appearance);
-            if (!string.Equals(previousAppearanceGroup, appearanceGroup, StringComparison.Ordinal))
-            {
-                var groupHeader = GetCodexAppearanceGroupHeader(appearanceGroup);
-                _cardsPanel.Controls.Add(CreateThemeSectionHeader(
-                    groupHeader.Title,
-                    groupHeader.Subtitle,
-                    width));
-                previousAppearanceGroup = appearanceGroup;
-            }
-            _cardsPanel.Controls.Add(CreateCodexAppearanceLibraryRow(appearance, width));
-        }
-
-        // Keep the final card clear of the fixed status row when the native scrollbar
-        // reaches the end of the list. Without a tail, the last line can stop directly
-        // against the status surface and look visually clipped even though it is scrollable.
-        _cardsPanel.Controls.Add(new Panel
-        {
-            Width = Math.Max(1, width),
-            Height = 16,
-            Margin = Padding.Empty,
-            BackColor = Color.Transparent,
-            TabStop = false
-        });
-
-    }
-
-    private Control CreateThemeSectionHeader(string titleText, string subtitleText, int width)
-    {
-        var titleFont = UiFontCache.Get(Font.FontFamily, 9.6F, FontStyle.Bold);
-        var subtitleFont = UiFontCache.Get(Font.FontFamily, 8.2F);
-        var innerWidth = Math.Max(180, width - 12);
-        var titleHeight = MeasureThemeTextHeight(
-            titleText,
-            titleFont,
-            innerWidth,
-            minimumHeight: 28,
-            verticalPadding: 6,
-            wrap: false);
-        var subtitleHeight = MeasureThemeTextHeight(
-            subtitleText,
-            subtitleFont,
-            innerWidth,
-            minimumHeight: 26,
-            verticalPadding: 6,
-            wrap: true);
-        var header = new Panel
-        {
-            Width = width,
-            Height = titleHeight + subtitleHeight + 8,
-            BackColor = Color.Transparent,
-            Margin = new Padding(0, 2, 0, 8),
-            TabStop = false
-        };
-        var title = new Label
-        {
-            Text = titleText,
-            Left = 4,
-            Top = 0,
-            Width = innerWidth,
-            Height = titleHeight,
-            Font = titleFont,
-            TextAlign = ContentAlignment.MiddleLeft,
-            UseCompatibleTextRendering = true
-        };
-        title.BackColor = Color.Transparent;
-        title.ForeColor = GetWorkspaceChromeTitleColor();
-        header.Controls.Add(title);
-        var subtitle = new Label
-        {
-            Text = subtitleText,
-            Left = 4,
-            Top = titleHeight,
-            Width = innerWidth,
-            Height = subtitleHeight,
-            Font = subtitleFont,
-            TextAlign = ContentAlignment.TopLeft,
-            AutoEllipsis = false,
-            UseCompatibleTextRendering = true
-        };
-        subtitle.BackColor = Color.Transparent;
-        subtitle.ForeColor = GetWorkspaceChromeSubtitleColor();
-        header.Controls.Add(subtitle);
-        return header;
-    }
-
-    private static CodexAppearanceRowActionGeometry CalculateCodexAppearanceRowActionGeometry(
-        int width,
-        int bodyBottom,
-        int actionHeight,
-        int detailWidth = 112,
-        int launchWidth = 136,
-        int gap = 10)
-    {
-        width = Math.Max(AccountRowMinWidth, width);
-        bodyBottom = Math.Max(1, bodyBottom);
-        actionHeight = Math.Max(42, actionHeight);
-        detailWidth = Math.Max(112, detailWidth);
-        launchWidth = Math.Max(136, launchWidth);
-        gap = Math.Max(8, gap);
-        const int horizontalInset = 18;
-        if (width < 820)
-        {
-            var buttonWidth = Math.Max(112, (width - (horizontalInset * 2) - gap) / 2);
-            var actionTop = bodyBottom + 8;
-            return new CodexAppearanceRowActionGeometry(
-                new Rectangle(horizontalInset, actionTop, buttonWidth, actionHeight),
-                new Rectangle(horizontalInset + buttonWidth + gap, actionTop, buttonWidth, actionHeight),
-                actionTop + actionHeight + 12);
-        }
-
-        const int rightInset = 20;
-        var totalWidth = detailWidth + gap + launchWidth;
-        var rowHeight = Math.Max(Math.Max(148, bodyBottom), actionHeight + 24);
-        var left = width - rightInset - totalWidth;
-        var top = (rowHeight - actionHeight) / 2;
-        return new CodexAppearanceRowActionGeometry(
-            new Rectangle(left, top, detailWidth, actionHeight),
-            new Rectangle(left + detailWidth + gap, top, launchWidth, actionHeight),
-            rowHeight);
-    }
-
-    private Control CreateCodexAppearanceLibraryRow(CodexAppearanceOption appearance, int width)
-    {
-        var compact = width < 820;
-        var startupSelected = IsCodexAppearanceStartupSelected(appearance);
-        var isOfficial = IsOfficialCodexAppearance(appearance);
-        var officialActive = isOfficial && CodexDreamSkinService.IsOfficialAppearanceActive();
-        var appearanceHighlighted = startupSelected || officialActive;
-        var nameFont = UiFontCache.Get(Font.FontFamily, 10.4F, FontStyle.Bold);
-        var descriptionFont = UiFontCache.Get(Font.FontFamily, 8.7F);
-        var detailActionWidth = MeasureActionButtonWidth("查看详情", 112);
-        var launchActionWidth = Math.Max(
-            MeasureActionButtonWidth("启动主题 ✓", 136),
-            MeasureActionButtonWidth("恢复官方外观", 136));
-        var actionGap = Math.Max(10, (int)Math.Round(10F * DeviceDpi / 96F));
-        var desiredPreviewWidth = compact ? 150 : Math.Min(238, Math.Max(190, width / 5));
-        var previewSize = CodexThemePreviewControl.FitSixteenByNine(desiredPreviewWidth, 10000);
-        var contentLeft = 18 + previewSize.Width + (compact ? 16 : 20);
-        var actionTotalWidth = detailActionWidth + actionGap + launchActionWidth;
-        var actionLeft = compact ? 18 : width - actionTotalWidth - 20;
-        var textWidth = compact
-            ? Math.Max(180, width - contentLeft - 18)
-            : Math.Max(180, actionLeft - contentLeft - 16);
-        var nameHeight = MeasureThemeTextHeight(
-            GetCodexAppearanceLabel(appearance),
-            nameFont,
-            textWidth,
-            minimumHeight: 34,
-            verticalPadding: 8,
-            wrap: false);
-        var descriptionHeight = MeasureThemeTextHeight(
-            GetCodexAppearanceDescription(appearance),
-            descriptionFont,
-            textWidth,
-            minimumHeight: compact ? 54 : 40,
-            verticalPadding: 8,
-            wrap: true);
-        var badgeFont = UiFontCache.Get(Font.FontFamily, 8.5F, FontStyle.Bold);
-        const int appliedBadgeWidth = 124;
-        var selectedBadgeText = IsOfficialCodexAppearance(appearance) ? "官方默认" : "启动已选择";
-        var modeText = GetCodexAppearanceModeText(appearance);
-        const int modeBadgeWidth = 72;
-        var badgeHeight = MeasureThemeTextHeight(
-            modeText,
-            badgeFont,
-            modeBadgeWidth,
-            minimumHeight: 26,
-            verticalPadding: 8,
-            wrap: false);
-        var appliedBadgeHeight = MeasureThemeTextHeight(
-            selectedBadgeText,
-            badgeFont,
-            appliedBadgeWidth,
-            minimumHeight: 26,
-            verticalPadding: 8,
-            wrap: false);
-        var detailHeight = Math.Max(
-            42,
-            MeasureThemeTextHeight(
-                "查看详情",
-                Font,
-                compact ? Math.Max(112, (width - 46) / 2) : detailActionWidth,
-                minimumHeight: 42,
-                verticalPadding: 12,
-                wrap: false));
-        var launchButtonText = isOfficial
-            ? "恢复官方外观"
-            : startupSelected ? "启动主题 ✓" : "启动主题";
-        var launchHeight = Math.Max(
-            42,
-            MeasureThemeTextHeight(
-                launchButtonText,
-                Font,
-                compact ? Math.Max(112, (width - 46) / 2) : launchActionWidth,
-                minimumHeight: 42,
-                verticalPadding: 12,
-                wrap: false));
-        var actionHeight = Math.Max(detailHeight, launchHeight);
-        var contentTop = 18;
-        var descriptionTop = contentTop + nameHeight + 2;
-        var contentBottom = descriptionTop + descriptionHeight;
-        var badgeTop = contentBottom + 8;
-        var bodyBottom = Math.Max(previewSize.Height + 24, badgeTop + badgeHeight + 12);
-        var actionGeometry = CalculateCodexAppearanceRowActionGeometry(
-            width,
-            bodyBottom,
-            actionHeight,
-            detailActionWidth,
-            launchActionWidth,
-            actionGap);
-        var height = actionGeometry.RowHeight;
-        var row = new RoundedPanel
-        {
-            Width = width,
-            Height = height,
-            Radius = 12,
-            BorderColor = appearanceHighlighted
-                ? UiDesign.Blend(_palette.BorderColor, _palette.AccentColor, 0.58F)
-                : _palette.BorderColor,
-            BackColor = _palette.CardColor,
-            UseGradient = true,
-            GradientColor = UiDesign.Blend(_palette.CardColor, _palette.SecondaryAccentColor, 0.022F),
-            AccentColor = appearance.Id == "custom" ? _palette.TertiaryAccentColor : _palette.AccentColor,
-            AccentWidth = appearanceHighlighted ? 4 : 2,
-            ShadowColor = Color.FromArgb(22, _palette.ShadowColor),
-            Margin = new Padding(0, 0, 0, 12),
-            Cursor = Cursors.Hand,
-            AccessibleName = $"{GetCodexAppearanceLabel(appearance)}主题卡片"
-        };
-
-        previewSize = CodexThemePreviewControl.FitSixteenByNine(desiredPreviewWidth, height - 24);
-        var preview = CreateCodexAppearancePreview(appearance, previewSize.Width, previewSize.Height);
-        preview.SetBounds(18, Math.Max(12, (bodyBottom - previewSize.Height) / 2), previewSize.Width, previewSize.Height);
-        preview.Cursor = Cursors.Hand;
-        row.Controls.Add(preview);
-
-        var name = new Label
-        {
-            Text = GetCodexAppearanceLabel(appearance),
-            Left = contentLeft,
-            Top = contentTop,
-            Width = textWidth,
-            Height = nameHeight,
-            Font = nameFont,
-            TextAlign = ContentAlignment.MiddleLeft,
-            AutoEllipsis = true,
-            Cursor = Cursors.Hand
-        };
-        ThemeStyler.ApplyLabel(name, _palette);
-        row.Controls.Add(name);
-
-        var description = new Label
-        {
-            Text = GetCodexAppearanceDescription(appearance),
-            Left = contentLeft,
-            Top = descriptionTop,
-            Width = textWidth,
-            Height = descriptionHeight,
-            Font = descriptionFont,
-            TextAlign = ContentAlignment.TopLeft,
-            AutoEllipsis = false,
-            UseCompatibleTextRendering = true,
-            Cursor = Cursors.Hand
-        };
-        ThemeStyler.ApplyLabel(description, _palette, true);
-        row.Controls.Add(description);
-
-        var badge = MakeBadge(
-            modeText,
-            contentLeft,
-            badgeTop,
-            Color.FromArgb(38, _palette.SecondaryAccentColor),
-            _palette.SecondaryAccentColor);
-        badge.Width = modeBadgeWidth;
-        badge.Font = badgeFont;
-        badge.Height = badgeHeight;
-        row.Controls.Add(badge);
-        if (appearanceHighlighted &&
-            contentLeft + modeBadgeWidth + 10 + appliedBadgeWidth <= width - 18)
-        {
-            var applied = MakeBadge(
-                selectedBadgeText,
-                contentLeft + modeBadgeWidth + 10,
-                badgeTop,
-                Color.FromArgb(38, _palette.SuccessColor),
-                _palette.SuccessColor);
-            applied.Width = appliedBadgeWidth;
-            applied.Font = badgeFont;
-            applied.Height = appliedBadgeHeight;
-            row.Controls.Add(applied);
-        }
-
-        var detail = MakeActionButton(
-            "查看详情",
-            actionGeometry.Detail.Left,
-            actionGeometry.Detail.Top,
-            actionGeometry.Detail.Width,
-            false);
-        detail.Height = actionGeometry.Detail.Height;
-        detail.Click += (_, _) => ShowCodexAppearanceDetail(appearance.Id);
-        row.Controls.Add(detail);
-
-        var launch = MakeActionButton(
-            launchButtonText,
-            actionGeometry.Launch.Left,
-            actionGeometry.Launch.Top,
-            actionGeometry.Launch.Width,
-            true);
-        launch.Height = actionGeometry.Launch.Height;
-        // Keep the selected startup theme actionable so it can be applied again when the
-        // current Codex window has not yet picked up the saved startup preference.
-        launch.Enabled = true;
-        launch.AccessibleName = isOfficial
-            ? "恢复 Codex 官方外观"
-            : $"启动主题：{GetCodexAppearanceLabel(appearance)}";
-        launch.Click += async (_, _) => await StartCodexAppearanceAsync(appearance);
-        row.Controls.Add(launch);
-        _toolTip.SetToolTip(
-            launch,
-            isOfficial
-                ? "移除注入外观并恢复 Codex 官方默认界面。"
-                : "设为 Codex 启动主题并立即应用；应用时会关闭并重新打开一次 Codex。");
-
-        EventHandler open = (_, _) => ShowCodexAppearanceDetail(appearance.Id);
-        row.Click += open;
-        name.Click += open;
-        description.Click += open;
-        preview.Click += open;
-        foreach (Control child in preview.Controls)
-        {
-            child.Cursor = Cursors.Hand;
-            child.Click += open;
-        }
-        return row;
-    }
-
-    private Control CreateCodexAppearanceDetailPanel(int width)
-    {
-        var appearance = GetSelectedCodexAppearanceOption();
-        var label = GetCodexAppearanceLabel(appearance);
-        var descriptionText = GetCodexAppearanceDescription(appearance);
-        var innerLeft = 24;
-        var innerWidth = Math.Max(320, width - 48);
-        var wide = innerWidth >= 1300;
-        var descriptionWidth = Math.Max(220, innerWidth - 62);
-        var descriptionFont = UiFontCache.Get(Font.FontFamily, 9F);
-        var measuredDescription = TextRenderer.MeasureText(
-            descriptionText,
-            descriptionFont,
-            new Size(descriptionWidth, 1000),
-            TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
-        var descriptionHeight = Math.Max(32, measuredDescription.Height + 8);
-        var previewTop = 62 + descriptionHeight + 16;
-        // Give the visual preview clear priority on the detail page while reserving a
-        // DPI-safe information/action column. The former 60%/540px cap made the preview
-        // look like another library thumbnail on large monitors.
-        var previewSize = CalculateCodexAppearanceDetailPreviewSize(innerWidth);
-        var previewWidth = previewSize.Width;
-        var previewHeight = previewSize.Height;
-        var detailLeft = wide ? innerLeft + previewWidth + 28 : innerLeft;
-        var detailWidth = wide ? innerWidth - previewWidth - 28 : innerWidth;
-        var detailsTop = wide ? previewTop : previewTop + previewHeight + 28;
-        var panelHeight = previewTop + previewHeight + 28;
-        var panel = new RoundedPanel
-        {
-            Width = width,
-            Height = panelHeight,
-            Radius = 14,
-            BorderColor = _palette.BorderColor,
-            BackColor = _palette.CardColor,
-            AccentColor = appearance.Id == "custom" ? _palette.TertiaryAccentColor : _palette.AccentColor,
-            AccentWidth = 3,
-            ShadowColor = Color.FromArgb(24, _palette.ShadowColor),
-            Margin = new Padding(0, 0, 0, 18)
-        };
-
-        var back = MakeBackIconButton(innerLeft, 18);
-        back.Click += (_, _) => ShowCodexAppearanceLibrary();
-        panel.Controls.Add(back);
-        var title = new Label
-        {
-            Text = label,
-            Left = innerLeft + 62,
-            Top = 16,
-            Width = Math.Max(220, innerWidth - 62),
-            Height = 42,
-            Font = UiFontCache.Get(Font.FontFamily, 12F, FontStyle.Bold),
-            TextAlign = ContentAlignment.MiddleLeft,
-            AutoEllipsis = true
-        };
-        ThemeStyler.ApplyLabel(title, _palette);
-        panel.Controls.Add(title);
-        var description = new Label
-        {
-            Text = descriptionText,
-            Left = innerLeft + 62,
-            Top = 62,
-            Width = descriptionWidth,
-            Height = descriptionHeight,
-            Font = descriptionFont,
-            TextAlign = ContentAlignment.TopLeft,
-            AutoEllipsis = false,
-            UseCompatibleTextRendering = true
-        };
-        ThemeStyler.ApplyLabel(description, _palette, true);
-        panel.Controls.Add(description);
-
-        var preview = CreateCodexAppearancePreview(appearance, previewWidth, previewHeight);
-        preview.SetBounds(innerLeft, previewTop, previewWidth, previewHeight);
-        panel.Controls.Add(preview);
-
-        var mode = GetCodexAppearanceModeText(appearance);
-        var codeTheme = appearance.Id == "custom"
-                ? _appSettings.CustomCodexTheme.CodeThemeId
-                : appearance.CodeThemeId;
-        var detailCursor = detailsTop;
-        var sourceDetail = MakeDetailLabel(
-            "来源",
-            GetCodexAppearanceSourceLabel(appearance),
-            detailLeft,
-            detailCursor,
-            detailWidth);
-        panel.Controls.Add(sourceDetail);
-        detailCursor = sourceDetail.Bottom + 8;
-        var modeDetail = MakeDetailLabel("界面模式", mode, detailLeft, detailCursor, detailWidth);
-        panel.Controls.Add(modeDetail);
-        detailCursor = modeDetail.Bottom + 8;
-        var codeDetail = MakeDetailLabel("代码配色", codeTheme, detailLeft, detailCursor, detailWidth);
-        panel.Controls.Add(codeDetail);
-        detailCursor = codeDetail.Bottom + 8;
-        var statusDetail = MakeDetailLabel(
-            "当前状态",
-            _codex.GetCodexDreamSkinStatus(),
-            detailLeft,
-            detailCursor,
-            detailWidth);
-        panel.Controls.Add(statusDetail);
-        detailCursor = statusDetail.Bottom + 14;
-
-        Control lastAction;
-        if (IsOfficialCodexAppearance(appearance))
-        {
-            var restoreOfficial = MakeActionButton(
-                "恢复并启动 Codex 官方外观",
-                detailLeft,
-                detailCursor,
-                detailWidth,
-                true);
-            restoreOfficial.Height = 46;
-            restoreOfficial.Click += async (_, _) => await RestoreOfficialCodexAppearanceAsync();
-            panel.Controls.Add(restoreOfficial);
-            lastAction = restoreOfficial;
-        }
-        else
-        {
-            var syncEnabledForAppearance = IsCodexAppearanceStartupSelected(appearance);
-            var toggle = MakeActionButton(
-                syncEnabledForAppearance ? "启动同步：已开启" : "设为启动同步主题",
-                detailLeft,
-                detailCursor,
-                detailWidth,
-                syncEnabledForAppearance);
-            toggle.Height = 42;
-            toggle.Click += (_, _) => ToggleCodexDreamSkinPreference();
-            panel.Controls.Add(toggle);
-
-            var actionTop = toggle.Bottom + 12;
-            if (appearance.Id == "custom")
-            {
-                var edit = MakeActionButton("编辑自定义主题", detailLeft, actionTop, detailWidth, false);
-                edit.Height = 42;
-                edit.Click += (_, _) => EditCustomCodexTheme();
-                panel.Controls.Add(edit);
-                actionTop += 54;
-            }
-            var apply = MakeActionButton("应用到 Codex", detailLeft, actionTop, detailWidth, true);
-            apply.Height = 44;
-            apply.Click += async (_, _) => await ApplyCodexDreamSkinAsync(appearance);
-            panel.Controls.Add(apply);
-            lastAction = apply;
-        }
-        panel.Height = Math.Max(preview.Bottom + 28, lastAction.Bottom + 28);
-        return panel;
-    }
-
-    private static Size CalculateCodexAppearanceDetailPreviewSize(int innerWidth)
-    {
-        innerWidth = Math.Max(320, innerWidth);
-        var wide = innerWidth >= 1300;
-        var maximumWidePreviewWidth = Math.Max(520, innerWidth - 388);
-        var previewWidthLimit = wide
-            ? Math.Min(Math.Max(520, (int)Math.Round(innerWidth * 0.70D)), maximumWidePreviewWidth)
-            : innerWidth;
-        return CodexThemePreviewControl.FitSixteenByNine(previewWidthLimit, 680);
-    }
-
-    private Control CreateCodexAppearancePreview(CodexAppearanceOption appearance, int width, int height)
-    {
-        var isCustom = appearance.Id == "custom";
-        var preview = new CodexThemePreviewControl
-        {
-            Width = width,
-            Height = height,
-            ThemeName = GetCodexAppearanceLabel(appearance),
-            IsDark = isCustom ? _appSettings.CustomCodexTheme.IsDark : appearance.IsDark,
-            CodeThemeId = isCustom ? _appSettings.CustomCodexTheme.CodeThemeId : appearance.CodeThemeId,
-            Contrast = isCustom ? _appSettings.CustomCodexTheme.Contrast : appearance.Contrast,
-            AccentColor = CustomCodexThemeDialog.ParseColor(
-                isCustom ? _appSettings.CustomCodexTheme.AccentColor : appearance.AccentColor,
-                _palette.AccentColor),
-            SurfaceColor = CustomCodexThemeDialog.ParseColor(
-                isCustom ? _appSettings.CustomCodexTheme.SurfaceColor : appearance.SurfaceColor,
-                _palette.SurfaceColor),
-            InkColor = CustomCodexThemeDialog.ParseColor(
-                isCustom ? _appSettings.CustomCodexTheme.InkColor : appearance.InkColor,
-                _palette.TextColor),
-            FocusX = isCustom ? 0.5F : appearance.FocusX,
-            FocusY = isCustom ? 0.5F : appearance.FocusY,
-            AccessibleName = $"{GetCodexAppearanceLabel(appearance)} Codex 界面预览"
-        };
-
-        if (IsOfficialCodexAppearance(appearance))
-        {
-            // The official card represents the native Codex surface, not a bundled
-            // wallpaper. A null image lets CodexThemePreviewControl render its neutral
-            // built-in chrome instead of falling back to the midnight-aurora artwork.
-            preview.SetBackgroundImage(null);
-            return preview;
-        }
-
-        var imagePath = isCustom
-            ? _appSettings.CustomCodexTheme.BackgroundImagePath
-            : ResolveCodexAppearancePreviewImagePath(appearance);
-        if (string.IsNullOrWhiteSpace(imagePath) || !File.Exists(imagePath))
-        {
-            imagePath = CodexDreamSkinService.GetPreviewAssetPath("preset-midnight-aurora.jpg");
-        }
-        var staticPreviewPath = isCustom
-            ? null
-            : ResolveCodexAppearanceStaticPreviewImagePath(appearance);
-        if (!string.IsNullOrWhiteSpace(staticPreviewPath) && File.Exists(staticPreviewPath))
-        {
-            preview.SetStaticPreviewImage(staticPreviewPath);
-        }
-        else
-        {
-            preview.SetBackgroundImage(imagePath);
-        }
-        return preview;
-    }
-
-    private static string? ResolveCodexAppearanceStaticPreviewImagePath(CodexAppearanceOption appearance) =>
-        CodexDreamSkinService.GetPreviewAssetPath(appearance.StaticPreviewAssetName);
-
-    private static string? ResolveCodexAppearancePreviewImagePath(CodexAppearanceOption appearance)
-    {
-        if (!appearance.Id.StartsWith("manager-", StringComparison.OrdinalIgnoreCase))
-        {
-            return CodexDreamSkinService.GetPreviewAssetPath(appearance.PreviewAssetName);
-        }
-
-        var presetProbe = CodexDreamSkinService.GetPreviewAssetPath("preset-midnight-aurora.jpg");
-        var presetDirectory = string.IsNullOrWhiteSpace(presetProbe)
-            ? null
-            : Path.GetDirectoryName(presetProbe);
-        var assetRoot = string.IsNullOrWhiteSpace(presetDirectory)
-            ? null
-            : Directory.GetParent(presetDirectory)?.FullName;
-        var managerImage = string.IsNullOrWhiteSpace(assetRoot) ||
-                           string.IsNullOrWhiteSpace(appearance.PreviewAssetName)
-            ? null
-            : Path.Combine(assetRoot, appearance.PreviewAssetName);
-        return !string.IsNullOrWhiteSpace(managerImage) && File.Exists(managerImage)
-            ? managerImage
-            : presetProbe;
-    }
-
-    private Control MakeDetailLabel(string caption, string value, int left, int top, int width)
-    {
-        var displayValue = string.IsNullOrWhiteSpace(value) ? "—" : value;
-        var captionFont = UiFontCache.Get(Font.FontFamily, 8.4F, FontStyle.Bold);
-        var valueFont = UiFontCache.Get(Font.FontFamily, 9F);
-        var textFlags = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl;
-        var measuredCaption = TextRenderer.MeasureText(
-            caption,
-            captionFont,
-            new Size(Math.Max(1, width), 1000),
-            textFlags);
-        var measuredValue = TextRenderer.MeasureText(
-            displayValue,
-            valueFont,
-            new Size(Math.Max(1, width), 2000),
-            textFlags);
-        var captionHeight = Math.Max(24, measuredCaption.Height + 8);
-        var contentGap = Math.Max(4, (int)Math.Round(4F * DeviceDpi / 96F));
-        var valueTop = captionHeight + contentGap;
-        var valueHeight = Math.Max(30, measuredValue.Height + 8);
-        var host = new Panel
-        {
-            Left = left,
-            Top = top,
-            Width = width,
-            Height = valueTop + valueHeight,
-            BackColor = Color.Transparent
-        };
-        var captionLabel = new Label
-        {
-            Text = caption,
-            Left = 0,
-            Top = 0,
-            Width = width,
-            Height = captionHeight,
-            Font = captionFont,
-            TextAlign = ContentAlignment.MiddleLeft
-        };
-        ThemeStyler.ApplyLabel(captionLabel, _palette, true);
-        host.Controls.Add(captionLabel);
-        var valueLabel = new Label
-        {
-            Text = displayValue,
-            Left = 0,
-            Top = valueTop,
-            Width = width,
-            Height = valueHeight,
-            Font = valueFont,
-            AutoEllipsis = false,
-            TextAlign = ContentAlignment.TopLeft,
-            UseCompatibleTextRendering = true
-        };
-        ThemeStyler.ApplyLabel(valueLabel, _palette);
-        host.Controls.Add(valueLabel);
-        return host;
-    }
-
-    private string GetCodexAppearanceLabel(CodexAppearanceOption appearance) =>
-        appearance.Id == "custom" ? _appSettings.CustomCodexTheme.Name : appearance.Label;
-
-    private string GetCodexAppearanceDescription(CodexAppearanceOption appearance) =>
-        appearance.Id == "custom"
-            ? "选择本地照片作为真实背景，并自定义强调色、文字色、对比度与代码配色。"
-            : $"{GetCodexAppearanceSourceLabel(appearance)} · {appearance.Description}";
-
-    private static string GetCodexAppearanceSourceLabel(CodexAppearanceOption appearance) =>
-        appearance.Id switch
-        {
-            "custom" => "用户自定义",
-            "official-default" => "Codex 官方",
-            _ when appearance.Id.StartsWith("manager-", StringComparison.OrdinalIgnoreCase) =>
-                "Account Manager 内置",
-            "preset-arina-hashimoto" or "preset-gothic-void-crusade" =>
-                "GitHub 当前实测预设",
-            _ => "本地精选"
-        };
-
-    private static string GetCodexAppearanceGroupKey(CodexAppearanceOption appearance) =>
-        appearance switch
-        {
-            { Id: "custom" } => "custom",
-            { Id: "official-default" } => "official",
-            _ when appearance.Id.StartsWith("manager-", StringComparison.OrdinalIgnoreCase) => "manager",
-            { Id: "preset-arina-hashimoto" or "preset-gothic-void-crusade" } => "github",
-            _ => "local"
-        };
-
-    private static (string Title, string Subtitle) GetCodexAppearanceGroupHeader(string groupKey) =>
-        groupKey switch
-        {
-            "manager" => (
-                $"Account Manager 内置（{CodexAppearanceOptions.Count(option => option.Id.StartsWith("manager-", StringComparison.OrdinalIgnoreCase))} 套）",
-                "四套管理器风格可以独立同步到 Codex。"),
-            "official" => (
-                "Codex 官方外观（1 套）",
-                "作为独立主题恢复官方界面，不写入启动同步预设。"),
-            "github" => (
-                "GitHub 当前实测预设（2 套，可应用）",
-                "使用上游提供的纯背景和主题包，可直接应用到 Codex。"),
-            "local" => (
-                $"本地精选（{CodexAppearanceOptions.Count(option => option.Id.StartsWith("preset-", StringComparison.OrdinalIgnoreCase) && option.Id is not "preset-arina-hashimoto" and not "preset-gothic-void-crusade")} 套）",
-                "本地主题资源可直接应用，并与上游预设分开管理。"),
-            _ => (
-                "自定义主题",
-                "选择本地照片和配色，创建一套可以真正应用到 Codex 的主题。")
-        };
-
-    private string GetCodexAppearanceModeText(CodexAppearanceOption appearance) =>
-        appearance.Id switch
-        {
-            "official-default" => "官方",
-            "custom" => _appSettings.CustomCodexTheme.IsDark ? "深色" : "浅色",
-            _ => appearance.IsDark ? "深色" : "浅色"
-        };
-
-    private void EditCustomCodexTheme()
-    {
-        using var dialog = new CustomCodexThemeDialog(_appSettings.CustomCodexTheme, _palette);
-        if (dialog.ShowDialog(this) != DialogResult.OK)
-        {
-            return;
-        }
-
-        CodexDreamSkinService.SaveCustomAppearance(dialog.Theme);
-        _appSettings.CustomCodexTheme = dialog.Theme;
-        _themeService.SaveSettings(_appSettings);
-        _selectedCodexAppearanceId = "custom";
-        _showCodexAppearanceDetail = true;
-        _statusBox.Text = $"已保存自定义主题：{dialog.Theme.Name}。";
-        RenderCards();
-        ResetCardsScrollPosition();
     }
 
     private Color GetSystemConfigDividerColor()
@@ -10475,7 +9628,7 @@ public partial class Form1 : Form
         {
             Bounds = bounds,
             Radius = 9,
-            Padding = new Padding(10, 2, 6, 2)
+            Padding = new Padding(10, 1, 6, 1)
         };
         ThemeStyler.ApplyInputShell(shell, _palette);
         _toolTip.SetToolTip(shell, pickerTip);
@@ -10530,30 +9683,30 @@ public partial class Form1 : Form
                 120,
                 innerWidth - gap - narrowFingerprintWidth);
             return new StatusTokenRowGeometry(
-                192,
+                200,
                 new Rectangle(
                     side,
                     10,
                     innerWidth - gap - accountStateBadgeWidth,
                     38),
-                new Rectangle(side, 52, innerWidth, 32),
+                new Rectangle(side, 52, innerWidth, 34),
                 new Rectangle(
                     side + innerWidth - accountStateBadgeWidth,
                     12,
                     accountStateBadgeWidth,
                     34),
-                new Rectangle(side, 96, narrowStatusWidth, 32),
+                new Rectangle(side, 96, narrowStatusWidth, 38),
                 new Rectangle(
                     side + narrowStatusWidth + gap,
                     96,
                     narrowFingerprintWidth,
-                    32),
-                new Rectangle(side, 140, actionHalfWidth, 38),
+                    38),
+                new Rectangle(side, 146, actionHalfWidth, 40),
                 new Rectangle(
                     side + actionHalfWidth + gap,
-                    140,
+                    146,
                     actionHalfWidth,
-                    38));
+                    40));
         }
 
         var rightLeft = width - side - rightWidth;
@@ -10562,18 +9715,18 @@ public partial class Form1 : Form
         var summaryWidth = Math.Max(220, rightLeft - side - gap);
         var accountStateBadgeLeft = rightLeft - gap - accountStateBadgeWidth;
         return new StatusTokenRowGeometry(
-            112,
+            118,
             new Rectangle(
                 side,
-                10,
+                12,
                 Math.Max(120, accountStateBadgeLeft - side - gap),
                 38),
-            new Rectangle(side, 54, summaryWidth, 32),
-            new Rectangle(accountStateBadgeLeft, 12, accountStateBadgeWidth, 34),
-            new Rectangle(badgeLeft, 10, statusBadgeWidth, 32),
-            new Rectangle(badgeLeft + statusBadgeWidth + gap, 10, fingerprintBadgeWidth, 32),
-            new Rectangle(actionLeft, 60, actionWidth, 38),
-            new Rectangle(actionLeft + actionWidth + gap, 60, actionWidth, 38));
+            new Rectangle(side, 60, summaryWidth, 36),
+            new Rectangle(accountStateBadgeLeft, 14, accountStateBadgeWidth, 34),
+            new Rectangle(badgeLeft, 12, statusBadgeWidth, 38),
+            new Rectangle(badgeLeft + statusBadgeWidth + gap, 12, fingerprintBadgeWidth, 38),
+            new Rectangle(actionLeft, 62, actionWidth, 40),
+            new Rectangle(actionLeft + actionWidth + gap, 62, actionWidth, 40));
     }
 
     private static TokenRowGeometry CalculateTokenRowGeometry(int width)
@@ -14014,6 +13167,10 @@ public partial class Form1 : Form
         out UsageMetricBinding binding)
     {
         var accent = GetUsageMetricAccent(caption);
+        var resolvedMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        var amethystLight = resolvedMode == ThemeMode.AmethystLight;
+        var amethystDark = resolvedMode == ThemeMode.AmethystDark;
+        var pureWhite = resolvedMode == ThemeMode.PureWhite;
         var panel = new RoundedPanel
         {
             Left = left,
@@ -14021,14 +13178,19 @@ public partial class Form1 : Form
             Width = width,
             Height = 134,
             Radius = 14,
-            BackColor = _palette.CardColor,
-            BorderColor = UiDesign.Blend(_palette.BorderColor, accent, 0.24F),
-            UseGradient = true,
+            BackColor = amethystLight || pureWhite ? _palette.SurfaceAltColor : _palette.CardColor,
+            SurfaceOpacity = amethystLight ? (byte)162 : amethystDark ? (byte)168 : (byte)255,
+            BorderColor = pureWhite
+                ? _palette.BorderColor
+                : amethystLight
+                    ? Color.FromArgb(196, 255, 255, 255)
+                    : UiDesign.Blend(_palette.BorderColor, accent, 0.24F),
+            UseGradient = !pureWhite,
             GradientColor = UiDesign.Blend(_palette.CardColor, accent, 0.075F),
             AccentColor = accent,
             AccentWidth = 3,
-            ShadowColor = Color.FromArgb(24, _palette.ShadowColor),
-            Elevation = 2
+            ShadowColor = pureWhite ? Color.Transparent : Color.FromArgb(24, _palette.ShadowColor),
+            Elevation = pureWhite ? 0 : 2
         };
 
         var captionLabel = new PillLabel
@@ -15839,10 +15001,36 @@ public partial class Form1 : Form
     private void ApplyLaunchTonalButtonStyle(Button button)
     {
         var dark = ThemeStyler.IsDark(_palette);
-        var baseColor = UiDesign.Blend(_palette.CardColor, _palette.PrimaryColor, dark ? 0.16F : 0.065F);
-        var hoverColor = UiDesign.Blend(_palette.CardColor, _palette.PrimaryColor, dark ? 0.24F : 0.12F);
-        var pressedColor = UiDesign.Blend(hoverColor, _palette.SecondaryAccentColor, 0.14F);
-        var borderColor = UiDesign.Blend(_palette.BorderColor, _palette.PrimaryColor, dark ? 0.42F : 0.32F);
+        var resolvedMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        var amethystDark = resolvedMode == ThemeMode.AmethystDark;
+        var amethystLight = resolvedMode == ThemeMode.AmethystLight;
+        var pureWhite = resolvedMode == ThemeMode.PureWhite;
+        var amethyst = amethystDark || amethystLight;
+        var baseColor = pureWhite
+            ? Color.White
+            : amethystDark
+                ? _palette.SoftButtonColor
+                : amethystLight
+                    ? _palette.SoftButtonColor
+                    : UiDesign.Blend(_palette.CardColor, _palette.PrimaryColor, dark ? 0.16F : 0.065F);
+        var hoverColor = pureWhite
+            ? Color.FromArgb(243, 244, 246)
+            : amethyst
+                ? _palette.SoftButtonHoverColor
+                : UiDesign.Blend(_palette.CardColor, _palette.PrimaryColor, dark ? 0.24F : 0.12F);
+        var pressedColor = pureWhite
+            ? Color.FromArgb(234, 236, 240)
+            : amethyst
+                ? UiDesign.Blend(_palette.SoftButtonHoverColor, _palette.SecondaryAccentColor, amethystLight ? 0.12F : 0.18F)
+                : UiDesign.Blend(hoverColor, _palette.SecondaryAccentColor, 0.14F);
+        var borderColor = pureWhite
+            ? Color.FromArgb(218, 222, 229)
+            : amethystDark
+                ? Color.FromArgb(90, 206, 196, 248)
+                : amethystLight
+                    ? Color.FromArgb(196, 186, 238)
+                    : UiDesign.Blend(_palette.BorderColor, _palette.PrimaryColor, dark ? 0.42F : 0.32F);
+        var textColor = dark || amethystLight || pureWhite ? _palette.TextColor : _palette.PrimaryColor;
 
         button.FlatStyle = FlatStyle.Flat;
         button.FlatAppearance.BorderSize = 1;
@@ -15850,7 +15038,7 @@ public partial class Form1 : Form
         button.FlatAppearance.MouseOverBackColor = hoverColor;
         button.FlatAppearance.MouseDownBackColor = pressedColor;
         button.BackColor = baseColor;
-        button.ForeColor = dark ? _palette.TextColor : _palette.PrimaryColor;
+        button.ForeColor = textColor;
         button.Cursor = Cursors.Hand;
         button.UseMnemonic = false;
 
@@ -15860,12 +15048,16 @@ public partial class Form1 : Form
             modern.HoverBackColor = hoverColor;
             modern.PressedBackColor = pressedColor;
             modern.BorderColor = borderColor;
-            modern.GradientBackColor = Color.FromArgb(dark ? 34 : 42, _palette.SecondaryAccentColor);
-            modern.ShadowColor = Color.FromArgb(
-                dark ? 44 : 20,
-                UiDesign.Blend(_palette.PrimaryColor, _palette.ShadowColor, 0.16F));
-            modern.TextColor = dark ? _palette.TextColor : _palette.PrimaryColor;
-            modern.UseSurfaceSheen = true;
+            modern.GradientBackColor = amethyst || pureWhite
+                ? Color.Transparent
+                : Color.FromArgb(dark ? 34 : 42, _palette.SecondaryAccentColor);
+            modern.ShadowColor = pureWhite
+                ? Color.FromArgb(10, 15, 23, 42)
+                : Color.FromArgb(
+                    dark ? 44 : 16,
+                    UiDesign.Blend(_palette.PrimaryColor, _palette.ShadowColor, 0.16F));
+            modern.TextColor = textColor;
+            modern.UseSurfaceSheen = !pureWhite;
             modern.ShowIconTile = false;
             modern.FocusColor = _palette.FocusColor;
             modern.Invalidate();
@@ -15899,20 +15091,29 @@ public partial class Form1 : Form
     private void ApplyTokenUpdateButtonStyle(Button button)
     {
         var dark = ThemeStyler.IsDark(_palette);
-        var baseColor = UiDesign.Blend(
-            _palette.CardColor,
-            _palette.PrimaryColor,
-            dark ? 0.18F : 0.075F);
-        var hoverColor = UiDesign.Blend(
-            _palette.CardColor,
-            _palette.SecondaryAccentColor,
-            dark ? 0.26F : 0.14F);
-        var pressedColor = UiDesign.Blend(hoverColor, _palette.PrimaryColor, 0.16F);
-        var borderColor = UiDesign.Blend(
-            _palette.BorderColor,
-            _palette.PrimaryColor,
-            dark ? 0.48F : 0.38F);
-        var textColor = dark ? _palette.TextColor : _palette.PrimaryColor;
+        var pureWhite = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode) == ThemeMode.PureWhite;
+        var baseColor = pureWhite
+            ? Color.White
+            : UiDesign.Blend(
+                _palette.CardColor,
+                _palette.PrimaryColor,
+                dark ? 0.18F : 0.075F);
+        var hoverColor = pureWhite
+            ? Color.FromArgb(243, 244, 246)
+            : UiDesign.Blend(
+                _palette.CardColor,
+                _palette.SecondaryAccentColor,
+                dark ? 0.26F : 0.14F);
+        var pressedColor = pureWhite
+            ? Color.FromArgb(234, 236, 240)
+            : UiDesign.Blend(hoverColor, _palette.PrimaryColor, 0.16F);
+        var borderColor = pureWhite
+            ? Color.FromArgb(218, 222, 229)
+            : UiDesign.Blend(
+                _palette.BorderColor,
+                _palette.PrimaryColor,
+                dark ? 0.48F : 0.38F);
+        var textColor = dark || pureWhite ? _palette.TextColor : _palette.PrimaryColor;
 
         button.FlatStyle = FlatStyle.Flat;
         button.FlatAppearance.BorderSize = 1;
@@ -15930,14 +15131,18 @@ public partial class Form1 : Form
             modern.HoverBackColor = hoverColor;
             modern.PressedBackColor = pressedColor;
             modern.BorderColor = borderColor;
-            modern.GradientBackColor = Color.FromArgb(
-                dark ? 48 : 58,
-                _palette.SecondaryAccentColor);
-            modern.ShadowColor = Color.FromArgb(
-                dark ? 38 : 18,
-                UiDesign.Blend(_palette.PrimaryColor, _palette.ShadowColor, 0.20F));
+            modern.GradientBackColor = pureWhite
+                ? Color.Transparent
+                : Color.FromArgb(
+                    dark ? 48 : 58,
+                    _palette.SecondaryAccentColor);
+            modern.ShadowColor = pureWhite
+                ? Color.FromArgb(10, 15, 23, 42)
+                : Color.FromArgb(
+                    dark ? 38 : 18,
+                    UiDesign.Blend(_palette.PrimaryColor, _palette.ShadowColor, 0.20F));
             modern.TextColor = textColor;
-            modern.UseSurfaceSheen = true;
+            modern.UseSurfaceSheen = !pureWhite;
             modern.ShowIconTile = false;
             modern.IconText = string.Empty;
             modern.IconWidth = 0;
@@ -16012,15 +15217,37 @@ public partial class Form1 : Form
     private void ApplyAccountGroupToggleButtonStyle(Button button)
     {
         var dark = ThemeStyler.IsDark(_palette);
-        var baseColor = UiDesign.Blend(_palette.CardColor, _palette.SecondaryAccentColor, dark ? 0.13F : 0.07F);
-        var hoverColor = UiDesign.Blend(_palette.CardColor, _palette.SecondaryAccentColor, dark ? 0.22F : 0.14F);
-        var pressedColor = UiDesign.Blend(hoverColor, _palette.PrimaryColor, 0.16F);
-        var borderColor = UiDesign.Blend(_palette.BorderColor, _palette.PrimaryColor, 0.34F);
+        var resolvedMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        var amethyst = resolvedMode == ThemeMode.AmethystDark;
+        var pureWhite = resolvedMode == ThemeMode.PureWhite;
+        var baseColor = pureWhite
+            ? Color.White
+            : amethyst
+                ? _palette.SoftButtonColor
+                : UiDesign.Blend(_palette.CardColor, _palette.SecondaryAccentColor, dark ? 0.13F : 0.07F);
+        var hoverColor = pureWhite
+            ? Color.FromArgb(243, 244, 246)
+            : amethyst
+                ? _palette.SoftButtonHoverColor
+                : UiDesign.Blend(_palette.CardColor, _palette.SecondaryAccentColor, dark ? 0.22F : 0.14F);
+        var pressedColor = pureWhite
+            ? Color.FromArgb(234, 236, 240)
+            : UiDesign.Blend(hoverColor, _palette.PrimaryColor, 0.16F);
+        var borderColor = pureWhite
+            ? Color.FromArgb(218, 222, 229)
+            : amethyst
+                ? Color.FromArgb(88, 206, 196, 248)
+                : UiDesign.Blend(_palette.BorderColor, _palette.PrimaryColor, 0.34F);
+        var textColor = pureWhite
+            ? Color.FromArgb(55, 65, 81)
+            : amethyst
+                ? _palette.AccentColor
+                : _palette.PrimaryColor;
         button.FlatStyle = FlatStyle.Flat;
         button.FlatAppearance.BorderSize = 1;
         button.FlatAppearance.BorderColor = borderColor;
         button.BackColor = baseColor;
-        button.ForeColor = _palette.PrimaryColor;
+        button.ForeColor = textColor;
         button.Cursor = Cursors.Hand;
         button.UseMnemonic = false;
         if (button is ModernButton modern)
@@ -16029,12 +15256,16 @@ public partial class Form1 : Form
             modern.HoverBackColor = hoverColor;
             modern.PressedBackColor = pressedColor;
             modern.BorderColor = borderColor;
-            modern.GradientBackColor = Color.FromArgb(dark ? 38 : 28, _palette.AccentColor);
-            modern.ShadowColor = Color.FromArgb(
-                dark ? 38 : 18,
-                UiDesign.Blend(_palette.PrimaryColor, _palette.ShadowColor, 0.12F));
-            modern.TextColor = _palette.PrimaryColor;
-            modern.UseSurfaceSheen = true;
+            modern.GradientBackColor = amethyst || pureWhite
+                ? Color.Transparent
+                : Color.FromArgb(dark ? 38 : 28, _palette.AccentColor);
+            modern.ShadowColor = pureWhite
+                ? Color.FromArgb(8, 15, 23, 42)
+                : Color.FromArgb(
+                    dark ? 38 : 18,
+                    UiDesign.Blend(_palette.PrimaryColor, _palette.ShadowColor, 0.12F));
+            modern.TextColor = textColor;
+            modern.UseSurfaceSheen = !pureWhite;
             modern.FocusColor = Color.FromArgb(170, _palette.AccentColor);
             modern.Invalidate();
         }
@@ -17216,9 +16447,6 @@ public partial class Form1 : Form
         {
             // The service performs the single authenticated gateway preparation for both
             // entry points, before shutdown/projection. Do not repeat it in the UI.
-            var startupAppearance = GetCodexAppearanceOptionById(_appSettings.CodexAppearancePresetId);
-            var useDreamSkinAtStartup = _appSettings.UseCodexDreamSkin &&
-                                        !IsOfficialCodexAppearance(startupAppearance);
             var sidebarSyncRevision = Volatile.Read(ref _chatSectionSyncRequiresClientRestart);
             var forceClientRestartForSidebarSync =
                 !automaticRotation &&
@@ -17228,10 +16456,6 @@ public partial class Form1 : Form
                     account,
                     projectPath,
                     mode,
-                    useDreamSkinAtStartup,
-                    GetCodexAppearanceRuntimeMode(startupAppearance),
-                    GetCodexAppearanceRuntimePresetId(startupAppearance),
-                    GetCodexAppearanceLabelById(_appSettings.CodexAppearancePresetId),
                     routeOfficialOAuthThroughGateway,
                     // Codex's main process keeps the sidebar atom in memory. If synchronization
                     // changed it while Codex was already running, the next explicit launch must
@@ -17241,10 +16465,6 @@ public partial class Form1 : Form
                     account,
                     chatGptFeatureAccount,
                     projectPath,
-                    useDreamSkinAtStartup,
-                    GetCodexAppearanceRuntimeMode(startupAppearance),
-                    GetCodexAppearanceRuntimePresetId(startupAppearance),
-                    GetCodexAppearanceLabelById(_appSettings.CodexAppearancePresetId),
                     forceClientRestart: forceClientRestartForSidebarSync,
                     routeThroughGateway: routeOfficialOAuthThroughGateway);
             CodexCliService.ThrowIfLaunchSuperseded();
@@ -17259,11 +16479,6 @@ public partial class Form1 : Form
             {
                 SetCurrentAccount(account.Name, false, recordUsageSwitch: true);
             }
-            if (projection.CodexDreamSkinFailed)
-            {
-                _appSettings.UseCodexDreamSkin = false;
-                _themeService.SaveSettings(_appSettings);
-            }
             var projectConfigStatus = projection.ProjectConfigWasSanitized
                 ? "已移除项目级模型覆盖；"
                 : "项目未发现模型覆盖；";
@@ -17271,22 +16486,13 @@ public partial class Form1 : Form
                 ? projection.PreviousClientRelaunchStarted
                     ? $"{account.Name} 的双登录启动失败；已恢复切换前凭据，并自动请求重新打开原 Codex。"
                     : $"{account.Name} 的双登录启动失败；已恢复切换前凭据，但原 Codex 未能自动重新打开。"
-                : projection.CodexDreamSkinFailed
-                ? projection.ClientLaunchStarted
-                    ? projection.CodexOfficialAppearanceRestored
-                        ? $"已切换到 {account.Name}；主题同步失败，已恢复官方外观并重新打开 {clientName}。"
-                        : $"已切换到 {account.Name}；主题同步失败，{clientName} 已重新打开，但官方外观恢复未完成。"
-                    : projection.CodexOfficialAppearanceRestored
-                        ? $"{account.Name} 的凭据已生效；主题同步失败并已恢复官方外观，但 {clientName} 未能重新打开。"
-                        : $"{account.Name} 的凭据已生效，但主题同步和官方外观恢复均失败。"
                 : projection.ClientLaunchStarted
                     ? projection.ProfileChanged
                         ? $"已切换到 {account.Name}；凭据已自动写入，{clientName} 已开始启动。"
                         : $"已复用 {account.Name} 的现有凭据；{clientName} 已开始启动。"
                     : $"{account.Name} 的凭据已生效，但 {clientName} 启动失败。";
             if (chatGptFeatureAccount != null &&
-                projection.ClientLaunchStarted &&
-                !projection.CodexDreamSkinFailed)
+                projection.ClientLaunchStarted)
             {
                 _statusBox.Text = projection.ProfileChanged
                     ? $"已用 {account.Name} 的模型凭据和 {chatGptFeatureAccount.Name} 的 ChatGPT 身份启动双登录模式；" +
@@ -20760,6 +19966,10 @@ public partial class Form1 : Form
 
     private void UpdatePatAutoRotationControls()
     {
+        if (_activeView != WorkspaceView.AccountRotation)
+        {
+            EvictWorkspaceViewCache(WorkspaceView.AccountRotation);
+        }
         if (!_patAutoRotationThresholdBadge.IsDisposed)
         {
             _patAutoRotationThresholdBadge.Text = "5h 保留 10%";
@@ -21063,22 +20273,6 @@ public partial class Form1 : Form
         return false;
     }
 
-    private string GetProjectPathForCodexAppearance()
-    {
-        if (TryNormalizeExistingDirectory(GetProjectPathInputText(), out var projectPath))
-        {
-            return projectPath;
-        }
-
-        if (TryNormalizeExistingDirectory(_appSettings.ProjectPath, out projectPath) &&
-            !IsAccountManagerRoot(projectPath))
-        {
-            return projectPath;
-        }
-
-        return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-    }
-
     private string GetProjectPathInputText()
     {
         return _projectPathBox.IsDisposed ? string.Empty : _projectPathBox.Text;
@@ -21174,23 +20368,6 @@ public partial class Form1 : Form
         UsageSpendControl? IndividualLimit,
         string? PlanType,
         DateTimeOffset ObservedAtUtc);
-
-    private sealed record CodexAppearanceOption(
-        string Id,
-        string Label,
-        string? PreviewAssetName,
-        string Description,
-        bool IsDark,
-        string CodeThemeId,
-        string AccentColor,
-        string SurfaceColor,
-        string InkColor,
-        int Contrast,
-        float FocusX,
-        float FocusY,
-        ThemeMode? RuntimeMode = null,
-        string? RuntimePresetId = null,
-        string? StaticPreviewAssetName = null);
 
 }
 
@@ -21331,6 +20508,13 @@ internal sealed class RoundedPanel : Panel
     private Size _starfieldStaticCacheSize;
     private int _starfieldStaticCacheDpi;
     private Color _starfieldStaticCacheDecorationColor;
+    private GraphicsPath? _cachedSurfacePath;
+    private GraphicsPath? _cachedShadowPath;
+    private Size _cachedPathSize;
+    private int _cachedPathRadius = -1;
+    private int _cachedPathElevation = -1;
+    private Bitmap? _chromeSpriteCache;
+    private int _chromeSpriteKey;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int Radius
@@ -21338,7 +20522,13 @@ internal sealed class RoundedPanel : Panel
         get => _radius;
         set
         {
-            _radius = Math.Max(0, value);
+            var normalized = Math.Max(0, value);
+            if (_radius == normalized)
+            {
+                return;
+            }
+            _radius = normalized;
+            DisposeGeometryPathCache();
             Invalidate();
         }
     }
@@ -21402,6 +20592,10 @@ internal sealed class RoundedPanel : Panel
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool HeaderAmbientSkyOnly { get; set; }
+
+    /// <summary>Cool lavender/periwinkle star tints instead of the orchid/rose blend (紫晶星环).</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool CoolStarTint { get; set; }
 
     private Rectangle _ambientSkyBounds = Rectangle.Empty;
 
@@ -21523,6 +20717,7 @@ internal sealed class RoundedPanel : Panel
     {
         base.OnResize(eventargs);
         DisposeStarfieldStaticCache();
+        DisposeGeometryPathCache();
         Invalidate();
     }
 
@@ -21557,8 +20752,242 @@ internal sealed class RoundedPanel : Panel
                 _starfieldAnimationTimer = null;
             }
             DisposeStarfieldStaticCache();
+            DisposeGeometryPathCache();
         }
         base.Dispose(disposing);
+    }
+
+    private void DisposeGeometryPathCache()
+    {
+        _cachedSurfacePath?.Dispose();
+        _cachedSurfacePath = null;
+        _cachedShadowPath?.Dispose();
+        _cachedShadowPath = null;
+        _chromeSpriteCache?.Dispose();
+        _chromeSpriteCache = null;
+        _chromeSpriteKey = 0;
+        _cachedPathSize = Size.Empty;
+        _cachedPathRadius = -1;
+        _cachedPathElevation = -1;
+    }
+
+    private Bitmap? EnsureChromeSpriteCache(RectangleF surfaceBounds)
+    {
+        if (Width <= 1 || Height <= 1)
+        {
+            return null;
+        }
+
+        var fillBack = EffectiveBackColor;
+        var fillGradient = EffectiveGradientColor;
+        var surfaceAlpha = SurfaceOpacity < byte.MaxValue ? SurfaceOpacity : fillBack.A;
+        var borderColor = EnableHoverHighlight && _isHovered && HoverBorderColor.A > 0
+            ? HoverBorderColor
+            : BorderColor;
+        var key = HashCode.Combine(
+            HashCode.Combine(Width, Height, Radius, Elevation, surfaceAlpha, UseGradient, DrawBottomDividerOnly, DrawTopDividerOnly),
+            HashCode.Combine(fillBack.ToArgb(), fillGradient.ToArgb(), ShadowColor.ToArgb(), borderColor.ToArgb(), AccentColor.ToArgb(), AccentWidth));
+        if (_chromeSpriteCache != null &&
+            _chromeSpriteKey == key &&
+            _chromeSpriteCache.Width == Width &&
+            _chromeSpriteCache.Height == Height)
+        {
+            return _chromeSpriteCache;
+        }
+
+        _chromeSpriteCache?.Dispose();
+        _chromeSpriteCache = null;
+        EnsureGeometryPathCache(surfaceBounds);
+
+        var sprite = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(sprite))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.CompositingMode = CompositingMode.SourceOver;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            if (Elevation > 0 && ShadowColor.A > 0)
+            {
+                var shadowBounds = surfaceBounds;
+                shadowBounds.Offset(0F, Elevation);
+                using var fallbackShadowPath = _cachedShadowPath == null ? UiDesign.CreateRoundedPath(shadowBounds, Radius) : null;
+                var shadowPath = _cachedShadowPath ?? fallbackShadowPath!;
+                using var shadowBrush = new SolidBrush(ShadowColor);
+                if (surfaceAlpha < byte.MaxValue && Radius > 0 && _cachedSurfacePath != null)
+                {
+                    var shadowState = g.Save();
+                    try
+                    {
+                        g.SetClip(_cachedSurfacePath, CombineMode.Exclude);
+                        g.FillPath(shadowBrush, shadowPath);
+                    }
+                    finally
+                    {
+                        g.Restore(shadowState);
+                    }
+                }
+                else
+                {
+                    g.FillPath(shadowBrush, shadowPath);
+                }
+            }
+
+            if (surfaceAlpha > 0)
+            {
+                var startColor = Color.FromArgb(surfaceAlpha, fillBack.R, fillBack.G, fillBack.B);
+                if (Radius <= 0)
+                {
+                    if (UseGradient && fillGradient.A > 0)
+                    {
+                        var endAlpha = SurfaceOpacity < byte.MaxValue ? SurfaceOpacity : fillGradient.A;
+                        var endColor = Color.FromArgb(endAlpha, fillGradient.R, fillGradient.G, fillGradient.B);
+                        using var gradient = new LinearGradientBrush(
+                            surfaceBounds,
+                            startColor,
+                            endColor,
+                            LinearGradientMode.Horizontal);
+                        g.FillRectangle(gradient, surfaceBounds);
+                    }
+                    else
+                    {
+                        using var brush = new SolidBrush(startColor);
+                        g.FillRectangle(brush, surfaceBounds);
+                    }
+                }
+                else
+                {
+                    using var fallbackSurfacePath = _cachedSurfacePath == null ? UiDesign.CreateRoundedPath(surfaceBounds, Radius) : null;
+                    var surfacePath = _cachedSurfacePath ?? fallbackSurfacePath!;
+                    if (UseGradient && fillGradient.A > 0)
+                    {
+                        var endAlpha = SurfaceOpacity < byte.MaxValue ? SurfaceOpacity : fillGradient.A;
+                        var endColor = Color.FromArgb(endAlpha, fillGradient.R, fillGradient.G, fillGradient.B);
+                        using var gradient = new LinearGradientBrush(
+                            surfaceBounds,
+                            startColor,
+                            endColor,
+                            LinearGradientMode.Horizontal);
+                        g.FillPath(gradient, surfacePath);
+                    }
+                    else
+                    {
+                        using var brush = new SolidBrush(startColor);
+                        g.FillPath(brush, surfacePath);
+                    }
+                }
+            }
+
+            if (AccentWidth > 0 && AccentColor.A > 0)
+            {
+                var accentHeight = Math.Max(8F, surfaceBounds.Height - Math.Max(24F, Radius * 1.44F));
+                if (accentHeight > 0F)
+                {
+                    var accentBounds = new RectangleF(
+                        2F,
+                        Math.Max(12F, Radius * 0.72F),
+                        AccentWidth,
+                        accentHeight);
+                    using var accentBrush = new LinearGradientBrush(
+                        accentBounds,
+                        AccentColor,
+                        UiDesign.Blend(AccentColor, Color.White, 0.26F),
+                        LinearGradientMode.Vertical);
+                    g.FillRoundedRectangle(accentBrush, accentBounds, AccentWidth / 2F);
+                }
+            }
+
+            if (borderColor.A > 0)
+            {
+                if (DrawBottomDividerOnly)
+                {
+                    using var dividerPen = new Pen(borderColor, 1F);
+                    g.DrawLine(dividerPen, 0F, Height - 1F, Width, Height - 1F);
+                }
+                else if (DrawTopDividerOnly)
+                {
+                    using var dividerPen = new Pen(borderColor, 1F);
+                    g.DrawLine(dividerPen, 0F, 0F, Width, 0F);
+                }
+                else
+                {
+                    using var fallbackBorderPath = _cachedSurfacePath == null ? UiDesign.CreateRoundedPath(surfaceBounds, Radius) : null;
+                    using var pen = new Pen(borderColor, 1F);
+                    g.DrawPath(pen, _cachedSurfacePath ?? fallbackBorderPath!);
+                }
+            }
+        }
+
+        _chromeSpriteCache = sprite;
+        _chromeSpriteKey = key;
+        return sprite;
+    }
+
+    private void EnsureGeometryPathCache(RectangleF surfaceBounds)
+    {
+        var currentSize = ClientSize;
+        if (_cachedSurfacePath != null &&
+            _cachedPathSize == currentSize &&
+            _cachedPathRadius == Radius &&
+            _cachedPathElevation == Elevation)
+        {
+            return;
+        }
+
+        DisposeGeometryPathCache();
+        _cachedPathSize = currentSize;
+        _cachedPathRadius = Radius;
+        _cachedPathElevation = Elevation;
+        if (Radius > 0)
+        {
+            _cachedSurfacePath = UiDesign.CreateRoundedPath(surfaceBounds, Radius);
+            if (Elevation > 0)
+            {
+                var shadowBounds = surfaceBounds;
+                shadowBounds.Offset(0F, Elevation);
+                _cachedShadowPath = UiDesign.CreateRoundedPath(shadowBounds, Radius);
+            }
+        }
+    }
+
+    private bool IsStrictlyFlatInterior(Rectangle requested, RectangleF surfaceBounds, int minLeft)
+    {
+        var maxBottom = (int)MathF.Floor(surfaceBounds.Bottom) - 2;
+        var maxRight = Width - 2;
+        if (requested.Width <= 0 ||
+            requested.Height <= 0 ||
+            requested.Left < minLeft ||
+            requested.Top < 2 ||
+            requested.Right > maxRight ||
+            requested.Bottom > maxBottom)
+        {
+            return false;
+        }
+
+        if (Radius <= 1)
+        {
+            return true;
+        }
+
+        var r = Radius + 1;
+        var bottomCornerTop = Math.Max(0, (int)MathF.Floor(surfaceBounds.Bottom) - r);
+        var rightCornerLeft = Math.Max(0, Width - r);
+        if (requested.Left < r && requested.Top < r)
+        {
+            return false;
+        }
+        if (requested.Right > rightCornerLeft && requested.Top < r)
+        {
+            return false;
+        }
+        if (requested.Left < r && requested.Bottom > bottomCornerTop)
+        {
+            return false;
+        }
+        if (requested.Right > rightCornerLeft && requested.Bottom > bottomCornerTop)
+        {
+            return false;
+        }
+        return true;
     }
 
     private void EnsureStarfieldAnimationTimer()
@@ -21769,11 +21198,6 @@ internal sealed class RoundedPanel : Panel
             return;
         }
 
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        // Pass full ClientRectangle and let TryPaintBackdropSlice clip against Graphics.ClipBounds,
-        // which stays accurate in parent coordinates even during WinForms PaintTransparentBackground.
-        UiDesign.PaintParentBackdrop(e.Graphics, this, ClientRectangle);
-
         var surfaceBounds = GetSurfaceBounds();
         if (surfaceBounds.Width <= 0F || surfaceBounds.Height <= 0F)
         {
@@ -21783,19 +21207,82 @@ internal sealed class RoundedPanel : Panel
         var fillBack = EffectiveBackColor;
         var fillGradient = EffectiveGradientColor;
         var surfaceAlpha = SurfaceOpacity < byte.MaxValue ? SurfaceOpacity : fillBack.A;
+
+        if (!ShowStarfield && !ShowTechDecoration)
+        {
+            UiDesign.PaintParentBackdrop(e.Graphics, this, ClientRectangle);
+            var sprite = EnsureChromeSpriteCache(surfaceBounds);
+            if (sprite != null)
+            {
+                var bounds = new Rectangle(0, 0, sprite.Width, sprite.Height);
+                var clip = e.ClipRectangle.Width > 0 && e.ClipRectangle.Height > 0
+                    ? Rectangle.Intersect(bounds, e.ClipRectangle)
+                    : bounds;
+                var gClip = e.Graphics.ClipBounds;
+                if (!gClip.IsEmpty &&
+                    float.IsFinite(gClip.X) &&
+                    float.IsFinite(gClip.Y) &&
+                    float.IsFinite(gClip.Width) &&
+                    float.IsFinite(gClip.Height) &&
+                    gClip.Width < 1_000_000F &&
+                    gClip.Height < 1_000_000F)
+                {
+                    var visible = Rectangle.FromLTRB(
+                        (int)MathF.Floor(gClip.Left) - 1,
+                        (int)MathF.Floor(gClip.Top) - 1,
+                        (int)MathF.Ceiling(gClip.Right) + 1,
+                        (int)MathF.Ceiling(gClip.Bottom) + 1);
+                    clip = Rectangle.Intersect(clip, visible);
+                }
+
+                if (clip.Width > 0 && clip.Height > 0)
+                {
+                    var prevSmoothing = e.Graphics.SmoothingMode;
+                    var prevInterpolation = e.Graphics.InterpolationMode;
+                    var prevPixelOffset = e.Graphics.PixelOffsetMode;
+                    e.Graphics.SmoothingMode = SmoothingMode.None;
+                    e.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    e.Graphics.PixelOffsetMode = PixelOffsetMode.None;
+                    try
+                    {
+                        e.Graphics.DrawImage(
+                            sprite,
+                            clip,
+                            clip.X,
+                            clip.Y,
+                            clip.Width,
+                            clip.Height,
+                            GraphicsUnit.Pixel);
+                    }
+                    finally
+                    {
+                        e.Graphics.PixelOffsetMode = prevPixelOffset;
+                        e.Graphics.InterpolationMode = prevInterpolation;
+                        e.Graphics.SmoothingMode = prevSmoothing;
+                    }
+                }
+            }
+            return;
+        }
+
+        EnsureGeometryPathCache(surfaceBounds);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        // Pass full ClientRectangle and let TryPaintBackdropSlice clip against Graphics.ClipBounds,
+        // which stays accurate in parent coordinates even during WinForms PaintTransparentBackground.
+        UiDesign.PaintParentBackdrop(e.Graphics, this, ClientRectangle);
         if (Elevation > 0 && ShadowColor.A > 0)
         {
             var shadowBounds = surfaceBounds;
             shadowBounds.Offset(0F, Elevation);
-            using var shadowPath = UiDesign.CreateRoundedPath(shadowBounds, Radius);
+            using var fallbackShadowPath = _cachedShadowPath == null ? UiDesign.CreateRoundedPath(shadowBounds, Radius) : null;
+            var shadowPath = _cachedShadowPath ?? fallbackShadowPath!;
             using var shadowBrush = new SolidBrush(ShadowColor);
-            if (surfaceAlpha < byte.MaxValue && Radius > 0)
+            if (surfaceAlpha < byte.MaxValue && Radius > 0 && _cachedSurfacePath != null)
             {
-                using var cardClipPath = UiDesign.CreateRoundedPath(surfaceBounds, Radius);
                 var shadowState = e.Graphics.Save();
                 try
                 {
-                    e.Graphics.SetClip(cardClipPath, CombineMode.Exclude);
+                    e.Graphics.SetClip(_cachedSurfacePath, CombineMode.Exclude);
                     e.Graphics.FillPath(shadowBrush, shadowPath);
                 }
                 finally
@@ -21832,7 +21319,8 @@ internal sealed class RoundedPanel : Panel
             }
             else
             {
-                using var surfacePath = UiDesign.CreateRoundedPath(surfaceBounds, Radius);
+                using var fallbackSurfacePath = _cachedSurfacePath == null ? UiDesign.CreateRoundedPath(surfaceBounds, Radius) : null;
+                var surfacePath = _cachedSurfacePath ?? fallbackSurfacePath!;
                 if (UseGradient && fillGradient.A > 0)
                 {
                     var endAlpha = SurfaceOpacity < byte.MaxValue ? SurfaceOpacity : fillGradient.A;
@@ -21870,12 +21358,19 @@ internal sealed class RoundedPanel : Panel
             return;
         }
 
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var surfaceBounds = GetSurfaceBounds();
         if (surfaceBounds.Width <= 0F || surfaceBounds.Height <= 0F)
         {
             return;
         }
+
+        if (!ShowStarfield && !ShowTechDecoration)
+        {
+            // Border and accent bar are already composited inside _chromeSpriteCache.
+            return;
+        }
+
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
         if (ShowTechDecoration && DecorationColor.A > 0)
         {
@@ -21923,9 +21418,10 @@ internal sealed class RoundedPanel : Panel
             return;
         }
 
-        using var path = UiDesign.CreateRoundedPath(surfaceBounds, Radius);
+        EnsureGeometryPathCache(surfaceBounds);
+        using var fallbackBorderPath = _cachedSurfacePath == null ? UiDesign.CreateRoundedPath(surfaceBounds, Radius) : null;
         using var pen = new Pen(borderColor, 1F);
-        e.Graphics.DrawPath(pen, path);
+        e.Graphics.DrawPath(pen, _cachedSurfacePath ?? fallbackBorderPath!);
     }
 
     private void DrawTechDecoration(Graphics graphics, RectangleF surfaceBounds)
@@ -21967,8 +21463,12 @@ internal sealed class RoundedPanel : Panel
             : Color.FromArgb(132, 114, 255);
         var starWhite = Color.FromArgb(244, 244, 251, 255);
         var starBlue = UiDesign.Blend(accent, Color.FromArgb(112, 214, 255), 0.44F);
-        var starViolet = UiDesign.Blend(accent, Color.FromArgb(231, 139, 255), 0.38F);
-        var starRose = UiDesign.Blend(starViolet, Color.FromArgb(255, 118, 206), 0.40F);
+        var starViolet = CoolStarTint
+            ? UiDesign.Blend(accent, Color.FromArgb(196, 181, 253), 0.40F)
+            : UiDesign.Blend(accent, Color.FromArgb(231, 139, 255), 0.38F);
+        var starRose = CoolStarTint
+            ? UiDesign.Blend(starViolet, Color.FromArgb(129, 140, 248), 0.42F)
+            : UiDesign.Blend(starViolet, Color.FromArgb(255, 118, 206), 0.40F);
 
         if (HeaderAmbientSkyOnly)
         {

@@ -97,13 +97,9 @@ $accountDialogSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccou
 $accountRecordSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\AccountRecord.cs') -Raw -Encoding UTF8
 $appScriptSource = Get-Content -LiteralPath $appScript -Raw -Encoding UTF8
 $desktopLauncherSource = Get-Content -LiteralPath $desktopLauncher -Raw -Encoding UTF8
-$injectorSource = Get-Content -LiteralPath (Join-Path $root 'tools\CodexDreamSkin\scripts\injector.mjs') -Raw -Encoding UTF8
-$rendererInjectSource = Get-Content -LiteralPath (Join-Path $root 'tools\CodexDreamSkin\assets\renderer-inject.js') -Raw -Encoding UTF8
-$dreamSkinCssSource = Get-Content -LiteralPath (Join-Path $root 'tools\CodexDreamSkin\assets\dream-skin.css') -Raw -Encoding UTF8
 $formSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\Form1.cs') -Raw -Encoding UTF8
 $oauthLinkDialogSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\ChatGptOAuthLinkDialog.cs') -Raw -Encoding UTF8
 $themeArtworkRendererSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\NebulaThemeArtworkRenderer.cs') -Raw -Encoding UTF8
-$customCodexThemeDialogSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\CustomCodexThemeDialog.cs') -Raw -Encoding UTF8
 $modernUiControlsSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\ModernUiControls.cs') -Raw -Encoding UTF8
 $cliServiceSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\CodexCliService.cs') -Raw -Encoding UTF8
 $cliServiceModelsSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\CodexCliService.Models.cs') -Raw -Encoding UTF8
@@ -121,7 +117,6 @@ $openAIContentSessionSeedSource = Get-Content -LiteralPath (Join-Path $root 'src
 $gatewayQuotaSignalFormSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\Form1.GatewayQuotaSignals.cs') -Raw -Encoding UTF8
 $localProxyDetectorSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\LocalProxyDetector.cs') -Raw -Encoding UTF8
 $quotaSnapshotStoreSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\QuotaSnapshotStore.cs') -Raw -Encoding UTF8
-$dreamSkinServiceSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\CodexDreamSkinService.cs') -Raw -Encoding UTF8
 $programSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\Program.cs') -Raw -Encoding UTF8
 $appServerClientSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\CodexAppServerClient.cs') -Raw -Encoding UTF8
 $threadSectionDialogSource = Get-Content -LiteralPath (Join-Path $root 'src\CodexAccountManager\ThreadSectionNameDialog.cs') -Raw -Encoding UTF8
@@ -496,9 +491,7 @@ if (-not $headerTitleLayout.Success -or
     $formSource -match '_workspaceBadge|HeaderWorkspaceBadge') {
     throw 'HeaderTitle must use the full badge-free width, reserve a vertically centered 62px logical box, and scale responsively at high DPI.'
 }
-if ($formSource -notmatch 'WorkspaceView\.ThemeSettings' -or
-    $formSource -notmatch 'RenderThemeSettingsPanel' -or
-    $formSource -notmatch 'private readonly ThemePicker _themeModePicker\s*=\s*new\(\)' -or
+if ($formSource -notmatch 'private readonly ThemePicker _themeModePicker\s*=\s*new\(\)' -or
     $formSource -notmatch 'Name\s*=\s*"SidebarFooter"' -or
     $formSource -notmatch 'void UpdateSidebarFooterLayout\(\)' -or
     $formSource -notmatch 'footer\.SetBounds\(' -or
@@ -508,55 +501,8 @@ if ($formSource -notmatch 'WorkspaceView\.ThemeSettings' -or
     $formSource -notmatch '_themeModePicker\.SetItems\(ThemeOptions\.Select\(option => option\.Label\)\)' -or
     $formSource -notmatch '_themeModePicker\.SelectedIndexChanged\s*\+=' -or
     $formSource -notmatch '_themeModePicker\.ApplyPalette\(_palette\)' -or
-    $formSource -notmatch '管理器外观与 Codex 主题相互独立' -or
-    $formSource -notmatch '"Codex 主题库"' -or
-    $formSource -notmatch '"official-default"' -or
-    $formSource -notmatch 'CodexDreamSkinService\.IsOfficialAppearanceActive\(\)' -or
-    $dreamSkinServiceSource -notmatch 'public static bool IsOfficialAppearanceActive\(\)' -or
-    $formSource -notmatch '"恢复官方外观"' -or
-    $formSource -notmatch 'StartCodexAppearanceAsync' -or
-    $formSource -notmatch 'CalculateCodexAppearanceDetailPreviewSize' -or
-    $formSource -notmatch 'ValidateCodexAppearanceLayouts' -or
-    $programSource -notmatch 'Form1\.ValidateCodexAppearanceLayouts\(\)' -or
-    $formSource -notmatch 'CreateCodexAppearanceLibraryRow' -or
-    $formSource -notmatch 'CreateCodexAppearanceDetailPanel' -or
-    $formSource -notmatch 'ApplyCodexDreamSkinAsync' -or
-    $formSource -notmatch 'RestoreOfficialCodexAppearanceAsync' -or
-    $formSource -match '_themeModeBox') {
-    throw 'Manager appearance must live in the sidebar footer while the Codex-only theme library provides startup, official-default, large-preview, and DPI-safe controls.'
-}
-$startCodexAppearanceMethod = [regex]::Match(
-    $formSource,
-    '(?s)private Task StartCodexAppearanceAsync\(CodexAppearanceOption appearance\).*?(?=\r?\n\s*private void ToggleCodexDreamSkinPreference\()')
-$applyCodexAppearanceMethod = [regex]::Match(
-    $formSource,
-    '(?s)private async Task ApplyCodexDreamSkinAsync\(CodexAppearanceOption appearance\).*?(?=\r?\n\s*private async Task RestoreOfficialCodexAppearanceAsync\()')
-$codexAppearanceLibraryRowMethod = [regex]::Match(
-    $formSource,
-    '(?s)private Control CreateCodexAppearanceLibraryRow\(CodexAppearanceOption appearance, int width\).*?(?=\r?\n\s*private Control CreateCodexAppearanceDetailPanel\()')
-$codexAppearanceDetailMethod = [regex]::Match(
-    $formSource,
-    '(?s)private Control CreateCodexAppearanceDetailPanel\(int width\).*?(?=\r?\n\s*private static Size CalculateCodexAppearanceDetailPreviewSize\()')
-if (-not $startCodexAppearanceMethod.Success -or
-    $startCodexAppearanceMethod.Value -notmatch 'return ApplyCodexDreamSkinAsync\(appearance\)' -or
-    $startCodexAppearanceMethod.Value -match 'TryEnableCodexStartupTheme|下次启动时自动同步|RenderCards\(' -or
-    -not $applyCodexAppearanceMethod.Success -or
-    $applyCodexAppearanceMethod.Value -notmatch '_selectedCodexAppearanceId\s*=\s*appearance\.Id' -or
-    $applyCodexAppearanceMethod.Value -notmatch '_appSettings\.CodexAppearancePresetId\s*=\s*appearance\.Id' -or
-    $applyCodexAppearanceMethod.Value -notmatch '_codex\.ApplyCodexDreamSkinAsync\(' -or
-    -not $codexAppearanceLibraryRowMethod.Success -or
-    $codexAppearanceLibraryRowMethod.Value -notmatch 'launch\.Enabled\s*=\s*true' -or
-    $codexAppearanceLibraryRowMethod.Value -notmatch '设为 Codex 启动主题并立即应用' -or
-    -not $codexAppearanceDetailMethod.Success -or
-    $codexAppearanceDetailMethod.Value -notmatch 'await ApplyCodexDreamSkinAsync\(appearance\)') {
-    throw 'Codex theme-card launch and detail apply actions must share the immediate apply path and persist the successful theme as the startup preference.'
-}
-$themeSettingsMethod = [regex]::Match(
-    $formSource,
-    '(?s)private void RenderThemeSettingsPanel\(int width\).*?(?=\r?\n\s*private Control CreateThemeSectionHeader\()')
-if (-not $themeSettingsMethod.Success -or
-    $themeSettingsMethod.Value -match '_themeModePicker|管理器外观') {
-    throw 'The Codex theme workspace must not own or render Account Manager appearance controls.'
+    $formSource -match 'WorkspaceView\.ThemeSettings|CodexDreamSkinService|CustomCodexThemeDialog|_themeModeBox') {
+    throw 'Manager appearance must live in the sidebar footer while retired Codex theme controls remain removed.'
 }
 if ($modernUiControlsSource -notmatch 'internal sealed class ThemePicker\s*:\s*Control' -or
     $modernUiControlsSource -notmatch 'ControlStyles\.OptimizedDoubleBuffer' -or
@@ -1302,7 +1248,7 @@ $prepareWindowsClientMatch = [regex]::Match(
     '(?s)public async Task<WindowsClientAccountProjection> PrepareWindowsClientAccountAsync\(.*?(?=\r?\n\s*public Task<WindowsClientAccountProjection> SwitchWindowsClientAccountAsync)')
 $directWindowsClientSwitchMatch = [regex]::Match(
     $cliServiceSource,
-    '(?s)public async Task<WindowsClientAccountProjection> SwitchWindowsClientAccountAsync\(\s*AccountRecord account,\s*string projectPath,\s*WindowsClientMode mode,\s*bool useDreamSkin,\s*ThemeMode appearanceMode,\s*string appearancePresetId = "manager",\s*string\? appearanceLabel = null,\s*bool routeOfficialOAuthThroughGateway = false,\s*bool forceClientRestart = false\s*\).*?(?=\r?\n\s*public async Task<WindowsClientAccountProjection> SwitchWindowsClientAccountWithChatGptFeaturesAsync\()')
+    '(?s)public async Task<WindowsClientAccountProjection> SwitchWindowsClientAccountAsync\(\s*AccountRecord account,\s*string projectPath,\s*WindowsClientMode mode,\s*bool routeOfficialOAuthThroughGateway = false,\s*bool forceClientRestart = false\s*\).*?(?=\r?\n\s*public async Task<WindowsClientAccountProjection> SwitchWindowsClientAccountWithChatGptFeaturesAsync\()')
 $featureWindowsClientSwitchMatch = [regex]::Match(
     $cliServiceSource,
     '(?s)public async Task<WindowsClientAccountProjection> SwitchWindowsClientAccountWithChatGptFeaturesAsync\(.*?(?=\r?\n\s*private async Task<WindowsClientAccountProjection> SwitchWindowsClientAccountCoreAsync\()')
@@ -1481,12 +1427,12 @@ if ($cliServiceSource -notmatch 'AccessTokenSwitchValidationCacheLifetime' -or
 if (([regex]::Matches(
         $directWindowsClientSwitchMethod,
         'SwitchWindowsClientAccountCoreAsync\s*\(')).Count -ne 1 -or
-    $directWindowsClientSwitchMethod -notmatch '(?s)return await SwitchWindowsClientAccountCoreAsync\(\s*account,\s*projectPath,\s*mode,\s*useDreamSkin,\s*appearanceMode,\s*appearancePresetId,\s*appearanceLabel,\s*AccessTokenSharedProfileMode\.ApiCompatible,\s*chatGptFeatureAccount:\s*null,\s*routeOfficialOAuthThroughGateway,\s*forceClientRestart\s*\);' -or
+    $directWindowsClientSwitchMethod -notmatch '(?s)return await SwitchWindowsClientAccountCoreAsync\(\s*account,\s*projectPath,\s*mode,\s*AccessTokenSharedProfileMode\.ApiCompatible,\s*chatGptFeatureAccount:\s*null,\s*routeOfficialOAuthThroughGateway,\s*forceClientRestart\s*\);' -or
     $directWindowsClientSwitchMethod -match 'AccessTokenSharedProfileMode\.ChatGptDesktop' -or
     ([regex]::Matches(
         $featureWindowsClientSwitchMethod,
         'SwitchWindowsClientAccountCoreAsync\s*\(')).Count -ne 1 -or
-    $featureWindowsClientSwitchMethod -notmatch '(?s)return await SwitchWindowsClientAccountCoreAsync\(\s*account,\s*projectPath,\s*WindowsClientMode\.OfficialCodex,\s*useDreamSkin,\s*appearanceMode,\s*appearancePresetId,\s*appearanceLabel,\s*AccessTokenSharedProfileMode\.ChatGptDesktop,\s*chatGptFeatureAccount,\s*routeOfficialOAuthThroughGateway:\s*false,\s*forceClientRestart\s*\);' -or
+    $featureWindowsClientSwitchMethod -notmatch '(?s)return await SwitchWindowsClientAccountCoreAsync\(\s*account,\s*projectPath,\s*WindowsClientMode\.OfficialCodex,\s*AccessTokenSharedProfileMode\.ChatGptDesktop,\s*chatGptFeatureAccount,\s*routeOfficialOAuthThroughGateway:\s*routeThroughGateway,\s*forceClientRestart\s*\);' -or
     $featureWindowsClientSwitchMethod -match 'AccessTokenSharedProfileMode\.ApiCompatible') {
     throw 'Normal PAT/API startup must pass ApiCompatible with no OAuth feature account, while the explicit dual-login entry must pass both the model and ChatGPT OAuth accounts.'
 }
@@ -1581,7 +1527,7 @@ if (-not $noRendererFastPathMatch.Success -or
     $noRendererFastPathMatch.Value -notmatch 'BuildNewThreadDeepLink\(projectPath\)') {
     throw 'Same-profile official launches must preserve an existing window even while runtime health is transient, without probing the renderer bridge or stopping Codex.'
 }
-if ($cliServiceSource -notmatch '(?s)private static bool ShouldPreserveExistingOfficialWindow\(.*?return !switchRequired &&.*?mode == WindowsClientMode\.OfficialCodex &&.*?!useDreamSkin &&.*?hasExistingOfficialWindow;') {
+if ($cliServiceSource -notmatch '(?s)private static bool ShouldPreserveExistingOfficialWindow\(.*?return !switchRequired &&.*?mode == WindowsClientMode\.OfficialCodex &&.*?hasExistingOfficialWindow;') {
     throw 'The existing same-profile official window-preservation decision must remain independent of transient runtime health and optional renderer patch support.'
 }
 if ($updateNativeFastRefreshMethod -notmatch 'allowRendererReload:\s*false' -or
@@ -2138,7 +2084,6 @@ if ($programSource -notmatch 'CodexNativeFastBridge\.ProcessArgument' -or
     $launchOfficialCodexMethod -notmatch 'SelectOfficialNativeFastCdpPort' -or
     $launchOfficialCodexMethod -notmatch 'AttachNativeFastBridgeWhenOfficialCodexIsReady' -or
     $launchOfficialCodexMethod -notmatch 'nativeFastReadyTask' -or
-    $launchOfficialCodexMethod -notmatch 'DreamSkinCdpPortCandidates' -or
     $cliServiceSource -notmatch 'CodexNativeFastBridge\.WaitForRendererPatch' -or
     $cliServiceSource -match 'ResetRendererPatchReadiness' -or
     $cliServiceSource -notmatch 'restarting it cannot make an unknown renderer version satisfy the patch contract' -or
@@ -2299,447 +2244,6 @@ if ($cliServiceSource -notmatch 'public void CaptureActiveServiceTier\(\)' -or
     $cliServiceSource -notmatch 'hasActiveAccountState\s*\?' -or
     $cliServiceSource -notmatch 'Deleting an inactive account with the same credential') {
     throw 'Fast/Standard choices must be captured before credential rotation and shared cleanup must use the exact active account marker.'
-}
-if ($settingsSource -notmatch 'bool UseCodexDreamSkin' -or
-    $formSource -notmatch '_appSettings\.UseCodexDreamSkin' -or
-    $cliServiceSource -notmatch 'CodexDreamSkinService\.Start\(\)' -or
-    $cliServiceSource -notmatch 'ApplyCodexDreamSkinAsync' -or
-    $cliServiceSource -notmatch 'RestoreOfficialCodexAppearanceAsync' -or
-    $dreamSkinServiceSource -notmatch 'install-account-manager-theme\.ps1' -or
-    $dreamSkinServiceSource -notmatch 'set-account-manager-dream-theme\.ps1' -or
-    $dreamSkinServiceSource -notmatch 'start-dream-skin\.ps1' -or
-    $dreamSkinServiceSource -notmatch 'restore-dream-skin\.ps1' -or
-    $dreamSkinServiceSource -notmatch 'CreateNoWindow\s*=\s*true' -or
-    $dreamSkinServiceSource -notmatch 'SecretPattern\.Replace' -or
-    $programSource -notmatch 'CodexDreamSkinService\.ValidateBundledRuntime\(\)' -or
-    $projectSource -notmatch 'tools\\CodexDreamSkin') {
-    throw 'The optional Codex theme must be bundled, launch through hidden validated scripts, and support in-app apply/restore.'
-}
-if (-not $injectorSource.Contains('function verificationPassed(result)') -or
-    -not $injectorSource.Contains('Boolean(result.shell)') -or
-    -not $injectorSource.Contains('Boolean(result.main)') -or
-    -not $injectorSource.Contains('result.pass = (${verificationPassed.toString()})(result);') -or
-    $injectorSource -match "chromePointerEvents === 'none' && Boolean\(result\.composer\)") {
-    throw 'Renderer verification must use the stable shell/main/sidebar skeleton and allow a temporarily absent composer during task rendering.'
-}
-if ($rendererInjectSource -notmatch 'managerMotionThemeIds' -or
-    $rendererInjectSource -notmatch 'createManagerMotion' -or
-    $rendererInjectSource -notmatch 'resolveArtCover' -or
-    $rendererInjectSource -notmatch 'requestAnimationFrame' -or
-    $rendererInjectSource -notmatch 'prefers-reduced-motion:\s*reduce' -or
-    $rendererInjectSource -notmatch 'document\.hidden' -or
-    $rendererInjectSource -notmatch 'window\.addEventListener\?\.\("blur"' -or
-    $rendererInjectSource -notmatch 'previous\?\.motion\?\.destroy' -or
-    $rendererInjectSource -notmatch 'radiusX:\s*520,\s*radiusY:\s*218' -or
-    $dreamSkinCssSource -notmatch 'dream-manager-motion #codex-dream-skin-chrome' -or
-    $dreamSkinCssSource -notmatch '#codex-dream-skin-motion' -or
-    $dreamSkinCssSource -notmatch 'pointer-events:\s*none' -or
-    $injectorSource -notmatch 'motionCanvasPointerEvents' -or
-    $injectorSource -notmatch 'state\?\.motion\?\.snapshot') {
-    throw 'Account Manager Codex themes must ship a non-interactive, palette-aware meteor/orbit Canvas with pause, reduced-motion, alignment, cleanup, and injector verification.'
-}
-if ($cliServiceSource -notmatch 'OfficialClientRelaunched' -or
-    $cliServiceSource -notmatch 'CodexDreamSkinFailed' -or
-    $cliServiceSource -notmatch 'catch\s*\(CodexDreamSkinApplyException ex\)' -or
-    $formSource -notmatch 'projection\.CodexDreamSkinFailed' -or
-    $formSource -notmatch '_appSettings\.UseCodexDreamSkin\s*=\s*false') {
-    throw 'A theme launch failure must be recorded, disable repeated startup synchronization, and preserve a usable official-client fallback.'
-}
-$dreamSkinBundle = Join-Path $root 'tools\CodexDreamSkin'
-$dreamThemeScript = Join-Path $dreamSkinBundle 'scripts\set-account-manager-dream-theme.ps1'
-$appearanceScript = Join-Path $dreamSkinBundle 'scripts\set-account-manager-codex-appearance.ps1'
-$dreamThemeScriptSource = Get-Content -LiteralPath $dreamThemeScript -Raw -Encoding UTF8
-$appearanceScriptSource = Get-Content -LiteralPath $appearanceScript -Raw -Encoding UTF8
-foreach ($dreamSkinRequired in @(
-    (Join-Path $dreamSkinBundle 'bundle-version.txt'),
-    (Join-Path $dreamSkinBundle 'assets\account-manager-nebula.jpg'),
-    (Join-Path $dreamSkinBundle 'assets\account-manager-aurora-light.jpg'),
-    (Join-Path $dreamSkinBundle 'assets\account-manager-porcelain-light.jpg'),
-    (Join-Path $dreamSkinBundle 'assets\account-manager-deep-sea.jpg'),
-    (Join-Path $dreamSkinBundle 'assets\account-manager-nebula-orbit.jpg'),
-    (Join-Path $dreamSkinBundle 'assets\account-manager-nebula-theme.json'),
-    (Join-Path $dreamSkinBundle 'assets\UPSTREAM-PRESETS-NOTICE.md'),
-    (Join-Path $dreamSkinBundle 'assets\PRESET-PROVENANCE.md'),
-    (Join-Path $dreamSkinBundle 'scripts\install-account-manager-theme.ps1'),
-    $appearanceScript,
-    $dreamThemeScript,
-    (Join-Path $dreamSkinBundle 'scripts\start-dream-skin.ps1'),
-    (Join-Path $dreamSkinBundle 'scripts\restore-dream-skin.ps1'),
-    (Join-Path $dreamSkinBundle 'scripts\renderer-motion-self-test.mjs'),
-    (Join-Path $dreamSkinBundle 'scripts\renderer-motion-browser-self-test.mjs')
-)) {
-    if (-not (Test-Path -LiteralPath $dreamSkinRequired -PathType Leaf)) {
-        throw "Missing bundled Codex theme resource: $dreamSkinRequired"
-    }
-}
-$managerArtworkByPreset = [ordered]@{
-    'manager-light' = 'account-manager-aurora-light.jpg'
-    'manager-porcelain-light' = 'account-manager-porcelain-light.jpg'
-    'manager-dark' = 'account-manager-deep-sea.jpg'
-    'manager-nebula-dark' = 'account-manager-nebula-orbit.jpg'
-}
-$managerArtworkHashes = @()
-foreach ($entry in $managerArtworkByPreset.GetEnumerator()) {
-    $mappingText = "'$($entry.Key)' { '$($entry.Value)' }"
-    if (-not $dreamThemeScriptSource.Contains($mappingText)) {
-        throw "Account Manager Codex theme does not map to its own wallpaper: $mappingText"
-    }
-    $managerArtworkHashes += (Get-FileHash `
-        -LiteralPath (Join-Path $dreamSkinBundle ('assets\' + $entry.Value)) `
-        -Algorithm SHA256).Hash
-}
-if (@($managerArtworkHashes | Select-Object -Unique).Count -ne $managerArtworkByPreset.Count) {
-    throw 'The four Account Manager Codex themes must use four visually distinct wallpaper assets.'
-}
-if ($themeArtworkRendererSource -match 'DrawStarBurst' -or
-    $themeArtworkRendererSource -notmatch 'DrawAtmosphericCloudTexture' -or
-    $themeArtworkRendererSource -notmatch 'case\s+"manager-porcelain-light"[\s\S]*?ringFirstMoon\s*=\s*true' -or
-    $formSource -match 'var\s+shortRay\s*=') {
-    throw 'Bundled Account Manager planets must use distinct atmospheric materials and circular meteor particles without cross-shaped stars.'
-}
-if (-not $dreamThemeScriptSource.Contains("background = '#FBFCFF'; panel = '#FFFFFF'; panelAlt = '#F7F9FF'") -or
-    $appearanceScriptSource -notmatch 'appearanceLightChromeTheme\s*=.*surface\s*=\s*"#FFFFFF"' -or
-    $formSource -notmatch '"manager-light"[\s\S]*?"#FFFFFF"') {
-    throw 'The Aurora Light Codex theme must keep a neutral white work surface instead of the old blue wash.'
-}
-$publicDreamSkinPresetIds = @(
-    'preset-arina-hashimoto',
-    'preset-gothic-void-crusade',
-    'preset-midnight-aurora',
-    'preset-sakura-dawn',
-    'preset-amber-dusk',
-    'preset-forest-mist',
-    'preset-cyber-neon'
-)
-foreach ($presetId in $publicDreamSkinPresetIds) {
-    $presetDirectory = Join-Path $dreamSkinBundle ("assets\presets\{0}" -f $presetId)
-    $presetBackground = Join-Path $presetDirectory 'background.jpg'
-    $presetThemePath = Join-Path $presetDirectory 'theme.json'
-    foreach ($presetResource in @($presetBackground, $presetThemePath)) {
-        if (-not (Test-Path -LiteralPath $presetResource -PathType Leaf) -or
-            (Get-Item -LiteralPath $presetResource).Length -le 0) {
-            throw "Bundled public Codex theme is incomplete: $presetResource"
-        }
-    }
-    try {
-        $presetTheme = [IO.File]::ReadAllText($presetThemePath) | ConvertFrom-Json -ErrorAction Stop
-    }
-    catch {
-        throw "Bundled public Codex theme metadata is invalid JSON: ${presetThemePath}: $($_.Exception.Message)"
-    }
-    if ([int]$presetTheme.schemaVersion -ne 1 -or
-        [string]$presetTheme.id -cne $presetId -or
-        [string]$presetTheme.image -cne 'background.jpg') {
-        throw "Bundled public Codex theme metadata does not match its complete nested pack: $presetId"
-    }
-}
-$githubDreamSkinPresetIds = @(
-    'preset-arina-hashimoto',
-    'preset-gothic-void-crusade'
-)
-foreach ($presetId in $githubDreamSkinPresetIds) {
-    $runtimeBackground = Join-Path $dreamSkinBundle ("assets\presets\{0}\background.jpg" -f $presetId)
-    $staticPreview = Join-Path $dreamSkinBundle ("assets\presets\{0}-preview.jpg" -f $presetId)
-    if (-not (Test-Path -LiteralPath $staticPreview -PathType Leaf) -or
-        (Get-Item -LiteralPath $staticPreview).Length -le 0 -or
-        (Get-FileHash -LiteralPath $staticPreview -Algorithm SHA256).Hash -ceq
-            (Get-FileHash -LiteralPath $runtimeBackground -Algorithm SHA256).Hash) {
-        throw "GitHub preset must keep its runtime wallpaper and UI screenshot preview separate: $presetId"
-    }
-}
-if ($dreamThemeScriptSource -notmatch "ValidateSet\('manager-light'.*'preset-arina-hashimoto'.*'preset-gothic-void-crusade'.*'preset-midnight-aurora'.*'preset-sakura-dawn'.*'preset-amber-dusk'.*'preset-forest-mist'.*'preset-cyber-neon'.*'custom'\)" -or
-    $dreamThemeScriptSource -notmatch '\$custom\.BackgroundImagePath' -or
-    $dreamThemeScriptSource -notmatch 'Join-Path \$assetRoot \(''presets\\'' \+ \$PresetId\)' -or
-    $dreamThemeScriptSource -notmatch 'Read-DreamSkinTheme\s+-ThemeDirectory\s+\$themeDirectory' -or
-    $dreamThemeScriptSource -notmatch 'Set-DreamSkinActiveTheme\s+-ImagePath\s+\$imagePath') {
-    throw 'Dream Skin theme generation must accept every public pack plus a real custom background image and publish an active theme.'
-}
-if ($settingsSource -notmatch 'string\? BackgroundImagePath' -or
-    $settingsSource -notmatch 'BackgroundImagePath\s*=\s*BackgroundImagePath' -or
-    $customCodexThemeDialogSource -notmatch 'OpenFileDialog' -or
-    $customCodexThemeDialogSource -notmatch '_chooseBackgroundButton\.Text\s*=' -or
-    $customCodexThemeDialogSource -notmatch '_backgroundThumbnail' -or
-    $customCodexThemeDialogSource -notmatch '16\s*\*\s*1024\s*\*\s*1024' -or
-    $customCodexThemeDialogSource -notmatch 'SetBackground(?:Image|Bitmap)\(' -or
-    $formSource -notmatch '_appSettings\.CustomCodexTheme\.BackgroundImagePath' -or
-    $dreamSkinServiceSource -notmatch 'SaveManagedCustomBackground' -or
-    $dreamSkinServiceSource -notmatch '"custom-assets"' -or
-    $dreamSkinServiceSource -notmatch 'theme\.BackgroundImagePath\s*=\s*SaveManagedCustomBackground' -or
-    $installerDefaultsSource -notmatch '"BackgroundImagePath"\s*:\s*null') {
-    throw 'Custom Codex themes must persist a validated local photo, preview it in a Codex frame, copy it to managed assets, and keep installer defaults private.'
-}
-
-$applyAndStartDreamSkinMethod = [regex]::Match(
-    $cliServiceSource,
-    '(?s)private static void ApplyAndStartDreamSkinOrRestore\(.*?(?=\r?\n\s*public Task<bool> RestoreOfficialCodexAppearanceAsync\()')
-if (-not $applyAndStartDreamSkinMethod.Success -or
-    $applyAndStartDreamSkinMethod.Value -notmatch 'CodexDreamSkinService\.Install\(\);[\s\S]*?CodexDreamSkinService\.ApplyAppearance\([\s\S]*?CodexDreamSkinService\.Start\(\);' -or
-    $applyAndStartDreamSkinMethod.Value -notmatch 'catch\s*\(Exception applyError\)[\s\S]*?CodexDreamSkinService\.RestoreOfficialAppearance\(\)' -or
-    $applyAndStartDreamSkinMethod.Value -notmatch 'if\s*\(restoreError\s*!=\s*null\)' -or
-    $applyAndStartDreamSkinMethod.Value -notmatch 'innerException:\s*applyError') {
-    throw 'Applying a picture theme must install, configure, and start in order, then attempt official-appearance rollback without hiding the original failure.'
-}
-if ($cliServiceSource -notmatch '(?s)public Task<bool> ApplyCodexDreamSkinAsync\(.*?RunWithWindowsClientSwitchMutex\(launchGeneration =>.*?StopWindowsClientForAppearanceChange\(launchGeneration\)' -or
-    $cliServiceSource -notmatch '(?s)public Task<bool> RestoreOfficialCodexAppearanceAsync\(.*?RunWithWindowsClientSwitchMutex\(launchGeneration =>.*?StopWindowsClientForAppearanceChange\(launchGeneration\)' -or
-    $cliServiceSource -notmatch '(?s)private static void StopWindowsClientForAppearanceChange\(.*?WaitForOfficialCodexSwitchQuiescence\(') {
-    throw 'Codex appearance changes must share the account-switch mutex and global process-quiescence gate.'
-}
-$restoreOfficialAppearanceMethod = [regex]::Match(
-    $dreamSkinServiceSource,
-    '(?s)public static void RestoreOfficialAppearance\(\).*?(?=\r?\n\s*private static void ArchiveCompletedAppearanceBackup\()')
-if (-not $restoreOfficialAppearanceMethod.Success -or
-    $restoreOfficialAppearanceMethod.Value -notmatch 'RunPowerShellScript\(AppearanceScript,\s*\["-Restore"\][\s\S]*?ArchiveCompletedAppearanceBackup\(\)[\s\S]*?RunPowerShellScript\(restoreScript' -or
-    $restoreOfficialAppearanceMethod.Value -notmatch 'RunPowerShellScript\(restoreScript[\s\S]*?File\.Delete\(AppearanceMarkerPath\)' -or
-    $dreamSkinServiceSource -notmatch 'File\.Move\(\s*AppearanceConfigBackupPath') {
-    throw 'Official appearance restore must unwind A to B before B to O, retire completed backups, and preserve its marker until restoration succeeds.'
-}
-
-# Exercise the two-layer config transaction entirely under the suite temp root. The real
-# ~/.codex/config.toml and %LOCALAPPDATA% Dream Skin state must never be involved here.
-. (Join-Path $dreamSkinBundle 'scripts\config-utf8.ps1')
-$appearanceSemanticsRoot = Join-Path $tempRoot 'dream-skin-appearance-semantics'
-$appearanceSemanticsState = Join-Path $appearanceSemanticsRoot 'state'
-$appearanceSemanticsConfig = Join-Path $appearanceSemanticsRoot 'config.toml'
-New-Item -ItemType Directory -Force -Path $appearanceSemanticsState | Out-Null
-
-function Invoke-AccountManagerAppearanceRoundTrip {
-    param(
-        [Parameter(Mandatory = $true)][string]$RoundId,
-        [Parameter(Mandatory = $true)][string]$OriginalContent,
-        [Parameter(Mandatory = $true)][string]$ChineseSentinel,
-        [Parameter(Mandatory = $true)][string]$PresetId,
-        [switch]$WithBom
-    )
-
-    $dreamBackup = Join-Path $appearanceSemanticsState 'config.before-dream-skin.toml'
-    $appearanceBackup = Join-Path $appearanceSemanticsState 'config.before-account-manager-appearance.toml'
-    foreach ($activeBackup in @($dreamBackup, $appearanceBackup)) {
-        if (Test-Path -LiteralPath $activeBackup) {
-            throw "Round $RoundId began with a stale active backup: $activeBackup"
-        }
-    }
-
-    $utf8NoBom = [Text.UTF8Encoding]::new($false, $true)
-    [byte[]]$originalBytes = $utf8NoBom.GetBytes($OriginalContent)
-    if ($WithBom) {
-        $originalBytes = [byte[]]([Text.UTF8Encoding]::new($true, $true).GetPreamble() + $originalBytes)
-    }
-    [IO.File]::WriteAllBytes($appearanceSemanticsConfig, $originalBytes)
-
-    Install-DreamSkinBaseTheme `
-        -ConfigPath $appearanceSemanticsConfig `
-        -BackupPath $dreamBackup
-    $baseBytes = [IO.File]::ReadAllBytes($appearanceSemanticsConfig)
-    $baseContent = ConvertFrom-DreamSkinUtf8Bytes -Bytes $baseBytes -Path $appearanceSemanticsConfig
-    if (Test-DreamSkinBytesEqual -Left $originalBytes -Right $baseBytes) {
-        throw "Round $RoundId did not transition O to the Dream Skin base B."
-    }
-    if ($baseContent.IndexOf($ChineseSentinel, [StringComparison]::Ordinal) -lt 0 -or
-        [regex]::IsMatch($baseContent, '(?<!\r)\n') -or
-        $baseContent -notmatch 'appearanceLightCodeThemeId\s*=\s*"codex"') {
-        throw "Round $RoundId corrupted Chinese text/CRLF or did not install the Dream Skin base B."
-    }
-    if (-not (Test-DreamSkinBytesEqual -Left $originalBytes -Right ([IO.File]::ReadAllBytes($dreamBackup)))) {
-        throw "Round $RoundId did not preserve the exact O bytes, including any UTF-8 BOM, in the Dream Skin backup."
-    }
-
-    # A failed first appearance update must leave B untouched and retain its newly captured
-    # backup so a later valid apply/restore remains possible.
-    $invalidCustomThemePath = Join-Path $appearanceSemanticsRoot ("invalid-custom-{0}.json" -f $RoundId)
-    $invalidCustomTheme = [ordered]@{
-        Name = "invalid-$RoundId"
-        IsDark = $true
-        CodeThemeId = 'tokyo-night'
-        AccentColor = 'not-a-color'
-        SurfaceColor = '#0D1A16'
-        InkColor = '#E8F5EE'
-        BackgroundImagePath = $null
-        Contrast = 92
-    } | ConvertTo-Json -Depth 4
-    [IO.File]::WriteAllText($invalidCustomThemePath, $invalidCustomTheme, $utf8NoBom)
-    $invalidApplyFailed = $false
-    try {
-        & $appearanceScript `
-            -Mode System `
-            -PresetId custom `
-            -CustomThemePath $invalidCustomThemePath `
-            -ConfigPath $appearanceSemanticsConfig `
-            -StateRoot $appearanceSemanticsState | Out-Null
-    }
-    catch {
-        $invalidApplyFailed = $true
-    }
-    if (-not $invalidApplyFailed -or
-        -not (Test-DreamSkinBytesEqual -Left $baseBytes -Right ([IO.File]::ReadAllBytes($appearanceSemanticsConfig))) -or
-        -not (Test-DreamSkinBytesEqual -Left $baseBytes -Right ([IO.File]::ReadAllBytes($appearanceBackup)))) {
-        throw "Round $RoundId did not retain B and its appearance backup after a failed apply."
-    }
-
-    & $appearanceScript `
-        -Mode System `
-        -PresetId $PresetId `
-        -ConfigPath $appearanceSemanticsConfig `
-        -StateRoot $appearanceSemanticsState | Out-Null
-    $appearanceBytes = [IO.File]::ReadAllBytes($appearanceSemanticsConfig)
-    if (Test-DreamSkinBytesEqual -Left $baseBytes -Right $appearanceBytes) {
-        throw "Round $RoundId did not transition B to Account Manager appearance A."
-    }
-    if (-not (Test-DreamSkinBytesEqual -Left $baseBytes -Right ([IO.File]::ReadAllBytes($appearanceBackup)))) {
-        throw "Round $RoundId overwrote the original B backup while switching themes."
-    }
-
-    # A failed restore must preserve both A and the unusable backup for inspection/retry. The
-    # fixture then repairs only its own temp backup and verifies the successful A -> B unwind.
-    $savedAppearanceBackupBytes = [IO.File]::ReadAllBytes($appearanceBackup)
-    [byte[]]$invalidBackupBytes = @(0xFF, 0xFE, 0x00, 0x81)
-    [IO.File]::WriteAllBytes($appearanceBackup, $invalidBackupBytes)
-    $invalidRestoreFailed = $false
-    try {
-        & $appearanceScript `
-            -Restore `
-            -ConfigPath $appearanceSemanticsConfig `
-            -StateRoot $appearanceSemanticsState | Out-Null
-    }
-    catch {
-        $invalidRestoreFailed = $true
-    }
-    if (-not $invalidRestoreFailed -or
-        -not (Test-DreamSkinBytesEqual -Left $appearanceBytes -Right ([IO.File]::ReadAllBytes($appearanceSemanticsConfig))) -or
-        -not (Test-DreamSkinBytesEqual -Left $invalidBackupBytes -Right ([IO.File]::ReadAllBytes($appearanceBackup)))) {
-        throw "Round $RoundId did not preserve A and its failed restore backup."
-    }
-    [IO.File]::WriteAllBytes($appearanceBackup, $savedAppearanceBackupBytes)
-
-    & $appearanceScript `
-        -Restore `
-        -ConfigPath $appearanceSemanticsConfig `
-        -StateRoot $appearanceSemanticsState | Out-Null
-    if (-not (Test-DreamSkinBytesEqual -Left $baseBytes -Right ([IO.File]::ReadAllBytes($appearanceSemanticsConfig)))) {
-        throw "Round $RoundId did not restore A back to the exact B state."
-    }
-
-    $appearanceArchive = Join-Path $appearanceSemanticsState ("config.restored-account-manager-appearance-{0}.toml" -f $RoundId)
-    [IO.File]::Move($appearanceBackup, $appearanceArchive)
-    Restore-DreamSkinBaseTheme `
-        -ConfigPath $appearanceSemanticsConfig `
-        -BackupPath $dreamBackup
-    $restoredBytes = [IO.File]::ReadAllBytes($appearanceSemanticsConfig)
-    $restoredContent = ConvertFrom-DreamSkinUtf8Bytes -Bytes $restoredBytes -Path $appearanceSemanticsConfig
-    $expectedContent = ConvertFrom-DreamSkinUtf8Bytes -Bytes $originalBytes -Path "expected-$RoundId"
-    if ($restoredContent -cne $expectedContent -or
-        $restoredContent.IndexOf($ChineseSentinel, [StringComparison]::Ordinal) -lt 0 -or
-        [regex]::IsMatch($restoredContent, '(?<!\r)\n')) {
-        throw "Round $RoundId did not restore B to semantic O while preserving Chinese text and CRLF."
-    }
-
-    $dreamArchive = Join-Path $appearanceSemanticsState ("config.restored-dream-skin-{0}.toml" -f $RoundId)
-    Archive-DreamSkinConfigBackup -BackupPath $dreamBackup -ArchivePath $dreamArchive
-    if ((Test-Path -LiteralPath $dreamBackup) -or
-        (Test-Path -LiteralPath $appearanceBackup) -or
-        -not (Test-Path -LiteralPath $dreamArchive -PathType Leaf) -or
-        -not (Test-Path -LiteralPath $appearanceArchive -PathType Leaf)) {
-        throw "Round $RoundId did not retire completed backups before the next install."
-    }
-}
-
-$roundOneOriginal = @(
-    'model = "gpt-5.6-terra"',
-    '# 中文原始配置：第一轮 O',
-    '[desktop]',
-    'appearanceTheme = "system"',
-    'appearanceLightCodeThemeId = "github"',
-    'appearanceDarkCodeThemeId = "night-owl"',
-    'appearanceLightChromeTheme = { accent = "#123456" }',
-    'appearanceDarkChromeTheme = { accent = "#654321" }',
-    'customLabel = "保留第一轮"',
-    '[features]',
-    'remote_compaction = true',
-    ''
-) -join "`r`n"
-Invoke-AccountManagerAppearanceRoundTrip `
-    -RoundId 'round-1' `
-    -OriginalContent $roundOneOriginal `
-    -ChineseSentinel '保留第一轮' `
-    -PresetId 'preset-sakura-dawn' `
-    -WithBom
-
-$roundTwoOriginal = @(
-    'model = "gpt-5.6-sol"',
-    '# 第二轮使用新的原始配置 O2，不能复用第一轮 O',
-    '[desktop]',
-    'appearanceTheme = "dark"',
-    'appearanceLightCodeThemeId = "everforest"',
-    'appearanceDarkCodeThemeId = "matrix"',
-    'appearanceLightChromeTheme = { accent = "#246810" }',
-    'appearanceDarkChromeTheme = { accent = "#135790" }',
-    'customLabel = "保留第二轮 O2"',
-    '[features]',
-    'remote_compaction = false',
-    ''
-) -join "`r`n"
-Invoke-AccountManagerAppearanceRoundTrip `
-    -RoundId 'round-2' `
-    -OriginalContent $roundTwoOriginal `
-    -ChineseSentinel '保留第二轮 O2' `
-    -PresetId 'preset-forest-mist'
-
-$generatedThemeState = Join-Path $tempRoot 'dream-skin-theme-generation'
-foreach ($presetId in $publicDreamSkinPresetIds) {
-    & $dreamThemeScript -PresetId $presetId -StateRoot $generatedThemeState | Out-Null
-    $activeThemeDirectory = Join-Path $generatedThemeState 'active-theme'
-    $activeThemeMetadataPath = Join-Path $activeThemeDirectory 'theme.json'
-    $activeTheme = [IO.File]::ReadAllText($activeThemeMetadataPath) | ConvertFrom-Json -ErrorAction Stop
-    $activeImageRelativePath = [string]$activeTheme.image
-    $activeImagePath = Join-Path $activeThemeDirectory $activeImageRelativePath
-    $sourceImagePath = Join-Path $dreamSkinBundle ("assets\presets\{0}\background.jpg" -f $presetId)
-    $expectedAppearance = if ($presetId -in @('preset-arina-hashimoto', 'preset-sakura-dawn')) { 'light' } else { 'dark' }
-    if ([string]$activeTheme.id -cne $presetId -or
-        [string]$activeTheme.appearance -cne $expectedAppearance -or
-        [double]$activeTheme.art.focusX -lt 0 -or [double]$activeTheme.art.focusX -gt 1 -or
-        [double]$activeTheme.art.focusY -lt 0 -or [double]$activeTheme.art.focusY -gt 1 -or
-        [string]$activeTheme.art.safeArea -cne 'left' -or
-        [string]$activeTheme.art.taskMode -cne 'ambient' -or
-        [string]::IsNullOrWhiteSpace($activeImageRelativePath) -or
-        [IO.Path]::IsPathRooted($activeImageRelativePath) -or
-        $activeImageRelativePath -match '(^|[\\/])\.\.([\\/]|$)' -or
-        -not (Test-Path -LiteralPath $activeImagePath -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $activeImagePath -Algorithm SHA256).Hash -cne
-            (Get-FileHash -LiteralPath $sourceImagePath -Algorithm SHA256).Hash) {
-        throw "Generated active Dream Skin theme does not use the complete bundled image pack: $presetId"
-    }
-}
-
-$customThemeFixturePath = Join-Path $appearanceSemanticsRoot 'custom-photo-theme.json'
-$customPhotoSource = Join-Path $dreamSkinBundle 'assets\presets\preset-forest-mist\background.jpg'
-$customThemeFixture = [ordered]@{
-    Name = '本地照片回归主题'
-    IsDark = $true
-    CodeThemeId = 'everforest'
-    AccentColor = '#4DB892'
-    SurfaceColor = '#0D1A16'
-    InkColor = '#E8F5EE'
-    BackgroundImagePath = $customPhotoSource
-    Contrast = 92
-} | ConvertTo-Json -Depth 4
-[IO.File]::WriteAllText($customThemeFixturePath, $customThemeFixture, [Text.UTF8Encoding]::new($false, $true))
-& $dreamThemeScript `
-    -PresetId custom `
-    -CustomThemePath $customThemeFixturePath `
-    -StateRoot $generatedThemeState | Out-Null
-$customActiveThemeDirectory = Join-Path $generatedThemeState 'active-theme'
-$customActiveTheme = [IO.File]::ReadAllText((Join-Path $customActiveThemeDirectory 'theme.json')) |
-    ConvertFrom-Json -ErrorAction Stop
-$customActiveImagePath = Join-Path $customActiveThemeDirectory ([string]$customActiveTheme.image)
-if ([string]$customActiveTheme.id -cne 'custom' -or
-    [string]$customActiveTheme.appearance -cne 'dark' -or
-    [int]$customActiveTheme.contrast -ne 92 -or
-    [string]$customActiveTheme.palette.accent -cne '#4DB892' -or
-    [string]$customActiveTheme.palette.surface -cne '#0D1A16' -or
-    [string]$customActiveTheme.palette.ink -cne '#E8F5EE' -or
-    -not (Test-Path -LiteralPath $customActiveImagePath -PathType Leaf) -or
-    (Get-FileHash -LiteralPath $customActiveImagePath -Algorithm SHA256).Hash -cne
-        (Get-FileHash -LiteralPath $customPhotoSource -Algorithm SHA256).Hash) {
-    throw 'Generated custom Dream Skin theme did not publish the selected local photo.'
 }
 if ($cliServiceSource -notmatch 'SwitchWindowsClientAccountAsync' -or
     $cliServiceSource -notmatch 'ProjectSharedAccountProfile' -or

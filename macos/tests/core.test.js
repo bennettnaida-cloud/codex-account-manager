@@ -525,22 +525,6 @@ async function main() {
       mainSource.indexOf("handleIpc('account:delete'"),
       mainSource.indexOf("handleIpc('account:import'"),
     );
-    const restoreThemeAction = rendererJs.slice(
-      rendererJs.indexOf('async function restoreOfficialCodexTheme()'),
-      rendererJs.indexOf('function populateCustomThemeForm('),
-    );
-    const applyThemeMain = mainSource.slice(
-      mainSource.indexOf('function applyCodexTheme('),
-      mainSource.indexOf('function restoreCodexTheme('),
-    );
-    const restoreThemeMain = mainSource.slice(
-      mainSource.indexOf('function restoreCodexTheme('),
-      mainSource.indexOf('function saveCustomTheme('),
-    );
-    const saveCustomThemeMain = mainSource.slice(
-      mainSource.indexOf('function saveCustomTheme('),
-      mainSource.indexOf('function loadQuota('),
-    );
     const reapplyAccountAction = rendererJs.slice(
       rendererJs.indexOf('async function setSelectedAsCurrent()'),
       rendererJs.indexOf('async function launchAccount('),
@@ -575,16 +559,16 @@ async function main() {
     assert.match(rendererJs, /oauthDraftId/);
     assert.match(rendererJs, /oauthVerified/);
     assert.doesNotMatch(rendererJs, /activeDeviceLoginAccountId|deviceAuth|copyDeviceCode|copyDeviceUrl/);
-    for (const page of ['accounts', 'history', 'status', 'usage', 'quota', 'themes', 'settings']) {
+    for (const page of ['accounts', 'history', 'status', 'usage', 'quota', 'settings']) {
       assert.match(rendererHtml, new RegExp(`data-page="${page}"`));
     }
-    for (const pageId of ['historyPage', 'statusPage', 'quotaPage', 'themesPage', 'settingsPage']) {
+    for (const pageId of ['historyPage', 'statusPage', 'quotaPage', 'settingsPage']) {
       assert.match(rendererHtml, new RegExp(`id="${pageId}"`));
     }
     for (const method of [
       'getHistory', 'searchHistory', 'readThread', 'setThreadArchived', 'deleteThread',
       'getQuotaStats', 'getSystemSettings', 'saveSystemSettings', 'detectLocalProxy', 'openPath',
-      'chooseCodexApp', 'launchCodexApp', 'getAllLoginStatuses', 'getCodexThemes', 'applyCodexTheme', 'restoreCodexTheme', 'saveCustomTheme',
+      'chooseCodexApp', 'launchCodexApp', 'getAllLoginStatuses',
     ]) {
       assert.match(rendererJs, new RegExp(`["']${method}["']`));
     }
@@ -607,7 +591,6 @@ async function main() {
     assert.match(rendererJs, /Number\.isInteger\(number\)\s*\?\s*0\s*:\s*1/);
     assert.match(rendererJs, /historyList\.addEventListener/);
     assert.match(rendererJs, /statusAccountList\.addEventListener/);
-    assert.match(rendererJs, /themeGrid\.addEventListener/);
     assert.match(cliSource, /\['app-server', '--stdio', '--disable', 'plugins'\]/);
     assert.match(cliSource, /account\/login\/start/);
     assert.match(cliSource, /account\/login\/completed/);
@@ -619,32 +602,21 @@ async function main() {
     assert.match(cliSource, /OPENAI_APPLE_TEAM_IDENTIFIER\s*=\s*'2DC432GLL2'/);
     assert.match(cliSource, /'\/usr\/bin\/codesign'/);
     assert.doesNotMatch(cliSource, /\/usr\/bin\/mdfind/);
-    assert.match(mainSource, /themeDebugProfile:\s*useThemeRuntime/);
     assert.match(mainSource, /createAccountActivationQueue/);
     assert.match(mainSource, /runAccountActivation\(\(\)\s*=>\s*launchCodexAppForAccountUnlocked/);
     assert.match(mainSource, /launchCodexAppForAccountUnlocked\(findAccount\(account\.id\),\s*options\)/);
     assert.match(mainSource, /const freshAccount = findAccount\(account\.id\)/);
-    assert.match(applyThemeMain, /runAccountActivation/);
-    assert.match(applyThemeMain, /store\.saveSettings\(\{\s*\.\.\.store\.loadSettings\(\)/);
-    assert.match(restoreThemeMain, /runAccountActivation/);
-    assert.match(restoreThemeMain, /store\.saveSettings\(\{\s*\.\.\.store\.loadSettings\(\)/);
-    assert.match(saveCustomThemeMain, /runAccountActivation/);
     assert.match(setCurrentHandler, /replaceRunningDesktop:\s*true/);
     assert.match(setCurrentHandler, /selectAsCurrent:\s*true/);
     assert.match(desktopLaunchHandler, /replaceRunningDesktop:\s*true/);
     assert.match(desktopLaunchHandler, /selectAsCurrent:\s*true/);
     assert.doesNotMatch(reapplyAccountAction, /account\.id\s*===\s*app\.currentAccountId/);
-    assert.match(mainSource, /enableThemeDebug:\s*true/);
-    assert.match(mainSource, /主题桌面实例已经在运行/);
     assert.match(deleteAccountHandler, /runAccountActivation/);
     assert.match(deleteAccountHandler, /cleanupWarning/);
     assert.ok(
       deleteAccountHandler.indexOf('stopManagedCodexApps') < deleteAccountHandler.indexOf('store.removeAccount'),
       'a running managed desktop must stop before its account directory is deleted',
     );
-    assert.match(restoreThemeAction, /runtimeRestored\s*===\s*false/);
-    assert.match(restoreThemeAction, /runtimeRestored\s*!==\s*true\s*&&\s*result\?\.reason/);
-    assert.match(restoreThemeAction, /已恢复官方主题设置/);
     assert.match(deleteAccountAction, /账号已删除，清理待完成/);
     assert.match(mainSource, /account:oauth-draft-prepare/);
     assert.match(mainSource, /account:oauth-draft-commit/);

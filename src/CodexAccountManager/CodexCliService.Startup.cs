@@ -282,14 +282,9 @@ public sealed partial class CodexCliService
             (arguments + " " + BuildNewThreadDeepLink(projectPath)).Trim();
     }
 
-    private static bool LaunchOfficialCodex(string projectPath, bool useDreamSkin,
-        ThemeMode appearanceMode, string appearancePresetId, string? appearanceLabel,
+    private static bool LaunchOfficialCodex(string projectPath,
         bool allowRendererPatch, long launchGeneration, Uri? desktopProxy = null)
     {
-        if (useDreamSkin)
-            return LaunchOfficialCodexWithLegacyRendererReload(projectPath, true,
-                appearanceMode, appearancePresetId, appearanceLabel, allowRendererPatch, launchGeneration);
-
         var clientPath = ResolveCodexWindowsClientPath();
         if (string.IsNullOrWhiteSpace(clientPath) || !File.Exists(clientPath))
             throw new FileNotFoundException("找不到已安装的官方 Codex Windows 客户端。", clientPath);
@@ -636,9 +631,9 @@ public sealed partial class CodexCliService
                 "each cold launch must queue exactly one project link in initial argv");
             Require(arguments.Contains(BuildNewThreadDeepLink(project), StringComparison.Ordinal), "project encoding");
             Require(arguments.Contains("remote-debugging-port", StringComparison.Ordinal) == dual, "ordinary launch must not start CDP");
-            Require(ShouldPreserveExistingOfficialWindow(false, WindowsClientMode.OfficialCodex, false, true, dual),
+            Require(ShouldPreserveExistingOfficialWindow(false, WindowsClientMode.OfficialCodex, true, dual),
                 "same-account window reuse for both entries, including Manager opened after Codex");
-            Require(!ShouldPreserveExistingOfficialWindow(true, WindowsClientMode.OfficialCodex, false, true, dual),
+            Require(!ShouldPreserveExistingOfficialWindow(true, WindowsClientMode.OfficialCodex, true, dual),
                 "actual account switch still requires profile replacement");
         }
         foreach (var unsafeProxy in new[] { "http://user:password@127.0.0.1:8080", "file:///test", "http://example.test/path?secret=1" })

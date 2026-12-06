@@ -33,12 +33,6 @@ if ([string]::IsNullOrWhiteSpace($appExe)) {
     $appExe = $preferredAppPaths[0]
 }
 $appRuntimeRoot = Split-Path -Parent $appExe
-$dreamSkinRuntime = if ([string]::IsNullOrWhiteSpace($env:CODEX_ACCOUNT_MANAGER_DREAM_SKIN_RUNTIME)) {
-    Join-Path $appRuntimeRoot 'CodexDreamSkin'
-}
-else {
-    [IO.Path]::GetFullPath($env:CODEX_ACCOUNT_MANAGER_DREAM_SKIN_RUNTIME)
-}
 $assetsRoot = Join-Path $root 'assets'
 $defaultsRoot = Join-Path $root 'packaging\defaults'
 $installerRoot = Join-Path $root 'packaging\installer'
@@ -120,10 +114,7 @@ function Assert-CleanAppSettingsContent {
         'AccountRotationSessionAffinityTtlSeconds',
         'ChatGptFeatureAccountBindings',
         'WindowWidth',
-        'WindowHeight',
-        'UseCodexDreamSkin',
-        'CodexAppearancePresetId',
-        'CustomCodexTheme'
+        'WindowHeight'
     )
     $allowedSettingNames = @($requiredSettingNames + 'WindowsClientMode')
     $settingNames = @($settings.PSObject.Properties.Name)
@@ -163,8 +154,6 @@ function Assert-CleanAppSettingsContent {
     $featureBindings = $settings.PSObject.Properties['ChatGptFeatureAccountBindings'].Value
     $windowWidth = [int]$settings.PSObject.Properties['WindowWidth'].Value
     $windowHeight = [int]$settings.PSObject.Properties['WindowHeight'].Value
-    $useCodexDreamSkin = [bool]$settings.PSObject.Properties['UseCodexDreamSkin'].Value
-    $codexAppearancePresetId = [string]$settings.PSObject.Properties['CodexAppearancePresetId'].Value
     if ($null -ne $currentAccountName -or
         -not [string]::IsNullOrWhiteSpace($projectPath) -or
         -not [string]::IsNullOrWhiteSpace($patGatewayProxy) -or
@@ -191,10 +180,8 @@ function Assert-CleanAppSettingsContent {
         $sessionAffinityTtlSeconds -ne 3600 -or
         @($featureBindings.PSObject.Properties).Count -ne 0 -or
         $windowWidth -ne 1038 -or
-        $windowHeight -ne 615 -or
-        $useCodexDreamSkin -or
-        $codexAppearancePresetId -ne 'preset-midnight-aurora') {
-        throw "$Context must be account-free, path-free, use loopback-only automatic proxy detection, use the clean 1038x615 first-run window, and keep the Codex theme disabled."
+        $windowHeight -ne 615) {
+        throw "$Context must be account-free, path-free, use loopback-only automatic proxy detection, and use the clean 1038x615 first-run window."
     }
 }
 
@@ -386,7 +373,6 @@ function Assert-CleanApplicationBinaryStrings {
 
 foreach ($required in @(
     $appExe,
-    $dreamSkinRuntime,
     (Join-Path $assetsRoot 'CodexAccountManager.ico'),
     (Join-Path $assetsRoot 'CodexAccountManager.png'),
     (Join-Path $assetsRoot 'model-catalog.json'),
@@ -415,7 +401,6 @@ $sourceFiles = @(
             $_.FullName -notmatch '[\\/](?:bin|obj)[\\/]' -and
             $_.Extension -in @('.cs', '.csproj', '.resx', '.props', '.targets')
         }
-    Get-ChildItem -LiteralPath (Join-Path $root 'tools\CodexDreamSkin') -Recurse -Force -File
 )
 if ($sourceFiles.Count -eq 0) {
     throw 'No application source files were found for the distribution freshness check.'
@@ -438,11 +423,11 @@ try {
     New-Item -ItemType Directory -Force -Path $packageAssets, $packageDefaults, $portableCliRoot | Out-Null
 
     Copy-Item -LiteralPath $appExe -Destination (Join-Path $payloadRoot 'CodexAccountManager.exe') -Force
-    Copy-Item -LiteralPath $dreamSkinRuntime -Destination (Join-Path $payloadRoot 'CodexDreamSkin') -Recurse -Force
     Copy-Item -LiteralPath (Join-Path $assetsRoot 'CodexAccountManager.ico') -Destination $packageAssets -Force
     Copy-Item -LiteralPath (Join-Path $assetsRoot 'CodexAccountManager.png') -Destination $packageAssets -Force
     Copy-Item -LiteralPath (Join-Path $assetsRoot 'model-catalog.json') -Destination $packageAssets -Force
     Copy-Item -LiteralPath (Join-Path $assetsRoot 'codex-models') -Destination $packageAssets -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $assetsRoot 'theme') -Destination $packageAssets -Recurse -Force
     Copy-Item -LiteralPath $codexRuntime -Destination $portableCliRoot -Recurse -Force
 
     foreach ($defaultName in @(
@@ -488,7 +473,6 @@ try {
         $bundledCliVersion,
         [Text.UTF8Encoding]::new($false))
     $packageAppRelativePath = 'payload\CodexAccountManager.exe'
-    $packageDreamSkinRelativePath = 'payload\CodexDreamSkin\bundle-version.txt'
     $packageAppHash = (Get-FileHash -LiteralPath (Join-Path $packageRoot $packageAppRelativePath) -Algorithm SHA256).Hash
     if (-not $packageAppHash.Equals($distributionHashAtStart, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Staged application hash differs from the distribution that passed the freshness check.'
@@ -500,15 +484,7 @@ try {
         ('{0}  {1}' -f $packageAppHash, $packageAppRelativePath),
         ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'required-cli-version.txt') -Algorithm SHA256).Hash, 'required-cli-version.txt'),
         ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'payload\assets\model-catalog.json') -Algorithm SHA256).Hash, 'payload\assets\model-catalog.json'),
-        ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'Install-ManagerPayload.ps1') -Algorithm SHA256).Hash, 'Install-ManagerPayload.ps1'),
-        ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot $packageDreamSkinRelativePath) -Algorithm SHA256).Hash, $packageDreamSkinRelativePath),
-        ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'payload\CodexDreamSkin\assets\renderer-inject.js') -Algorithm SHA256).Hash, 'payload\CodexDreamSkin\assets\renderer-inject.js'),
-        ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'payload\CodexDreamSkin\assets\dream-skin.css') -Algorithm SHA256).Hash, 'payload\CodexDreamSkin\assets\dream-skin.css'),
-        ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'payload\CodexDreamSkin\assets\account-manager-aurora-light.jpg') -Algorithm SHA256).Hash, 'payload\CodexDreamSkin\assets\account-manager-aurora-light.jpg'),
-        ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'payload\CodexDreamSkin\assets\account-manager-porcelain-light.jpg') -Algorithm SHA256).Hash, 'payload\CodexDreamSkin\assets\account-manager-porcelain-light.jpg'),
-        ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'payload\CodexDreamSkin\assets\account-manager-deep-sea.jpg') -Algorithm SHA256).Hash, 'payload\CodexDreamSkin\assets\account-manager-deep-sea.jpg'),
-        ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'payload\CodexDreamSkin\assets\account-manager-nebula-orbit.jpg') -Algorithm SHA256).Hash, 'payload\CodexDreamSkin\assets\account-manager-nebula-orbit.jpg'),
-        ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'payload\CodexDreamSkin\scripts\set-account-manager-dream-theme.ps1') -Algorithm SHA256).Hash, 'payload\CodexDreamSkin\scripts\set-account-manager-dream-theme.ps1')
+        ('{0}  {1}' -f (Get-FileHash -LiteralPath (Join-Path $packageRoot 'Install-ManagerPayload.ps1') -Algorithm SHA256).Hash, 'Install-ManagerPayload.ps1')
     )
 
     $forbiddenFiles = Get-ChildItem -LiteralPath $packageRoot -Recurse -Force -File |
@@ -731,15 +707,6 @@ try {
         (Join-Path $testInstallRoot 'assets\codex-models\gpt-6-astra.json'),
         (Join-Path $testInstallRoot '.tools\codex-cli\node_modules'),
         (Join-Path $testInstallRoot '.tools\codex-cli\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\codex-resources\codex-command-runner.exe'),
-        (Join-Path $testInstallRoot 'CodexDreamSkin\bundle-version.txt'),
-        (Join-Path $testInstallRoot 'CodexDreamSkin\assets\renderer-inject.js'),
-        (Join-Path $testInstallRoot 'CodexDreamSkin\assets\dream-skin.css'),
-        (Join-Path $testInstallRoot 'CodexDreamSkin\assets\account-manager-aurora-light.jpg'),
-        (Join-Path $testInstallRoot 'CodexDreamSkin\assets\account-manager-porcelain-light.jpg'),
-        (Join-Path $testInstallRoot 'CodexDreamSkin\assets\account-manager-deep-sea.jpg'),
-        (Join-Path $testInstallRoot 'CodexDreamSkin\assets\account-manager-nebula-orbit.jpg'),
-        (Join-Path $testInstallRoot 'CodexDreamSkin\scripts\renderer-motion-self-test.mjs'),
-        (Join-Path $testInstallRoot 'CodexDreamSkin\scripts\renderer-motion-browser-self-test.mjs'),
         (Join-Path $testInstallRoot 'accounts.json'),
         (Join-Path $testInstallRoot 'appsettings.json'),
         (Join-Path $testInstallRoot 'README.md')
@@ -812,7 +779,6 @@ try {
                 $_.FullName -notmatch '[\\/](?:bin|obj)[\\/]' -and
                 $_.Extension -in @('.cs', '.csproj', '.resx', '.props', '.targets')
             }
-        Get-ChildItem -LiteralPath (Join-Path $root 'tools\CodexDreamSkin') -Recurse -Force -File
     )
     if ($sourceFilesAtPublish.Count -eq 0) {
         throw 'Application source disappeared during installer assembly.'
@@ -868,35 +834,6 @@ try {
         "$archivePrefix/payload/assets/model-catalog.json",
         "$archivePrefix/payload/assets/codex-models/gpt-6-astra.json",
         "$archivePrefix/Install-ManagerPayload.ps1",
-        "$archivePrefix/payload/CodexDreamSkin/bundle-version.txt",
-        "$archivePrefix/payload/CodexDreamSkin/assets/account-manager-nebula.jpg",
-        "$archivePrefix/payload/CodexDreamSkin/assets/account-manager-aurora-light.jpg",
-        "$archivePrefix/payload/CodexDreamSkin/assets/account-manager-porcelain-light.jpg",
-        "$archivePrefix/payload/CodexDreamSkin/assets/account-manager-deep-sea.jpg",
-        "$archivePrefix/payload/CodexDreamSkin/assets/account-manager-nebula-orbit.jpg",
-        "$archivePrefix/payload/CodexDreamSkin/assets/renderer-inject.js",
-        "$archivePrefix/payload/CodexDreamSkin/assets/dream-skin.css",
-        "$archivePrefix/payload/CodexDreamSkin/scripts/renderer-motion-self-test.mjs",
-        "$archivePrefix/payload/CodexDreamSkin/scripts/renderer-motion-browser-self-test.mjs",
-        "$archivePrefix/payload/CodexDreamSkin/assets/UPSTREAM-PRESETS-NOTICE.md",
-        "$archivePrefix/payload/CodexDreamSkin/assets/PRESET-PROVENANCE.md",
-        "$archivePrefix/payload/CodexDreamSkin/scripts/set-account-manager-dream-theme.ps1",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-arina-hashimoto-preview.jpg",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-arina-hashimoto/background.jpg",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-arina-hashimoto/theme.json",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-gothic-void-crusade-preview.jpg",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-gothic-void-crusade/background.jpg",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-gothic-void-crusade/theme.json",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-midnight-aurora/background.jpg",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-midnight-aurora/theme.json",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-sakura-dawn/background.jpg",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-sakura-dawn/theme.json",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-amber-dusk/background.jpg",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-amber-dusk/theme.json",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-forest-mist/background.jpg",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-forest-mist/theme.json",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-cyber-neon/background.jpg",
-        "$archivePrefix/payload/CodexDreamSkin/assets/presets/preset-cyber-neon/theme.json",
         "$archivePrefix/defaults/accounts.json",
         "$archivePrefix/defaults/appsettings.json",
         "$archivePrefix/defaults/token-metadata.json",

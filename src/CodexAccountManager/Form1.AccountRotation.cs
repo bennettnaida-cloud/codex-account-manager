@@ -1218,6 +1218,7 @@ public partial class Form1
 
     private void RerenderAccountRotationWorkspacePreservingScroll()
     {
+        EvictWorkspaceViewCache(WorkspaceView.SystemConfig);
         var verticalOffset = Math.Max(0, -_cardsPanel.AutoScrollPosition.Y);
         RenderCards();
         _cardsPanel.PerformLayout();

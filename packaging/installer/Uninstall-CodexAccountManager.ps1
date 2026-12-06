@@ -64,7 +64,7 @@ try {
     }
     Remove-Item -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexAccountManager' -Recurse -Force -ErrorAction SilentlyContinue
 
-    foreach ($directoryName in @('assets', '.tools', 'CodexDreamSkin')) {
+    foreach ($directoryName in @('assets', '.tools')) {
         $directory = Join-Path $installRoot $directoryName
         if (Test-Path -LiteralPath $directory) {
             Remove-Item -LiteralPath $directory -Recurse -Force
