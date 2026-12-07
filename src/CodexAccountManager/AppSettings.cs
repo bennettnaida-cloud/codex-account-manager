@@ -7,7 +7,7 @@ namespace CodexAccountManager;
 public sealed class AppSettings
 {
     [JsonIgnore] public bool LoadFailed { get; internal set; }
-    public ThemeMode ThemeMode { get; set; } = ThemeMode.AmethystDark;
+    public ThemeMode ThemeMode { get; set; } = ThemeMode.PureWhite;
     public WindowsClientMode WindowsClientMode { get; set; } =
         global::CodexAccountManager.WindowsClientMode.OfficialCodex;
     public string? CurrentAccountName { get; set; }
@@ -343,43 +343,21 @@ public sealed class ThemeService
         return resolved switch
         {
             ThemeMode.AmethystDark => CreateAmethystDarkPalette(),
-            ThemeMode.PureWhite => CreatePureWhitePalette(),
-            _ => CreateAmethystLightPalette()
+            ThemeMode.AmethystLight => CreateAmethystLightPalette(),
+            _ => CreatePureWhitePalette()
         };
     }
 
     internal static ThemeMode NormalizeThemeMode(ThemeMode mode) => mode switch
     {
-        ThemeMode.System => ThemeMode.System,
         ThemeMode.PureWhite => ThemeMode.PureWhite,
         ThemeMode.Light or ThemeMode.PorcelainLight or ThemeMode.AmethystLight => ThemeMode.AmethystLight,
         ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark => ThemeMode.AmethystDark,
-        _ => ThemeMode.System
+        _ => ThemeMode.PureWhite
     };
 
-    internal static ThemeMode ResolveEffectiveThemeMode(ThemeMode mode)
-    {
-        var normalized = NormalizeThemeMode(mode);
-        return normalized == ThemeMode.System ? ResolveSystemTheme() : normalized;
-    }
-
-    private static ThemeMode ResolveSystemTheme()
-    {
-        try
-        {
-            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-            var value = key?.GetValue("AppsUseLightTheme");
-            if (value is int themeValue)
-            {
-                return themeValue == 0 ? ThemeMode.AmethystDark : ThemeMode.AmethystLight;
-            }
-        }
-        catch
-        {
-        }
-
-        return ThemeMode.AmethystLight;
-    }
+    internal static ThemeMode ResolveEffectiveThemeMode(ThemeMode mode) =>
+        NormalizeThemeMode(mode);
 
     private static ThemePalette CreateLightPalette()
     {

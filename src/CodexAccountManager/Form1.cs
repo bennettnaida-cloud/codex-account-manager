@@ -227,10 +227,9 @@ public partial class Form1 : Form
         ["未分类", "已归档", "已置顶"];
     private static readonly (string Label, ThemeMode Mode)[] ThemeOptions =
     [
-        ("紫晶星环", ThemeMode.AmethystDark),
-        ("星梦浅色", ThemeMode.AmethystLight),
         ("简约纯白", ThemeMode.PureWhite),
-        ("跟随系统", ThemeMode.System)
+        ("紫晶星环", ThemeMode.AmethystDark),
+        ("星梦浅色", ThemeMode.AmethystLight)
     ];
     private static readonly TimeSpan QuotaMinimumRefreshInterval = TimeSpan.FromMilliseconds(250);
     // Live logs can append several related records for one turn.  A sub-second visual update is
@@ -879,7 +878,7 @@ public partial class Form1 : Form
         sidebar.Controls.Add(managerAppearanceFooter);
         sidebar.Resize += (_, _) => UpdateSidebarFooterLayout();
         UpdateSidebarFooterLayout();
-        _toolTip.SetToolTip(managerAppearanceLabel, "切换 Account Manager 的内置外观（紫晶星环 / 星梦浅色 / 简约纯白），也可跟随系统。");
+        _toolTip.SetToolTip(managerAppearanceLabel, "切换 Account Manager 的内置外观（简约纯白 / 紫晶星环 / 星梦浅色）。");
         _toolTip.SetToolTip(_currentVersionLabel, $"当前运行版本：{AppUpdateService.DisplayVersion}");
         _toolTip.SetToolTip(_themeModePicker, "选择管理器外观模式，选择后立即保存并应用。");
 
@@ -1669,6 +1668,15 @@ public partial class Form1 : Form
         _contentPanel?.SetTheme(resolvedThemeMode, _palette);
         NativeWindowTheme.Apply(this, isDark);
         NativeWindowTheme.ApplyScrollable(_cardsPanel, isDark);
+        ApplyCardsHostScrollBarTheme(_cardsPanel, resolvedThemeMode);
+        foreach (var cached in _workspaceViewCache.Values)
+        {
+            if (cached.Panel != null && !cached.Panel.IsDisposed)
+            {
+                NativeWindowTheme.ApplyScrollable(cached.Panel, isDark);
+                ApplyCardsHostScrollBarTheme(cached.Panel, resolvedThemeMode);
+            }
+        }
 
         ApplyThemeRecursive(this);
         _proxySidebar?.ApplyPalette(_palette);
@@ -2233,6 +2241,7 @@ public partial class Form1 : Form
         panel.BackColor = _palette.FormBackColor;
         panel.UseBackdropSurface = true;
         panel.Name = "WorkspaceListPanel";
+        ApplyCardsHostScrollBarTheme(panel, ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode));
         if (_cardsViewportHost is { ClientSize: { Width: > 0, Height: > 0 } hostSize })
         {
             panel.Size = hostSize;
@@ -2262,6 +2271,25 @@ public partial class Form1 : Form
             _cardsViewportHost.Controls.Add(panel);
         }
         return panel;
+    }
+
+    private static void ApplyCardsHostScrollBarTheme(BufferedFlowLayoutPanel panel, ThemeMode resolvedThemeMode)
+    {
+        switch (resolvedThemeMode)
+        {
+            case ThemeMode.PureWhite:
+                panel.ScrollTrackColor = Color.FromArgb(245, 246, 247, 249);
+                panel.ScrollThumbColor = Color.FromArgb(215, 188, 194, 204);
+                break;
+            case ThemeMode.AmethystLight:
+                panel.ScrollTrackColor = Color.FromArgb(190, 226, 222, 246);
+                panel.ScrollThumbColor = Color.FromArgb(185, 132, 118, 198);
+                break;
+            default:
+                panel.ScrollTrackColor = Color.FromArgb(200, 14, 13, 22);
+                panel.ScrollThumbColor = Color.FromArgb(180, 164, 152, 210);
+                break;
+        }
     }
 
     private void ChangeWorkspaceView(WorkspaceView view)

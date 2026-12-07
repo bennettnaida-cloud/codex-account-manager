@@ -2555,6 +2555,12 @@ internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel, IBackdropPassth
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool UseBackdropSurface { get; set; }
 
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color? ScrollTrackColor { get; set; }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color? ScrollThumbColor { get; set; }
+
     internal bool IsScrollInProgress => _scrollInProgress;
 
     internal Control? GlideOverlayControl => _glideOverlay;
@@ -3572,8 +3578,14 @@ internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel, IBackdropPassth
         if (sbWidth >= 6 && maxScrollY > 0 && totalHeight > 0)
         {
             var dark = BackColor.GetBrightness() < 0.45F;
+            var trackColor = ScrollTrackColor ?? (dark
+                ? Color.FromArgb(200, 14, 13, 22)
+                : Color.FromArgb(235, 245, 246, 248));
+            var thumbColor = ScrollThumbColor ?? (dark
+                ? Color.FromArgb(180, 164, 152, 210)
+                : Color.FromArgb(210, 188, 194, 204));
             var trackRect = new Rectangle(viewportWidth, 0, sbWidth, Height);
-            using (var trackBrush = new SolidBrush(dark ? Color.FromArgb(200, 14, 13, 22) : Color.FromArgb(190, 226, 222, 246)))
+            using (var trackBrush = new SolidBrush(trackColor))
             {
                 g.FillRectangle(trackBrush, trackRect);
             }
@@ -3588,7 +3600,7 @@ internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel, IBackdropPassth
             var thumbWidth = Math.Max(4F, sbWidth - (inset * 2F));
             var thumbBounds = new RectangleF(viewportWidth + ((sbWidth - thumbWidth) / 2F), thumbTop, thumbWidth, thumbHeight);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using var thumbBrush = new SolidBrush(dark ? Color.FromArgb(180, 164, 152, 210) : Color.FromArgb(185, 132, 118, 198));
+            using var thumbBrush = new SolidBrush(thumbColor);
             g.FillRoundedRectangle(thumbBrush, thumbBounds, thumbWidth / 2F);
         }
     }

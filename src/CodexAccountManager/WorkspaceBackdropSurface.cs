@@ -33,7 +33,7 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
     private Bitmap? _backdropCache;
     private Size _cacheSize;
     private int _cacheDpi;
-    private ThemeMode _resolvedThemeMode = ThemeMode.Light;
+    private ThemeMode _resolvedThemeMode = ThemeMode.PureWhite;
     private int _cachePaletteHash;
     private ThemePalette? _palette;
     private readonly System.Windows.Forms.Timer _meteorAnimationTimer;
