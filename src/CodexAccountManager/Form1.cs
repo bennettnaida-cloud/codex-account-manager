@@ -16329,8 +16329,10 @@ public partial class Form1 : Form
             if (!_formClosed && !IsDisposed)
                 _statusBox.Text = _pendingDesktopLaunchStatus ?? $"{launchTrace.ProgressText}（{launchTrace.ElapsedSeconds}s）";
         };
+        var buttonsLocked = false;
         Cursor = Cursors.WaitCursor;
         SetButtonsEnabled(false);
+        buttonsLocked = true;
         _statusBox.Text = "正在准备启动，检查配置与网关；可点击其他账号改选…";
         _statusBox.Refresh();
         launchProgress.Start();
@@ -16341,6 +16343,16 @@ public partial class Form1 : Form
                 mode,
                 chatGptFeatureAccount,
                 automaticRotation);
+            // Atomic credential projection and Windows activation are now complete.
+            // Restore cursor and UI interactivity immediately while the passive
+            // background observer continues reporting Codex readiness on the status bar.
+            Interlocked.Exchange(ref _accountLaunchInProgress, 0);
+            if (buttonsLocked)
+            {
+                buttonsLocked = false;
+                SetButtonsEnabled(true);
+            }
+            if (!_formClosed && !IsDisposed && _buttonDisableDepth == 0) Cursor = Cursors.Default;
             if (launched && launchTrace.PageObservation is { } observation)
             {
                 // Activation/window creation does not mean the login/main page is ready.
@@ -16386,8 +16398,12 @@ public partial class Form1 : Form
         {
             launchProgress.Stop();
             Interlocked.Exchange(ref _accountLaunchInProgress, 0);
-            SetButtonsEnabled(true);
-            if (!_formClosed && !IsDisposed) Cursor = Cursors.Default;
+            if (buttonsLocked)
+            {
+                buttonsLocked = false;
+                SetButtonsEnabled(true);
+            }
+            if (!_formClosed && !IsDisposed && _buttonDisableDepth == 0) Cursor = Cursors.Default;
         }
     }
 

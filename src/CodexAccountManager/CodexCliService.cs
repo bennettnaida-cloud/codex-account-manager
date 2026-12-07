@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+﻿using System.Buffers;
+using System.Diagnostics;
 using System.ComponentModel;
 using System.Globalization;
 using System.Net;
@@ -165,7 +166,7 @@ public sealed partial class CodexCliService
     private static long _windowsClientLaunchGeneration;
     private static long _officialAccountDisplayGeneration;
     private static readonly SemaphoreSlim OfficialAccountDisplayGate = new(1, 1);
-    private static readonly TimeSpan WindowsClientGracefulShutdownTimeout = TimeSpan.FromSeconds(1.5);
+    private static readonly TimeSpan WindowsClientGracefulShutdownTimeout = TimeSpan.FromSeconds(0.75);
     private static readonly TimeSpan WindowsClientForceShutdownTimeout = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan WindowsClientRuntimeStableDuration = TimeSpan.FromSeconds(3);
     private static bool _sqliteProviderInitialized;
@@ -428,7 +429,9 @@ public sealed partial class CodexCliService
     /// stale sidebar row is removed immediately; the normal post-exit retry remains armed
     /// in case Codex rewrites the cache while it is running.
     /// </summary>
-    public bool TryPruneDeletedDesktopSidebarState(bool allowWhileOfficialClientRunning = false)
+    public bool TryPruneDeletedDesktopSidebarState(
+        bool allowWhileOfficialClientRunning = false,
+        bool includeGlobalState = true)
     {
         if (!allowWhileOfficialClientRunning && IsOfficialWindowsClientRunning())
         {
@@ -445,7 +448,7 @@ public sealed partial class CodexCliService
             // The Electron state file contains ordering and title caches.  Only touch it
             // when there are deletion tombstones; otherwise a normal startup remains a
             // read-only maintenance pass.
-            if (deletedThreadIds.Count > 0)
+            if (includeGlobalState && deletedThreadIds.Count > 0)
             {
                 var statePath = Path.Combine(codexHome, GlobalStateFileName);
                 if (File.Exists(statePath))
@@ -611,7 +614,8 @@ public sealed partial class CodexCliService
             }
 
             var tables = new[] { "local_thread_catalog", "thread_timeline_ledger" }
-                .Where(table => SqliteTableExists(connection, table))
+                .Where(table => SqliteTableExists(connection, table) &&
+                                SqliteTableHasColumn(connection, transaction: null, table, "thread_id"))
                 .ToArray();
             if (tables.Length == 0)
             {
@@ -621,6 +625,34 @@ public sealed partial class CodexCliService
             var parameterNames = deletedThreadIds
                 .Select((_, index) => "$deleted" + index.ToString(CultureInfo.InvariantCulture))
                 .ToArray();
+            var inClause = string.Join(",", parameterNames);
+
+            // Check whether any tombstoned thread actually exists in this catalog before
+            // copying the SQLite database into backups/ and opening a write transaction.
+            var hasMatches = false;
+            foreach (var table in tables)
+            {
+                using var existsCmd = connection.CreateCommand();
+                existsCmd.CommandText =
+                    $"SELECT 1 FROM \"{table}\" WHERE thread_id COLLATE NOCASE IN ({inClause}) LIMIT 1;";
+                var index = 0;
+                foreach (var id in deletedThreadIds)
+                {
+                    existsCmd.Parameters.AddWithValue(parameterNames[index++], id);
+                }
+
+                if (existsCmd.ExecuteScalar() != null)
+                {
+                    hasMatches = true;
+                    break;
+                }
+            }
+
+            if (!hasMatches)
+            {
+                return false;
+            }
+
             backupDirectory ??= CreateBackupDirectory(codexHome);
             BackupSqliteDatabase(
                 databasePath,
@@ -632,16 +664,10 @@ public sealed partial class CodexCliService
                 var changed = false;
                 foreach (var table in tables)
                 {
-                    if (!SqliteTableHasColumn(connection, transaction, table, "thread_id"))
-                    {
-                        continue;
-                    }
-
                     using var command = connection.CreateCommand();
                     command.Transaction = transaction;
                     command.CommandText =
-                        $"DELETE FROM \"{table}\" WHERE thread_id COLLATE NOCASE IN (" +
-                        string.Join(",", parameterNames) + ");";
+                        $"DELETE FROM \"{table}\" WHERE thread_id COLLATE NOCASE IN ({inClause});";
                     var index = 0;
                     foreach (var id in deletedThreadIds)
                     {
@@ -2651,7 +2677,9 @@ public sealed partial class CodexCliService
                     GetDefaultCodexHome(),
                     allowOrdinalRewrite: true,
                     forDesktopLaunch: true);
-                TryPruneDeletedDesktopSidebarState();
+                // NormalizeDesktopSidebarState runs immediately below on .codex-global-state.{json,sqlite};
+                // skip repeating that global-state scan here so we only prune session_index and catalogs once.
+                TryPruneDeletedDesktopSidebarState(includeGlobalState: false);
                 LaunchPhase("launch-history-maintenance-complete", "历史检查完成，正在准备新配置…",
                     $"scanned_files={historyRepair.ScannedFiles}; scanned_bytes={historyRepair.ScannedBytes}; " +
                     $"repaired_records={historyRepair.RepairedRecords}; deferred={historyRepair.WorkDeferred}");
@@ -5195,6 +5223,11 @@ public sealed partial class CodexCliService
         long launchGeneration,
         TimeSpan timeout)
     {
+        if (shutdownTargets.Count == 0 && nativeFastPorts.Count == 0)
+        {
+            return IsCurrentWindowsClientLaunchGeneration(launchGeneration);
+        }
+
         var deadline = DateTime.UtcNow + timeout;
         var stableReleasedSamples = 0;
         while (DateTime.UtcNow < deadline)
@@ -5219,7 +5252,7 @@ public sealed partial class CodexCliService
                 stableReleasedSamples = 0;
             }
 
-            Thread.Sleep(200);
+            Thread.Sleep(50);
         }
 
         return false;
@@ -5254,7 +5287,7 @@ public sealed partial class CodexCliService
                 stableQuiescentSamples = 0;
             }
 
-            Thread.Sleep(100);
+            Thread.Sleep(50);
         }
 
         return false;
@@ -5275,7 +5308,9 @@ public sealed partial class CodexCliService
         Process[] processes;
         try
         {
-            processes = Process.GetProcesses();
+            processes = Process.GetProcessesByName("ChatGPT")
+                .Concat(Process.GetProcessesByName("Codex"))
+                .ToArray();
         }
         catch
         {
@@ -7292,17 +7327,41 @@ public sealed partial class CodexCliService
 
     private static void WriteWindowsClientLaunchDiagnostic(string eventName, string detail)
     {
+        WriteWindowsClientLaunchDiagnosticBatch([(eventName, detail)]);
+    }
+
+    private static void WriteWindowsClientLaunchDiagnosticBatch(
+        IReadOnlyList<(string EventName, string Detail)> entries)
+    {
+        if (entries.Count == 0)
+        {
+            return;
+        }
+
         try
         {
-            var safeEventName = Regex.Replace(eventName ?? "launch", "[^A-Za-z0-9_.-]", "_");
-            var safeDetail = MaskSensitive(detail ?? "")
-                .Replace("\r", " ", StringComparison.Ordinal)
-                .Replace("\n", " ", StringComparison.Ordinal);
-            if (CurrentLaunch.Value is { } trace)
-                safeDetail = $"launch_id={trace.Id}; elapsed_ms={trace.ElapsedMilliseconds}; " + safeDetail;
-            if (safeDetail.Length > 4000)
+            var sb = new StringBuilder(entries.Count * 160);
+            var timestamp = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+            var trace = CurrentLaunch.Value;
+            foreach (var (eventName, detail) in entries)
             {
-                safeDetail = safeDetail[..4000] + "…";
+                var safeEventName = Regex.Replace(eventName ?? "launch", "[^A-Za-z0-9_.-]", "_");
+                var safeDetail = MaskSensitive(detail ?? "")
+                    .Replace("\r", " ", StringComparison.Ordinal)
+                    .Replace("\n", " ", StringComparison.Ordinal);
+                if (trace != null)
+                    safeDetail = $"launch_id={trace.Id}; elapsed_ms={trace.ElapsedMilliseconds}; " + safeDetail;
+                if (safeDetail.Length > 4000)
+                {
+                    safeDetail = safeDetail[..4000] + "…";
+                }
+
+                sb.Append(timestamp)
+                    .Append('\t')
+                    .Append(safeEventName)
+                    .Append('\t')
+                    .Append(safeDetail)
+                    .Append(Environment.NewLine);
             }
 
             lock (WindowsClientLaunchDiagnosticLock)
@@ -7310,7 +7369,7 @@ public sealed partial class CodexCliService
                 Directory.CreateDirectory(WindowsClientDiagnosticsDirectory());
                 File.AppendAllText(
                     WindowsClientLaunchDiagnosticPath(),
-                    $"{DateTime.UtcNow:O}\t{safeEventName}\t{safeDetail}{Environment.NewLine}",
+                    sb.ToString(),
                     new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             }
         }
@@ -7331,6 +7390,10 @@ public sealed partial class CodexCliService
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
     }
 
+    private static readonly object WindowsClientPathCacheLock = new();
+    private static string? _cachedWindowsClientPath;
+    private static DateTime _cachedWindowsClientPathUtc;
+
     public static string? ResolveCodexWindowsClientPath()
     {
         var overridePath = Environment.GetEnvironmentVariable("CODEX_WINDOWS_CLIENT_PATH");
@@ -7338,6 +7401,33 @@ public sealed partial class CodexCliService
         {
             return overridePath;
         }
+
+        var nowUtc = DateTime.UtcNow;
+        lock (WindowsClientPathCacheLock)
+        {
+            if (!string.IsNullOrWhiteSpace(_cachedWindowsClientPath) &&
+                nowUtc - _cachedWindowsClientPathUtc < TimeSpan.FromSeconds(10) &&
+                File.Exists(_cachedWindowsClientPath))
+            {
+                return _cachedWindowsClientPath;
+            }
+        }
+
+        var resolved = ResolveCodexWindowsClientPathCore();
+        if (!string.IsNullOrWhiteSpace(resolved))
+        {
+            lock (WindowsClientPathCacheLock)
+            {
+                _cachedWindowsClientPath = resolved;
+                _cachedWindowsClientPathUtc = nowUtc;
+            }
+        }
+
+        return resolved;
+    }
+
+    private static string? ResolveCodexWindowsClientPathCore()
+    {
 
         var registeredCandidates = new List<string>();
         try
@@ -7527,6 +7617,40 @@ public sealed partial class CodexCliService
     private static string? _lastSanitizedPluginsRoot;
     private static int _lastSanitizedPluginCount = -1;
     private static long _lastSanitizedPluginMaxTicks = -1;
+    private sealed record CuratedPluginSanitizeCacheStamp(string PluginsRoot, int Count, long MaxTicks);
+
+    private static string CuratedPluginSanitizeCachePath() =>
+        Path.Combine(new AccountStore().RootPath, ".cache", "curated-plugin-sanitize-cache.json");
+
+    private static List<string> EnumerateCuratedPluginManifestPaths(string pluginsRoot)
+    {
+        // Curated Codex plugins live at <pluginsRoot>\<plugin>\.codex-plugin\plugin.json (or
+        // <pluginsRoot>\<plugin>\plugin.json). Avoid SearchOption.AllDirectories over thousands
+        // of unrelated asset/skill/reference files, which can add 2.5-3.0s to every cold launch.
+        var manifestPaths = new List<string>(64);
+        var rootManifest = Path.Combine(pluginsRoot, "plugin.json");
+        if (File.Exists(rootManifest))
+        {
+            manifestPaths.Add(rootManifest);
+        }
+
+        foreach (var pluginDir in Directory.EnumerateDirectories(pluginsRoot))
+        {
+            var nestedManifest = Path.Combine(pluginDir, ".codex-plugin", "plugin.json");
+            if (File.Exists(nestedManifest))
+            {
+                manifestPaths.Add(nestedManifest);
+            }
+
+            var directManifest = Path.Combine(pluginDir, "plugin.json");
+            if (File.Exists(directManifest))
+            {
+                manifestPaths.Add(directManifest);
+            }
+        }
+
+        return manifestPaths;
+    }
 
     private static void SanitizeCuratedPluginManifests(string codexHome)
     {
@@ -7536,10 +7660,7 @@ public sealed partial class CodexCliService
             return;
         }
 
-        var manifestPaths = Directory.EnumerateFiles(
-            pluginsRoot,
-            "plugin.json",
-            SearchOption.AllDirectories).ToList();
+        var manifestPaths = EnumerateCuratedPluginManifestPaths(pluginsRoot);
         long maxWriteTicks = 0;
         foreach (var path in manifestPaths)
         {
@@ -7548,6 +7669,29 @@ public sealed partial class CodexCliService
         }
         lock (CuratedPluginSanitizeCacheLock)
         {
+            if (_lastSanitizedPluginsRoot == null)
+            {
+                try
+                {
+                    var cachePath = CuratedPluginSanitizeCachePath();
+                    if (File.Exists(cachePath))
+                    {
+                        var stamp = JsonSerializer.Deserialize<CuratedPluginSanitizeCacheStamp>(
+                            AtomicFilePersistence.ReadAllTextWithRetry(cachePath));
+                        if (stamp != null && !string.IsNullOrWhiteSpace(stamp.PluginsRoot))
+                        {
+                            _lastSanitizedPluginsRoot = stamp.PluginsRoot;
+                            _lastSanitizedPluginCount = stamp.Count;
+                            _lastSanitizedPluginMaxTicks = stamp.MaxTicks;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Cache stamp is best-effort only.
+                }
+            }
+
             if (string.Equals(_lastSanitizedPluginsRoot, pluginsRoot, StringComparison.OrdinalIgnoreCase) &&
                 _lastSanitizedPluginCount == manifestPaths.Count &&
                 _lastSanitizedPluginMaxTicks == maxWriteTicks)
@@ -7614,6 +7758,21 @@ public sealed partial class CodexCliService
             _lastSanitizedPluginsRoot = pluginsRoot;
             _lastSanitizedPluginCount = manifestPaths.Count;
             _lastSanitizedPluginMaxTicks = maxWriteTicks;
+            try
+            {
+                var cachePath = CuratedPluginSanitizeCachePath();
+                Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!);
+                AtomicFilePersistence.WriteAllText(
+                    cachePath,
+                    JsonSerializer.Serialize(new CuratedPluginSanitizeCacheStamp(
+                        pluginsRoot,
+                        manifestPaths.Count,
+                        maxWriteTicks)));
+            }
+            catch
+            {
+                // Persisted cache stamp is best-effort only.
+            }
         }
     }
 
@@ -8125,7 +8284,8 @@ public sealed partial class CodexCliService
             }
         }
 
-        if (deletedThreadIds is { Count: > 0 })
+        if (deletedThreadIds is { Count: > 0 } &&
+            ContainsAnyDeletedThreadId(current, deletedThreadIds))
         {
             PruneDeletedDesktopThreadReferences(root, deletedThreadIds);
         }
@@ -8250,16 +8410,18 @@ public sealed partial class CodexCliService
 
             if (deletedThreadIds.Count > 0)
             {
+                var deletedSearch = BuildDeletedThreadSearchValues(deletedThreadIds);
+                if (deletedSearch != null)
                 foreach (var ((scope, key), rawValue) in existingValues)
                 {
-                    if (ContainsDeletedThreadId(key, deletedThreadIds))
+                    if (key.AsSpan().ContainsAny(deletedSearch))
                     {
                         deletes.Add((scope, key));
                         upserts.Remove((scope, key));
                         continue;
                     }
 
-                    if (!ContainsDeletedThreadId(rawValue, deletedThreadIds))
+                    if (!rawValue.AsSpan().ContainsAny(deletedSearch))
                     {
                         continue;
                     }
@@ -8269,7 +8431,7 @@ public sealed partial class CodexCliService
                         var node = JsonNode.Parse(rawValue);
                         if (node is JsonValue val &&
                             val.TryGetValue<string>(out var scalar) &&
-                            ContainsDeletedThreadId(scalar, deletedThreadIds))
+                            scalar.AsSpan().ContainsAny(deletedSearch))
                         {
                             deletes.Add((scope, key));
                             upserts.Remove((scope, key));
@@ -8524,6 +8686,28 @@ public sealed partial class CodexCliService
                 }
                 break;
         }
+    }
+
+    private static SearchValues<string>? BuildDeletedThreadSearchValues(
+        IReadOnlySet<string> deletedThreadIds)
+    {
+        var needles = deletedThreadIds.Where(id => !string.IsNullOrWhiteSpace(id)).ToArray();
+        return needles.Length == 0
+            ? null
+            : SearchValues.Create(needles, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool ContainsAnyDeletedThreadId(
+        string? text,
+        IReadOnlySet<string> deletedThreadIds)
+    {
+        if (string.IsNullOrWhiteSpace(text) || deletedThreadIds.Count == 0)
+        {
+            return false;
+        }
+
+        var search = BuildDeletedThreadSearchValues(deletedThreadIds);
+        return search != null && text.AsSpan().ContainsAny(search);
     }
 
     private static bool ContainsDeletedThreadId(
@@ -9403,7 +9587,8 @@ public sealed partial class CodexCliService
         CancellationToken cancellationToken = default,
         bool validateConfiguredModel = true,
         bool requireRemoteCatalog = false,
-        bool allowFreshCache = false)
+        bool allowFreshCache = false,
+        bool allowStaleBackgroundRefresh = false)
     {
         var modelError = GetCompatibleApiModelIdValidationError(account.ApiModel);
         if (modelError != null)
@@ -9464,6 +9649,13 @@ public sealed partial class CodexCliService
             HasFreshVerifiedCompatibleModelCatalog(account, catalogIdentity, TimeSpan.FromMinutes(15)))
         {
             WriteWindowsClientLaunchDiagnostic("launch-model-discovery-cache-hit", "kind=compatible-api");
+            return;
+        }
+        if (allowStaleBackgroundRefresh &&
+            HasFreshVerifiedCompatibleModelCatalog(account, catalogIdentity, TimeSpan.FromDays(30)))
+        {
+            WriteWindowsClientLaunchDiagnostic("launch-model-discovery-stale-background-refresh", "kind=compatible-api");
+            QueueBackgroundCompatibleModelRefresh(account);
             return;
         }
 
@@ -9618,6 +9810,48 @@ public sealed partial class CodexCliService
                 account,
                 $"模型 ID“{configuredModel}”不在接口 /models 返回的列表中。请在“编辑 API”里改成准确的模型 ID。{suggestionText}");
         }
+    }
+
+    private static void QueueBackgroundCompatibleModelRefresh(AccountRecord account)
+    {
+        if (string.IsNullOrWhiteSpace(account.CodexHome))
+        {
+            return;
+        }
+
+        var key = "api|" + Path.GetFullPath(account.CodexHome);
+        if (!BackgroundModelRefreshInFlight.TryAdd(key, 0))
+        {
+            return;
+        }
+
+        var snapshot = account;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                await EnsureCompatibleApiLaunchPreflightAsync(
+                    snapshot,
+                    cts.Token,
+                    validateConfiguredModel: false,
+                    requireRemoteCatalog: true,
+                    allowFreshCache: false,
+                    allowStaleBackgroundRefresh: false);
+                new CodexCliService().SyncCompatibleModelCatalogs();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+            {
+                ManagerLifecycleDiagnostics.WriteException(
+                    "background-launch-model-refresh-skipped",
+                    ex,
+                    "kind=compatible-api");
+            }
+            finally
+            {
+                BackgroundModelRefreshInFlight.TryRemove(key, out _);
+            }
+        });
     }
 
     private static async Task<HttpResponseMessage> SendCompatibleMetadataWithRetryAsync(
@@ -13412,7 +13646,9 @@ public sealed partial class CodexCliService
             Environment.ProcessId);
 
         var snapshots = new List<WindowsClientProcessSnapshot>();
-        foreach (var process in Process.GetProcesses())
+        var candidateProcesses = Process.GetProcessesByName("ChatGPT")
+            .Concat(Process.GetProcessesByName("Codex"));
+        foreach (var process in candidateProcesses)
         {
             using (process)
             {
@@ -13430,12 +13666,17 @@ public sealed partial class CodexCliService
 
                     // A PID without an immutable start-time identity is unsafe to terminate
                     // later because Windows may recycle it for an unrelated/new Codex process.
+                    var priority = process.MainWindowHandle != IntPtr.Zero
+                        ? 0
+                        : processName.Equals("ChatGPT", StringComparison.OrdinalIgnoreCase)
+                            ? 1
+                            : 2;
                     snapshots.Add(new WindowsClientProcessSnapshot(
                         process.Id,
                         process.StartTime.ToUniversalTime().Ticks,
                         processName,
                         executablePath,
-                        GetShutdownPriority(process, packageRoot),
+                        priority,
                         parentProcessIds.TryGetValue(process.Id, out var parentProcessId)
                             ? parentProcessId
                             : 0));
@@ -13603,6 +13844,7 @@ public sealed partial class CodexCliService
         var protectedProcessIds = SelectProtectedWindowsClientShutdownProcessIds(
             CaptureProcessParentIds(),
             Environment.ProcessId);
+        var shutdownDiagnosticBatch = new List<(string EventName, string Detail)>(shutdownTargets.Count + 1);
         foreach (var target in shutdownTargets)
         {
             if (protectedProcessIds.Contains(target.ProcessId))
@@ -13614,10 +13856,10 @@ public sealed partial class CodexCliService
             if (TryOpenWindowsClientSnapshot(target, packageRoot, out var process))
             {
                 processes.Add(process!);
-                WriteWindowsClientLaunchDiagnostic(
+                shutdownDiagnosticBatch.Add((
                     "windows-client-exact-shutdown-target-verified",
                     $"pid={target.ProcessId}; name={target.ProcessName}; " +
-                    $"start_ticks={target.StartTimeUtcTicks}; priority={target.ShutdownPriority}");
+                    $"start_ticks={target.StartTimeUtcTicks}; priority={target.ShutdownPriority}"));
             }
             else
             {
@@ -13625,11 +13867,12 @@ public sealed partial class CodexCliService
             }
         }
 
-        WriteWindowsClientLaunchDiagnostic(
+        shutdownDiagnosticBatch.Add((
             "windows-client-exact-shutdown-plan",
             $"requested_count={shutdownTargets.Count}; verified_count={processes.Count}; " +
             $"rejected_count={rejectedTargetCount}; manager_pid_excluded={processes.All(process => process.Id != Environment.ProcessId)}; " +
-            "force_kill_scope=single-process");
+            "force_kill_scope=single-process"));
+        WriteWindowsClientLaunchDiagnosticBatch(shutdownDiagnosticBatch);
 
         try
         {
@@ -13696,7 +13939,7 @@ public sealed partial class CodexCliService
         }
 
         // Give the MSIX package a short hand-off window before activating the replacement.
-        Thread.Sleep(100);
+        Thread.Sleep(50);
     }
 
     private static bool TryOpenWindowsClientSnapshot(

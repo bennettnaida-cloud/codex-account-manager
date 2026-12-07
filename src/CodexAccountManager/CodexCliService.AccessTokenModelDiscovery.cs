@@ -14,11 +14,16 @@ public sealed partial class CodexCliService
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> AccessTokenDiscoveryGates =
         new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, string> ModelDiscoveryCliVersions = new();
+    private static readonly ConcurrentDictionary<string, byte> BackgroundModelRefreshInFlight =
+        new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object CliVersionDiskCacheLock = new();
     private sealed record AccessTokenCatalogReceipt(string CredentialIdentity, string CatalogHash,
         DateTimeOffset FetchedAtUtc, string ClientVersion);
+    private sealed record CliVersionDiskCacheEntry(string Key, string Version);
 
     private static async Task<bool> RefreshAccessTokenModelCatalogAsync(AccountRecord account,
-        CancellationToken cancellationToken, bool requireConfiguredModel, bool forceRemoteRefresh)
+        CancellationToken cancellationToken, bool requireConfiguredModel, bool forceRemoteRefresh,
+        bool allowStaleBackgroundRefresh = false)
     {
         var gate = AccessTokenDiscoveryGates.GetOrAdd(Path.GetFullPath(account.CodexHome), _ => new(1, 1));
         await gate.WaitAsync(cancellationToken);
@@ -61,15 +66,66 @@ public sealed partial class CodexCliService
                     }
                     catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                     { throw new TimeoutException("AT 在线模型查询超时；已保留上一份目录，未改动账号或默认模型。"); }
-                }, cancellationToken, version);
+                }, cancellationToken, version,
+                allowStaleBackgroundRefresh,
+                allowStaleBackgroundRefresh ? () => QueueBackgroundAccessTokenModelRefresh(account) : null);
         }
         finally { gate.Release(); }
+    }
+
+    private static void QueueBackgroundAccessTokenModelRefresh(AccountRecord account)
+    {
+        if (string.IsNullOrWhiteSpace(account.CodexHome))
+        {
+            return;
+        }
+
+        var key = "at|" + Path.GetFullPath(account.CodexHome);
+        if (!BackgroundModelRefreshInFlight.TryAdd(key, 0))
+        {
+            return;
+        }
+
+        var snapshot = account;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                await RefreshAccessTokenModelCatalogAsync(
+                    snapshot,
+                    cts.Token,
+                    requireConfiguredModel: false,
+                    forceRemoteRefresh: false,
+                    allowStaleBackgroundRefresh: false);
+                if (snapshot.IsOfficialOAuth)
+                {
+                    new CodexCliService().EnsureOfficialOAuthAccountConfig(snapshot);
+                }
+                else
+                {
+                    new CodexCliService().SyncAccessTokenModelCatalogs();
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+            {
+                ManagerLifecycleDiagnostics.WriteException(
+                    "background-launch-model-refresh-skipped",
+                    ex,
+                    $"kind={(snapshot.IsOfficialOAuth ? "official-oauth" : "access-token")}");
+            }
+            finally
+            {
+                BackgroundModelRefreshInFlight.TryRemove(key, out _);
+            }
+        });
     }
 
     private static async Task<bool> RefreshAccessTokenCatalogCoreAsync(AccountRecord account, string identity,
         bool requireConfiguredModel, bool forceRemoteRefresh, Func<bool> isCurrent,
         Func<CancellationToken, Task<(JsonArray Models, string Version)>> fetch, CancellationToken cancellationToken,
-        string? expectedClientVersion = null)
+        string? expectedClientVersion = null, bool allowStaleBackgroundRefresh = false,
+        Action? scheduleBackgroundRefresh = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!isCurrent()) throw new InvalidOperationException("AT 账号或凭据已变化；未发送模型查询。");
@@ -87,8 +143,37 @@ public sealed partial class CodexCliService
             (expectedClientVersion == null || expectedClientVersion == cachedVersion) &&
             DateTimeOffset.UtcNow - fetchedAt < TimeSpan.FromMinutes(15) && isCurrent())
         {
+            WriteWindowsClientLaunchDiagnostic(
+                "launch-model-discovery-cache-hit",
+                account.IsOfficialOAuth ? "kind=official-oauth" : "kind=access-token");
             ReportDefaultMismatch(cached!);
             return false;
+        }
+        if (allowStaleBackgroundRefresh && !forceRemoteRefresh && isCurrent())
+        {
+            if (usable)
+            {
+                // Stale-while-revalidate for interactive desktop launch: launch immediately with
+                // this exact credential's cryptographically verified catalog and refresh in the
+                // background instead of blocking Codex activation on a remote HTTP round-trip.
+                WriteWindowsClientLaunchDiagnostic(
+                    "launch-model-discovery-stale-background-refresh",
+                    account.IsOfficialOAuth ? "kind=official-oauth" : "kind=access-token");
+                ReportDefaultMismatch(cached!);
+                scheduleBackgroundRefresh?.Invoke();
+                return false;
+            }
+            if (account.IsOfficialOAuth && !requireConfiguredModel)
+            {
+                // Official OAuth desktop sessions natively fetch their own model list from OpenAI.
+                // After an OAuth token rotation invalidates auth.json's SHA-256 receipt, refresh
+                // the manager-owned catalog asynchronously rather than blocking launch for 8-20s.
+                WriteWindowsClientLaunchDiagnostic(
+                    "launch-model-discovery-oauth-background-refresh",
+                    "kind=official-oauth; verified_cache=absent");
+                scheduleBackgroundRefresh?.Invoke();
+                return false;
+            }
         }
 
         (JsonArray Models, string Version) remote;
@@ -216,8 +301,13 @@ public sealed partial class CodexCliService
     {
         var command = ResolveCodexCliCommand();
         if (string.IsNullOrWhiteSpace(command)) throw new InvalidOperationException("找不到 Codex CLI，无法确定在线模型查询的客户端版本。");
-        var key = command + "|" + File.GetLastWriteTimeUtc(command).Ticks;
+        var fileInfo = new FileInfo(command);
+        var key = command + "|" + fileInfo.LastWriteTimeUtc.Ticks + "|" + fileInfo.Length;
         if (ModelDiscoveryCliVersions.TryGetValue(key, out var cached)) return cached;
+        if (TryReadPersistedCliVersion(key, out var persisted))
+        {
+            return ModelDiscoveryCliVersions[key] = persisted;
+        }
         // --version loads neither the live account config nor a model catalog.
         using var process = new Process { StartInfo = new ProcessStartInfo(command, "--version")
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true } };
@@ -232,11 +322,63 @@ public sealed partial class CodexCliService
             var match = Regex.Match(text.Trim(), @"^codex-cli\s+(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)$");
             if (process.ExitCode != 0 || !match.Success)
                 throw new InvalidDataException("无法读取 Codex CLI 版本；未更新模型目录。");
-            return ModelDiscoveryCliVersions[key] = match.Groups[1].Value;
+            var version = match.Groups[1].Value;
+            ModelDiscoveryCliVersions[key] = version;
+            TryWritePersistedCliVersion(key, version);
+            return version;
         }
         finally
         {
             if (!process.HasExited) { try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } }
+        }
+    }
+
+    private static string CliVersionDiskCachePath() =>
+        Path.Combine(new AccountStore().RootPath, ".cache", "cli-version-cache.json");
+
+    private static bool TryReadPersistedCliVersion(string expectedKey, out string version)
+    {
+        version = "";
+        try
+        {
+            var path = CliVersionDiskCachePath();
+            if (!File.Exists(path)) return false;
+            CliVersionDiskCacheEntry? entry;
+            lock (CliVersionDiskCacheLock)
+            {
+                entry = JsonSerializer.Deserialize<CliVersionDiskCacheEntry>(
+                    AtomicFilePersistence.ReadAllTextWithRetry(path));
+            }
+            if (entry != null &&
+                string.Equals(entry.Key, expectedKey, StringComparison.Ordinal) &&
+                !string.IsNullOrWhiteSpace(entry.Version) &&
+                Regex.IsMatch(entry.Version, @"^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$"))
+            {
+                version = entry.Version;
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        {
+        }
+        return false;
+    }
+
+    private static void TryWritePersistedCliVersion(string key, string version)
+    {
+        try
+        {
+            var path = CliVersionDiskCachePath();
+            lock (CliVersionDiskCacheLock)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                AtomicFilePersistence.WriteAllText(
+                    path,
+                    JsonSerializer.Serialize(new CliVersionDiskCacheEntry(key, version)));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
         }
     }
 }

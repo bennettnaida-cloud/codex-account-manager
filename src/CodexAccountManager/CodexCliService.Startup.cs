@@ -358,18 +358,20 @@ public sealed partial class CodexCliService
                         trace?.FinishPageObservation("Codex 启动进程已退出，请查看启动诊断。");
                         return;
                     }
-                    if (state == StartupProcessState.Alive)
+                    if (state == StartupProcessState.Alive && !visibleRecorded)
                     {
                         using var process = Process.GetProcessById(identity.ProcessId);
-                        if (!visibleRecorded && process.MainWindowHandle != IntPtr.Zero &&
-                            IsWindowVisible(process.MainWindowHandle))
+                        var isVisible = (process.MainWindowHandle != IntPtr.Zero &&
+                                         IsWindowVisible(process.MainWindowHandle)) ||
+                                        FindOfficialMainWindow(identity)?.Visible == true;
+                        if (isVisible)
                         {
                             visibleRecorded = true;
                             LaunchPhase("official-first-window-visible", "Codex 窗口已出现，正在初始化…",
                                 $"pid={identity.ProcessId}; start_ticks={identity.StartTimeUtcTicks}");
                         }
                     }
-                    var logState = probe.Poll();
+                    var logState = probe.Poll(primaryWindowObservedVisible: visibleRecorded);
                     var observation = EvaluateStartupObservation(state, logState, probe.IsAvailable);
                     if (observation == StartupObservation.Ready)
                     {
@@ -394,7 +396,7 @@ public sealed partial class CodexCliService
                         LaunchPhase("official-runtime-observed", "Codex 窗口和后台进程已运行…",
                             $"pid={identity.ProcessId}; log_probe_available={probe.IsAvailable}; interactive=not-yet-verified");
                     }
-                    Thread.Sleep(200); // Sampling, not a mandatory startup delay.
+                    Thread.Sleep(100); // Sampling, not a mandatory startup delay.
                 }
                 if (trace?.Cancellation.IsCancellationRequested != true && IsCurrentWindowsClientLaunchGeneration(generation))
                     LaunchPhase("official-readiness-observation-ended", "Codex 已启动，页面就绪尚未确认",
@@ -765,13 +767,14 @@ public sealed partial class CodexCliService
                     acceptedByUnchangedKillClassifier = IsCodexWindowsClientProcess(child, root) });
             }
         }
+        var window = FindOfficialMainWindow(identity);
         // Explicit diagnostic replay, never used by a live startup readiness decision.
         var replay = new OfficialCodexLogProbe(ResolveOfficialCodexLogDirectory() ?? "",
             main.StartTime.ToUniversalTime().AddSeconds(-2),
             new Dictionary<string, OfficialCodexLogFileSnapshot>(), true,
             processId, identity.StartTimeUtcTicks, OfficialCodexLogReadinessStage.InitialLaunch);
-        var replayedReadiness = replay.Poll();
-        var window = FindOfficialMainWindow(identity);
+        var replayedReadiness = replay.Poll(
+            primaryWindowObservedVisible: window != null && (window.Visible || window.Minimized));
         return new { pid = processId, startTimeUtc = main.StartTime.ToUniversalTime(),
             processState = ObserveStartupIdentity(identity).ToString(),
             runtimeHealthy = IsWindowsClientRuntimeHealthySince(main.StartTime.ToUniversalTime().AddSeconds(-2), identity),

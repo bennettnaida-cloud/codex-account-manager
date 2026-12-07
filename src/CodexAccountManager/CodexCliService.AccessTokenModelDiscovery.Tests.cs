@@ -97,6 +97,22 @@ public sealed partial class CodexCliService
 
             var stale = JsonSerializer.Deserialize<AccessTokenCatalogReceipt>(receipt)! with { FetchedAtUtc = DateTimeOffset.UtcNow.AddHours(-1) };
             File.WriteAllText(path + ".refresh.json", JsonSerializer.Serialize(stale));
+            var staleSwrBefore = requests;
+            var scheduledBg = 0;
+            Check(!await RefreshAccessTokenCatalogCoreAsync(account, "fixture-identity", false, false, () => current,
+                async token => (await FetchAccessTokenRemoteModelsAsync(client, "at-fixture-not-a-real-token", "0.154.0", token), "0.154.0"),
+                CancellationToken.None, "0.163.0", allowStaleBackgroundRefresh: true,
+                scheduleBackgroundRefresh: () => scheduledBg++) &&
+                requests == staleSwrBefore && scheduledBg == 1,
+                "interactive stale-while-revalidate must reuse verified cache immediately and schedule background refresh");
+            var oauthAccount = new AccountRecord { AuthKind = AccountAuthKind.OfficialOAuth, CodexHome = directory };
+            var oauthBg = 0;
+            Check(!await RefreshAccessTokenCatalogCoreAsync(oauthAccount, "rotated-oauth-identity", false, false, () => true,
+                async token => (await FetchAccessTokenRemoteModelsAsync(client, "at-fixture-not-a-real-token", "0.154.0", token), "0.163.0"),
+                CancellationToken.None, "0.163.0", allowStaleBackgroundRefresh: true,
+                scheduleBackgroundRefresh: () => oauthBg++) &&
+                requests == staleSwrBefore && oauthBg == 1,
+                "interactive official OAuth launch without verified cache must defer remote discovery to background");
             mode = "503";
             Check(!await Refresh(false, true), "offline startup may reuse the same credential's verified last-good catalog");
             mode = "401";

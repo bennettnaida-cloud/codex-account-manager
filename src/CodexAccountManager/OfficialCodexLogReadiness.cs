@@ -338,7 +338,7 @@ internal sealed class OfficialCodexLogProbe
     internal DateTimeOffset? RoutesMountedAtUtc { get; private set; }
     internal DateTimeOffset? AppServerConnectedAtUtc { get; private set; }
 
-    internal OfficialCodexLogReadinessState Poll()
+    internal OfficialCodexLogReadinessState Poll(bool primaryWindowObservedVisible = false)
     {
         ReadyAtUtc = RoutesMountedAtUtc = AppServerConnectedAtUtc = null;
         if (!IsAvailable ||
@@ -360,7 +360,8 @@ internal sealed class OfficialCodexLogProbe
                 var state = ScanCompleteIncrementLines(
                     candidate.Path,
                     candidate.Offset,
-                    readiness);
+                    readiness,
+                    primaryWindowObservedVisible);
                 if (state == OfficialCodexLogReadinessState.PersistedAtomSyncFailed)
                 {
                     return state;
@@ -389,21 +390,77 @@ internal sealed class OfficialCodexLogProbe
             return matches;
         }
 
-        foreach (var path in Directory.EnumerateFiles(
-                     root,
-                     "codex-desktop-*.log",
-                     SearchOption.AllDirectories))
+        void Collect(string directory, SearchOption option)
         {
-            if (clock.Elapsed >= TimeSpan.FromSeconds(1) || inspected++ >= 4096)
-                throw new IOException("Optional Codex log enumeration exceeded its work budget.");
-            if (T0LogFileNamePattern.IsMatch(Path.GetFileName(path)))
+            if (!Directory.Exists(directory))
             {
-                matches.Add(Path.GetFullPath(path));
+                return;
+            }
+
+            foreach (var path in Directory.EnumerateFiles(
+                         directory,
+                         "codex-desktop-*.log",
+                         option))
+            {
+                if (clock.Elapsed >= TimeSpan.FromSeconds(1) || inspected++ >= 4096)
+                    throw new IOException("Optional Codex log enumeration exceeded its work budget.");
+                if (T0LogFileNamePattern.IsMatch(Path.GetFileName(path)))
+                {
+                    matches.Add(Path.GetFullPath(path));
+                }
+            }
+        }
+
+        // Flat logs directly under root (including validation fixtures) are always scanned.
+        Collect(root, SearchOption.TopDirectoryOnly);
+
+        var hasYearPartition = false;
+        foreach (var subdir in Directory.EnumerateDirectories(root))
+        {
+            var name = Path.GetFileName(subdir);
+            if (IsFourDigitYearFolder(name))
+            {
+                hasYearPartition = true;
+                continue;
+            }
+
+            Collect(subdir, SearchOption.AllDirectories);
+        }
+
+        if (hasYearPartition)
+        {
+            // Codex Desktop partitions logs into Logs\YYYY\MM\DD\. A process launched now
+            // only writes into today's (or adjacent UTC/local rollover) date folder; scanning
+            // months of historical folders synchronously before activation wastes hundreds of ms.
+            var recentDateDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var anchors = new[] { DateTimeOffset.UtcNow, DateTimeOffset.Now };
+            foreach (var anchor in anchors)
+            {
+                for (var delta = -1; delta <= 1; delta++)
+                {
+                    var day = anchor.AddDays(delta);
+                    var dir = Path.Combine(
+                        root,
+                        day.Year.ToString("D4", CultureInfo.InvariantCulture),
+                        day.Month.ToString("D2", CultureInfo.InvariantCulture),
+                        day.Day.ToString("D2", CultureInfo.InvariantCulture));
+                    if (recentDateDirs.Add(dir))
+                    {
+                        Collect(dir, SearchOption.TopDirectoryOnly);
+                    }
+                }
             }
         }
 
         return matches;
     }
+
+    private static bool IsFourDigitYearFolder(string name) =>
+        name.Length == 4 &&
+        name[0] is >= '0' and <= '9' &&
+        name[1] is >= '0' and <= '9' &&
+        name[2] is >= '0' and <= '9' &&
+        name[3] is >= '0' and <= '9';
 
     private bool TryEnumerateCurrentIncrementFiles(out List<IncrementFile> candidates)
     {
@@ -484,7 +541,8 @@ internal sealed class OfficialCodexLogProbe
     private OfficialCodexLogReadinessState ScanCompleteIncrementLines(
         string path,
         long offset,
-        ReadinessAccumulator readiness)
+        ReadinessAccumulator readiness,
+        bool primaryWindowObservedVisible)
     {
         try
         {
@@ -556,6 +614,7 @@ internal sealed class OfficialCodexLogProbe
                                 line,
                                 out var connectedAt,
                                 out var connectionId,
+                                out var primaryWindowVisible,
                                 out var freshAndValid);
                             if (appServerMatch)
                             {
@@ -574,6 +633,11 @@ internal sealed class OfficialCodexLogProbe
                                         readiness.PrimaryRoutesMountedAt = null;
                                         readiness.AppServerConnectedAt = connectedAt;
                                         readiness.AppServerConnectionId = connectionId;
+                                        readiness.AppServerPrimaryVisible = primaryWindowVisible;
+                                    }
+                                    else if (primaryWindowVisible)
+                                    {
+                                        readiness.AppServerPrimaryVisible = true;
                                     }
                                 }
                                 else
@@ -582,6 +646,7 @@ internal sealed class OfficialCodexLogProbe
                                     readiness.PrimaryRoutesMountedAt = null;
                                     readiness.AppServerConnectedAt = null;
                                     readiness.AppServerConnectionId = null;
+                                    readiness.AppServerPrimaryVisible = false;
                                 }
                                 ResetLineBuffer(lineBytes, ref lineOverflowed);
                                 segmentStart = index + 1;
@@ -603,11 +668,15 @@ internal sealed class OfficialCodexLogProbe
                                 // final state must describe the newest relevant generation.
                                 readiness.ObservedReady = false;
                             }
-                            if (isPrimary &&
-                                IsFreshTimestamp(routesMounted, out var routesAt) &&
+                            var routeVisible =
                                 routesMounted.Groups["visible"].Value.Equals(
                                     "true",
-                                    StringComparison.Ordinal) &&
+                                    StringComparison.Ordinal) ||
+                                primaryWindowObservedVisible ||
+                                readiness.AppServerPrimaryVisible;
+                            if (isPrimary &&
+                                IsFreshTimestamp(routesMounted, out var routesAt) &&
+                                routeVisible &&
                                 (_stage == OfficialCodexLogReadinessStage.RendererReload ||
                                  IsOrderedWithin(
                                      readiness.AppServerConnectedAt,
@@ -675,10 +744,12 @@ internal sealed class OfficialCodexLogProbe
         string line,
         out DateTimeOffset connectedAt,
         out int connectionId,
+        out bool primaryWindowVisible,
         out bool freshAndValid)
     {
         connectedAt = default;
         connectionId = 0;
+        primaryWindowVisible = false;
         freshAndValid = false;
 
         var legacy = AppServerConnectedPattern.Match(line);
@@ -715,7 +786,9 @@ internal sealed class OfficialCodexLogProbe
               line.Contains(" state=connected ", StringComparison.Ordinal)
             : line.Contains(" nextState=connected ", StringComparison.Ordinal) &&
               (line.EndsWith(" source=host_connection_state_changed", StringComparison.Ordinal) ||
-               line.Contains(" source=host_connection_state_changed ", StringComparison.Ordinal));
+               line.Contains(" source=host_connection_state_changed ", StringComparison.Ordinal) ||
+               line.EndsWith(" source=host_connection_snapshot", StringComparison.Ordinal) ||
+               line.Contains(" source=host_connection_snapshot ", StringComparison.Ordinal));
         if (!isConnected)
         {
             return false;
@@ -734,6 +807,8 @@ internal sealed class OfficialCodexLogProbe
             // positive currentConnectionId so paired connection_state_changed + manager_state_set
             // lines for the same primary webContentsId share one immutable generation.
             connectionId = -webContentsId;
+            primaryWindowVisible = line.Contains(" rendererWindowVisible=true ", StringComparison.Ordinal) ||
+                                   line.EndsWith(" rendererWindowVisible=true", StringComparison.Ordinal);
             freshAndValid = true;
         }
 
@@ -848,6 +923,7 @@ internal sealed class OfficialCodexLogProbe
     {
         internal DateTimeOffset? AppServerConnectedAt { get; set; }
         internal int? AppServerConnectionId { get; set; }
+        internal bool AppServerPrimaryVisible { get; set; }
         internal DateTimeOffset? PrimaryRoutesMountedAt { get; set; }
         internal bool ObservedReady { get; set; }
         internal DateTimeOffset? ReadyAtUtc { get; set; }
@@ -857,6 +933,7 @@ internal sealed class OfficialCodexLogProbe
         {
             AppServerConnectedAt = null;
             AppServerConnectionId = null;
+            AppServerPrimaryVisible = false;
             PrimaryRoutesMountedAt = null;
             ObservedReady = false;
             ReadyAtUtc = ReadyRoutesAtUtc = null;
@@ -916,6 +993,8 @@ internal static class OfficialCodexLogReadiness
                 CreateTestDirectory(root, "read-bounds"));
             ValidateRemoteConnectionLocalAppServer(
                 CreateTestDirectory(root, "remote-local-app-server"));
+            ValidateDatePartitionedDirectories(
+                CreateTestDirectory(root, "date-partitioned"));
         }
         finally
         {
@@ -1798,6 +1877,77 @@ internal static class OfficialCodexLogReadiness
             CreateProbe(baseline, disconnectedPid, clock.Activation, OfficialCodexLogReadinessStage.InitialLaunch),
             OfficialCodexLogReadinessState.Pending,
             "a disconnected local connection satisfied app-server readiness");
+
+        // Codex 26.1201+ can log manager_state_set with source=host_connection_snapshot and
+        // report rendererWindowVisible=false when the primary window is already open in Windows
+        // but occluded or unfocused while routes finish mounting.
+        const int occludedPrimaryPid = 49004;
+        File.WriteAllText(
+            NewT0Path(directory, occludedPrimaryPid),
+            Timestamp(clock.AppServer) +
+            " info [electron-message-handler] remote_connections.manager_state_set " +
+            "hostId=local nextError=null nextState=connected previousError=null previousState=disconnected " +
+            "rendererWebContentsId=1 rendererWindowAppearance=primary rendererWindowFocused=false " +
+            "rendererWindowId=1 rendererWindowVisible=false source=host_connection_snapshot\n" +
+            Route(clock.Routes, appearance: "primary", visible: false) + "\n" +
+            Ready(clock.Ready) + "\n",
+            Utf8WithoutBom);
+        var occludedProbe = CreateProbe(
+            baseline,
+            occludedPrimaryPid,
+            clock.Activation,
+            OfficialCodexLogReadinessStage.InitialLaunch);
+        Expect(
+            occludedProbe.Poll(primaryWindowObservedVisible: false) == OfficialCodexLogReadinessState.Pending,
+            "an occluded primary route was accepted before Windows observed a visible primary window");
+        Expect(
+            occludedProbe.Poll(primaryWindowObservedVisible: true) == OfficialCodexLogReadinessState.Ready,
+            "an occluded primary route with a Windows-visible primary window was rejected");
+
+        // When the same primary webContentsId already reported rendererWindowVisible=true during
+        // local app-server connection and was minimized/occluded before routes finished mounting,
+        // the log itself proves the primary window became visible.
+        const int previouslyVisiblePrimaryPid = 49005;
+        File.WriteAllText(
+            NewT0Path(directory, previouslyVisiblePrimaryPid),
+            Timestamp(clock.AppServer) +
+            " info [electron-message-handler] remote_connections.manager_state_set " +
+            "hostId=local nextError=null nextState=connected previousError=null previousState=disconnected " +
+            "rendererWebContentsId=1 rendererWindowAppearance=primary rendererWindowFocused=true " +
+            "rendererWindowId=1 rendererWindowVisible=true source=host_connection_snapshot\n" +
+            Route(clock.Routes, appearance: "primary", visible: false) + "\n" +
+            Ready(clock.Ready) + "\n",
+            Utf8WithoutBom);
+        ExpectState(
+            CreateProbe(baseline, previouslyVisiblePrimaryPid, clock.Activation, OfficialCodexLogReadinessStage.InitialLaunch),
+            OfficialCodexLogReadinessState.Ready,
+            "a primary window that was already visible during app-server connection was rejected after occlusion");
+    }
+
+    private static void ValidateDatePartitionedDirectories(string directory)
+    {
+        var oldDir = Path.Combine(directory, "2020", "01", "01");
+        Directory.CreateDirectory(oldDir);
+        var oldLog = NewT0Path(oldDir, 49501);
+        File.WriteAllText(oldLog, "old\n", Utf8WithoutBom);
+
+        var todayUtc = DateTimeOffset.UtcNow;
+        var todayDir = Path.Combine(
+            directory,
+            todayUtc.Year.ToString("D4", CultureInfo.InvariantCulture),
+            todayUtc.Month.ToString("D2", CultureInfo.InvariantCulture),
+            todayUtc.Day.ToString("D2", CultureInfo.InvariantCulture));
+        Directory.CreateDirectory(todayDir);
+        var todayLog = NewT0Path(todayDir, 49502);
+        File.WriteAllText(todayLog, "today\n", Utf8WithoutBom);
+
+        var discovered = OfficialCodexLogProbe.EnumerateT0LogFiles(directory);
+        Expect(
+            discovered.Contains(Path.GetFullPath(todayLog), StringComparer.OrdinalIgnoreCase),
+            "date-partitioned enumeration omitted today's log file");
+        Expect(
+            !discovered.Contains(Path.GetFullPath(oldLog), StringComparer.OrdinalIgnoreCase),
+            "date-partitioned enumeration still walked historical year folders");
     }
 
     private static string PrimaryRoute(DateTimeOffset at)

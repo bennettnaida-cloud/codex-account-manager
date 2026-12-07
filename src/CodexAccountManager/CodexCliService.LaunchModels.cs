@@ -137,13 +137,16 @@ public sealed partial class CodexCliService
                 account,
                 cancellationToken,
                 requireRemoteCatalog: true,
-                allowFreshCache: allowFreshCache);
+                allowFreshCache: allowFreshCache,
+                allowStaleBackgroundRefresh: allowFreshCache);
             ProjectCompatibleApiConfig(Path.Combine(account.CodexHome, ConfigFileName), account);
         }
         else
         {
             await RefreshAccessTokenModelCatalogAsync(account, cancellationToken,
-                requireConfiguredModel: false, forceRemoteRefresh: !allowFreshCache);
+                requireConfiguredModel: false,
+                forceRemoteRefresh: !allowFreshCache,
+                allowStaleBackgroundRefresh: allowFreshCache);
             if (account.IsOfficialOAuth) EnsureOfficialOAuthAccountConfig(account);
             else ProjectAccessTokenSourceConfig(Path.Combine(account.CodexHome, ConfigFileName), account);
         }
