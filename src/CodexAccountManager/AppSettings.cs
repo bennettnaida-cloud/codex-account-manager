@@ -121,6 +121,7 @@ public sealed class ThemePalette
     public required Color ShadowColor { get; init; }
     public required Color DisabledColor { get; init; }
     public required Color ProgressTrackColor { get; init; }
+    public bool IsMinimalLight { get; init; }
 }
 
 public sealed class ThemeService
@@ -616,45 +617,47 @@ public sealed class ThemeService
 
     private static ThemePalette CreatePureWhitePalette()
     {
-        // 简约纯白 (Minimalist Pure White): crisp white sidebar and cards over a whisper-light
-        // alabaster canvas, neutral hairline borders, and matte charcoal-ink primary actions.
+        // 暖米白 (Soft Warm Ivory Monochrome): eye-soothing warm rice-white canvas and ivory
+        // cards derived from the minimalist black-and-white scheme, paired with soft matte
+        // warm-graphite primary actions instead of harsh glare white and jet black.
         return new ThemePalette
         {
-            FormBackColor = Color.FromArgb(246, 247, 249),
-            SurfaceColor = Color.White,
-            SurfaceAltColor = Color.FromArgb(248, 249, 251),
-            SidebarColor = Color.White,
-            CardColor = Color.White,
-            BorderColor = Color.FromArgb(228, 231, 236),
-            DividerColor = Color.FromArgb(238, 240, 244),
-            PrimaryColor = Color.FromArgb(24, 24, 27),
-            PrimaryHoverColor = Color.FromArgb(46, 46, 52),
-            PrimaryPressedColor = Color.FromArgb(9, 9, 11),
-            AccentColor = Color.FromArgb(39, 39, 42),
-            SecondaryAccentColor = Color.FromArgb(71, 85, 105),
-            TertiaryAccentColor = Color.FromArgb(100, 116, 139),
-            FocusColor = Color.FromArgb(59, 130, 246),
-            SoftButtonColor = Color.FromArgb(249, 250, 251),
-            SoftButtonHoverColor = Color.FromArgb(241, 243, 246),
-            InputBackColor = Color.White,
-            TextColor = Color.FromArgb(17, 24, 39),
-            MutedTextColor = Color.FromArgb(100, 116, 139),
-            StatusBackColor = Color.White,
-            SuccessColor = Color.FromArgb(16, 152, 104),
-            WarningColor = Color.FromArgb(217, 119, 6),
-            DangerColor = Color.FromArgb(220, 38, 38),
-            SidebarTextColor = Color.FromArgb(17, 24, 39),
-            SidebarMutedTextColor = Color.FromArgb(100, 116, 139),
-            SidebarHoverColor = Color.FromArgb(245, 246, 248),
-            SidebarSelectedColor = Color.FromArgb(241, 243, 246),
-            SidebarBorderColor = Color.FromArgb(230, 233, 238),
-            HeroStartColor = Color.FromArgb(24, 24, 27),
-            HeroEndColor = Color.FromArgb(63, 63, 70),
-            HeroTextColor = Color.White,
-            HeroMutedTextColor = Color.FromArgb(212, 212, 216),
-            ShadowColor = Color.FromArgb(15, 23, 42),
-            DisabledColor = Color.FromArgb(228, 231, 236),
-            ProgressTrackColor = Color.FromArgb(229, 233, 240)
+            FormBackColor = Color.FromArgb(243, 240, 234),
+            SurfaceColor = Color.FromArgb(250, 248, 244),
+            SurfaceAltColor = Color.FromArgb(246, 243, 238),
+            SidebarColor = Color.FromArgb(248, 246, 241),
+            CardColor = Color.FromArgb(252, 251, 248),
+            BorderColor = Color.FromArgb(230, 226, 218),
+            DividerColor = Color.FromArgb(237, 233, 226),
+            PrimaryColor = Color.FromArgb(68, 66, 62),
+            PrimaryHoverColor = Color.FromArgb(84, 81, 76),
+            PrimaryPressedColor = Color.FromArgb(52, 50, 47),
+            AccentColor = Color.FromArgb(74, 71, 67),
+            SecondaryAccentColor = Color.FromArgb(96, 92, 87),
+            TertiaryAccentColor = Color.FromArgb(132, 127, 120),
+            FocusColor = Color.FromArgb(118, 113, 106),
+            SoftButtonColor = Color.FromArgb(250, 249, 246),
+            SoftButtonHoverColor = Color.FromArgb(241, 238, 232),
+            InputBackColor = Color.FromArgb(251, 249, 245),
+            TextColor = Color.FromArgb(44, 42, 39),
+            MutedTextColor = Color.FromArgb(124, 119, 112),
+            StatusBackColor = Color.FromArgb(249, 247, 242),
+            SuccessColor = Color.FromArgb(56, 152, 116),
+            WarningColor = Color.FromArgb(196, 138, 56),
+            DangerColor = Color.FromArgb(198, 86, 86),
+            SidebarTextColor = Color.FromArgb(44, 42, 39),
+            SidebarMutedTextColor = Color.FromArgb(118, 113, 106),
+            SidebarHoverColor = Color.FromArgb(242, 239, 233),
+            SidebarSelectedColor = Color.FromArgb(236, 232, 224),
+            SidebarBorderColor = Color.FromArgb(232, 228, 220),
+            HeroStartColor = Color.FromArgb(64, 62, 58),
+            HeroEndColor = Color.FromArgb(94, 90, 85),
+            HeroTextColor = Color.FromArgb(252, 251, 248),
+            HeroMutedTextColor = Color.FromArgb(224, 220, 213),
+            ShadowColor = Color.FromArgb(72, 66, 58),
+            DisabledColor = Color.FromArgb(230, 226, 219),
+            ProgressTrackColor = Color.FromArgb(231, 227, 220),
+            IsMinimalLight = true
         };
     }
 }
@@ -751,32 +754,33 @@ internal static class ThemeStyler
     public static void ApplySoftButton(Button button, ThemePalette palette)
     {
         var dark = IsDark(palette);
-        var pureWhite = !dark &&
-            palette.SidebarColor.ToArgb() == Color.White.ToArgb() &&
-            palette.CardColor.ToArgb() == Color.White.ToArgb();
+        var pureWhite = palette.IsMinimalLight;
         var softBase = pureWhite
-            ? Color.White
+            ? Color.FromArgb(250, 249, 246)
             : UiDesign.Blend(
                 palette.SoftButtonColor,
                 palette.PrimaryColor,
                 dark ? 0.08F : 0.035F);
         var softHover = pureWhite
-            ? Color.FromArgb(243, 244, 246)
+            ? Color.FromArgb(241, 238, 232)
             : UiDesign.Blend(
                 palette.SoftButtonHoverColor,
                 palette.PrimaryColor,
                 dark ? 0.16F : 0.14F);
         var softPressed = pureWhite
-            ? Color.FromArgb(234, 236, 240)
+            ? Color.FromArgb(232, 228, 220)
             : UiDesign.Blend(softHover, palette.PrimaryColor, 0.16F);
         var borderColor = pureWhite
-            ? Color.FromArgb(218, 222, 229)
+            ? Color.FromArgb(223, 219, 211)
             : UiDesign.Blend(palette.BorderColor, palette.PrimaryColor, 0.26F);
+        var textColor = pureWhite
+            ? Color.FromArgb(58, 55, 51)
+            : palette.TextColor;
         button.FlatStyle = FlatStyle.Flat;
         button.FlatAppearance.BorderSize = 1;
         button.FlatAppearance.BorderColor = borderColor;
         button.BackColor = softBase;
-        button.ForeColor = palette.TextColor;
+        button.ForeColor = textColor;
         button.Cursor = Cursors.Hand;
         button.UseMnemonic = false;
         button.FlatAppearance.MouseOverBackColor = softHover;
@@ -795,11 +799,11 @@ internal static class ThemeStyler
                     dark ? 34 : 44,
                     palette.SecondaryAccentColor);
             modern.ShadowColor = pureWhite
-                ? Color.FromArgb(10, 15, 23, 42)
+                ? Color.FromArgb(12, 72, 66, 58)
                 : Color.FromArgb(
                     dark ? 50 : 24,
                     UiDesign.Blend(palette.ShadowColor, palette.PrimaryColor, 0.14F));
-            modern.TextColor = palette.TextColor;
+            modern.TextColor = textColor;
             modern.UseSurfaceSheen = !pureWhite;
             modern.DisabledBackColor = UiDesign.Blend(palette.DisabledColor, palette.FormBackColor, 0.3F);
             modern.DisabledTextColor = UiDesign.Blend(palette.MutedTextColor, palette.FormBackColor, 0.35F);

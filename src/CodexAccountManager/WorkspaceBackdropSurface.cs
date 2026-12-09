@@ -1940,8 +1940,8 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
 
     private static void RenderPureWhiteBackdrop(Graphics graphics, RectangleF bounds, ThemePalette? palette)
     {
-        var topColor = Color.FromArgb(250, 251, 252);
-        var bottomColor = palette?.FormBackColor ?? Color.FromArgb(246, 247, 249);
+        var topColor = Color.FromArgb(247, 244, 238);
+        var bottomColor = palette?.FormBackColor ?? Color.FromArgb(243, 240, 234);
         using var brush = new LinearGradientBrush(
             new PointF(bounds.Left, bounds.Top),
             new PointF(bounds.Left, bounds.Bottom),
@@ -1956,32 +1956,32 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
         {
             ThemeMode.PureWhite => new BackdropSpec(
                 IsCalmLightCanvas: true,
-                // 简约纯白 (Minimalist Pure White): clean, distraction-free bright neutral canvas.
+                // 暖米白 (Soft Warm Ivory Monochrome): low-glare warm rice-white neutral canvas.
                 GradientStops:
                 [
-                    Color.FromArgb(250, 251, 252),
-                    Color.FromArgb(248, 249, 251),
-                    Color.FromArgb(246, 247, 249),
-                    Color.FromArgb(245, 246, 248)
+                    Color.FromArgb(247, 244, 238),
+                    Color.FromArgb(245, 242, 236),
+                    Color.FromArgb(243, 240, 234),
+                    Color.FromArgb(241, 238, 231)
                 ],
-                MilkyWayOuter: Color.FromArgb(245, 246, 248),
-                MilkyWayCore: Color.FromArgb(248, 249, 251),
-                BloomPrimary: Color.FromArgb(246, 247, 249),
-                BloomSecondary: Color.FromArgb(248, 249, 251),
-                BloomTertiary: Color.FromArgb(245, 246, 248),
-                BloomHighlight: Color.White,
+                MilkyWayOuter: Color.FromArgb(241, 238, 231),
+                MilkyWayCore: Color.FromArgb(245, 242, 236),
+                BloomPrimary: Color.FromArgb(243, 240, 234),
+                BloomSecondary: Color.FromArgb(245, 242, 236),
+                BloomTertiary: Color.FromArgb(241, 238, 231),
+                BloomHighlight: Color.FromArgb(252, 251, 248),
                 TopRightBloomAlpha: 0,
                 MidRightBloomAlpha: 0,
                 BottomLeftBloomAlpha: 0,
                 BottomRightBloomAlpha: 0,
                 HeaderNebulaAlpha: 0,
-                RibbonPrimary: Color.White,
-                RibbonSecondary: Color.White,
-                RibbonTertiary: Color.White,
-                OrbitPrimary: Color.FromArgb(228, 231, 236),
-                OrbitSecondary: Color.FromArgb(228, 231, 236),
-                StarPrimary: Color.FromArgb(228, 231, 236),
-                StarSecondary: Color.FromArgb(228, 231, 236),
+                RibbonPrimary: Color.FromArgb(252, 251, 248),
+                RibbonSecondary: Color.FromArgb(252, 251, 248),
+                RibbonTertiary: Color.FromArgb(252, 251, 248),
+                OrbitPrimary: Color.FromArgb(230, 226, 218),
+                OrbitSecondary: Color.FromArgb(230, 226, 218),
+                StarPrimary: Color.FromArgb(230, 226, 218),
+                StarSecondary: Color.FromArgb(230, 226, 218),
                 StarHighlight: Color.White,
                 StarWarm: Color.White,
                 StarNeutral: Color.White,

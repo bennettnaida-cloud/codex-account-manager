@@ -227,7 +227,7 @@ public partial class Form1 : Form
         ["未分类", "已归档", "已置顶"];
     private static readonly (string Label, ThemeMode Mode)[] ThemeOptions =
     [
-        ("简约纯白", ThemeMode.PureWhite),
+        ("暖米白", ThemeMode.PureWhite),
         ("紫晶星环", ThemeMode.AmethystDark),
         ("星梦浅色", ThemeMode.AmethystLight)
     ];
@@ -878,7 +878,7 @@ public partial class Form1 : Form
         sidebar.Controls.Add(managerAppearanceFooter);
         sidebar.Resize += (_, _) => UpdateSidebarFooterLayout();
         UpdateSidebarFooterLayout();
-        _toolTip.SetToolTip(managerAppearanceLabel, "切换 Account Manager 的内置外观（简约纯白 / 紫晶星环 / 星梦浅色）。");
+        _toolTip.SetToolTip(managerAppearanceLabel, "切换 Account Manager 的内置外观（暖米白 / 紫晶星环 / 星梦浅色）。");
         _toolTip.SetToolTip(_currentVersionLabel, $"当前运行版本：{AppUpdateService.DisplayVersion}");
         _toolTip.SetToolTip(_themeModePicker, "选择管理器外观模式，选择后立即保存并应用。");
 
@@ -1695,23 +1695,23 @@ public partial class Form1 : Form
             {
                 _searchShell.FillColor = resolvedThemeMode switch
                 {
-                    ThemeMode.PureWhite => Color.FromArgb(246, 247, 249),
+                    ThemeMode.PureWhite => Color.FromArgb(244, 241, 235),
                     ThemeMode.AmethystLight => Color.FromArgb(241, 236, 254),
                     ThemeMode.PorcelainLight => Color.FromArgb(250, 253, 252),
                     _ => Color.FromArgb(252, 253, 255)
                 };
                 _searchShell.BorderColor = resolvedThemeMode switch
                 {
-                    ThemeMode.PureWhite => Color.FromArgb(224, 227, 234),
+                    ThemeMode.PureWhite => Color.FromArgb(226, 222, 214),
                     ThemeMode.AmethystLight => Color.FromArgb(196, 186, 238),
                     ThemeMode.PorcelainLight => Color.FromArgb(199, 223, 218),
                     _ => Color.FromArgb(207, 217, 242)
                 };
                 _searchShell.FocusBorderColor = resolvedThemeMode == ThemeMode.PureWhite
-                    ? _palette.PrimaryColor
+                    ? _palette.FocusColor
                     : _palette.AccentColor;
                 _searchShell.GlyphColor = resolvedThemeMode == ThemeMode.PureWhite
-                    ? Color.FromArgb(113, 113, 122)
+                    ? Color.FromArgb(130, 125, 118)
                     : UiDesign.Blend(_palette.MutedTextColor, _palette.PrimaryColor, 0.28F);
             }
             _searchBox.BackColor = _searchShell.FillColor;
@@ -1743,7 +1743,7 @@ public partial class Form1 : Form
         return resolvedThemeMode switch
         {
             ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark => _palette.HeroTextColor,
-            ThemeMode.PureWhite => Color.FromArgb(17, 24, 39),
+            ThemeMode.PureWhite => Color.FromArgb(44, 42, 39),
             ThemeMode.AmethystLight => Color.FromArgb(31, 27, 46),
             ThemeMode.PorcelainLight => Color.FromArgb(19, 43, 40),
             _ => Color.FromArgb(19, 29, 54)
@@ -1756,7 +1756,7 @@ public partial class Form1 : Form
         return resolvedThemeMode switch
         {
             ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark => UiDesign.Blend(_palette.HeroMutedTextColor, Color.White, 0.28F),
-            ThemeMode.PureWhite => Color.FromArgb(100, 116, 139),
+            ThemeMode.PureWhite => Color.FromArgb(124, 119, 112),
             ThemeMode.AmethystLight => Color.FromArgb(105, 98, 132),
             ThemeMode.PorcelainLight => Color.FromArgb(72, 102, 98),
             _ => Color.FromArgb(75, 92, 126)
@@ -1769,7 +1769,7 @@ public partial class Form1 : Form
         return resolvedThemeMode switch
         {
             ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark => UiDesign.Blend(_palette.HeroMutedTextColor, Color.White, 0.32F),
-            ThemeMode.PureWhite => Color.FromArgb(75, 85, 99),
+            ThemeMode.PureWhite => Color.FromArgb(106, 101, 94),
             ThemeMode.AmethystLight => Color.FromArgb(93, 86, 120),
             ThemeMode.PorcelainLight => Color.FromArgb(58, 86, 82),
             _ => Color.FromArgb(61, 78, 112)
@@ -1806,8 +1806,8 @@ public partial class Form1 : Form
         if (resolvedThemeMode == ThemeMode.PureWhite)
         {
             return emphasized
-                ? Color.FromArgb(203, 213, 225)
-                : Color.FromArgb(228, 231, 236);
+                ? UiDesign.Blend(Color.FromArgb(218, 213, 205), accent, 0.30F)
+                : Color.FromArgb(230, 226, 218);
         }
         if (resolvedThemeMode == ThemeMode.AmethystDark)
         {
@@ -1849,7 +1849,7 @@ public partial class Form1 : Form
         var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
         return resolvedThemeMode switch
         {
-            ThemeMode.PureWhite => Color.FromArgb(emphasized ? 18 : 10, 15, 23, 42),
+            ThemeMode.PureWhite => Color.FromArgb(emphasized ? 18 : 10, 72, 66, 58),
             ThemeMode.AmethystLight => Color.FromArgb(emphasized ? 28 : 18, 76, 29, 149),
             ThemeMode.PorcelainLight => Color.FromArgb(emphasized ? 34 : 24, 34, 78, 72),
             _ => Color.FromArgb(emphasized ? 36 : 26, 48, 68, 128)
@@ -1876,11 +1876,11 @@ public partial class Form1 : Form
                 break;
 
             case ThemeMode.PureWhite:
-                // 简约纯白: clean crisp white header with subtle neutral hairline divider.
-                _headerPanel.BackColor = Color.White;
-                _headerPanel.GradientColor = Color.FromArgb(252, 252, 253);
+                // 暖米白: soft warm-ivory header with subtle neutral-stone divider.
+                _headerPanel.BackColor = Color.FromArgb(250, 248, 244);
+                _headerPanel.GradientColor = Color.FromArgb(247, 244, 239);
                 _headerPanel.SurfaceOpacity = 255;
-                _headerPanel.BorderColor = Color.FromArgb(232, 235, 240);
+                _headerPanel.BorderColor = Color.FromArgb(232, 228, 220);
                 _headerPanel.DecorationColor = Color.Transparent;
                 _headerPanel.ShowStarfield = false;
                 break;
@@ -1959,10 +1959,10 @@ public partial class Form1 : Form
                     break;
 
                 case ThemeMode.PureWhite:
-                    _statusBarPanel.BackColor = Color.White;
-                    _statusBarPanel.GradientColor = Color.White;
+                    _statusBarPanel.BackColor = Color.FromArgb(249, 247, 242);
+                    _statusBarPanel.GradientColor = Color.FromArgb(246, 243, 238);
                     _statusBarPanel.SurfaceOpacity = 255;
-                    _statusBarPanel.BorderColor = Color.FromArgb(232, 235, 240);
+                    _statusBarPanel.BorderColor = Color.FromArgb(232, 228, 220);
                     break;
 
                 case ThemeMode.AmethystLight:
@@ -2278,8 +2278,8 @@ public partial class Form1 : Form
         switch (resolvedThemeMode)
         {
             case ThemeMode.PureWhite:
-                panel.ScrollTrackColor = Color.FromArgb(245, 246, 247, 249);
-                panel.ScrollThumbColor = Color.FromArgb(215, 188, 194, 204);
+                panel.ScrollTrackColor = Color.FromArgb(243, 240, 234);
+                panel.ScrollThumbColor = Color.FromArgb(210, 196, 191, 183);
                 break;
             case ThemeMode.AmethystLight:
                 panel.ScrollTrackColor = Color.FromArgb(190, 226, 222, 246);
@@ -4384,15 +4384,15 @@ public partial class Form1 : Form
             modern.BaseBackColor = selected ? _palette.SidebarSelectedColor : _palette.SidebarColor;
             modern.HoverBackColor = selected
                 ? (pureWhite
-                    ? Color.FromArgb(234, 237, 242)
+                    ? Color.FromArgb(230, 226, 218)
                     : UiDesign.Blend(_palette.SidebarSelectedColor, accent, amethystLight ? 0.08F : 0.14F))
                 : _palette.SidebarHoverColor;
             modern.PressedBackColor = pureWhite
-                ? Color.FromArgb(228, 232, 238)
+                ? Color.FromArgb(223, 219, 210)
                 : UiDesign.Blend(_palette.SidebarHoverColor, accent, amethystLight ? 0.14F : 0.20F);
             modern.BorderColor = selected
                 ? (pureWhite
-                    ? Color.FromArgb(224, 228, 235)
+                    ? Color.FromArgb(220, 215, 207)
                     : amethystLight
                         ? Color.FromArgb(168, 167, 139, 250)
                         : Color.FromArgb(amethystDark ? 96 : 82, amethystDark ? Color.FromArgb(167, 139, 250) : accent))
@@ -4406,11 +4406,11 @@ public partial class Form1 : Form
                 : Color.Transparent;
             modern.ShadowColor = Color.Transparent;
             modern.IconTileColor = selected
-                ? Color.FromArgb(pureWhite ? 20 : amethystLight ? 32 : amethystDark ? 54 : 66, accent)
-                : Color.FromArgb(pureWhite ? 9 : amethystLight ? 14 : amethystDark ? 16 : 28, accent);
+                ? Color.FromArgb(pureWhite ? 26 : amethystLight ? 32 : amethystDark ? 54 : 66, accent)
+                : Color.FromArgb(pureWhite ? 12 : amethystLight ? 14 : amethystDark ? 16 : 28, accent);
             modern.IconTileBorderColor = selected
-                ? Color.FromArgb(pureWhite ? 34 : amethystLight ? 72 : amethystDark ? 96 : 104, accent)
-                : Color.FromArgb(pureWhite ? 18 : amethystLight ? 28 : amethystDark ? 32 : 46, accent);
+                ? Color.FromArgb(pureWhite ? 48 : amethystLight ? 72 : amethystDark ? 96 : 104, accent)
+                : Color.FromArgb(pureWhite ? 22 : amethystLight ? 28 : amethystDark ? 32 : 46, accent);
             modern.UseSurfaceSheen = false;
             modern.TextColor = selected ? _palette.SidebarTextColor : _palette.SidebarMutedTextColor;
             modern.DisabledBackColor = _palette.SidebarColor;
@@ -15035,30 +15035,32 @@ public partial class Form1 : Form
         var pureWhite = resolvedMode == ThemeMode.PureWhite;
         var amethyst = amethystDark || amethystLight;
         var baseColor = pureWhite
-            ? Color.White
+            ? Color.FromArgb(250, 249, 246)
             : amethystDark
                 ? _palette.SoftButtonColor
                 : amethystLight
                     ? _palette.SoftButtonColor
                     : UiDesign.Blend(_palette.CardColor, _palette.PrimaryColor, dark ? 0.16F : 0.065F);
         var hoverColor = pureWhite
-            ? Color.FromArgb(243, 244, 246)
+            ? Color.FromArgb(241, 238, 232)
             : amethyst
                 ? _palette.SoftButtonHoverColor
                 : UiDesign.Blend(_palette.CardColor, _palette.PrimaryColor, dark ? 0.24F : 0.12F);
         var pressedColor = pureWhite
-            ? Color.FromArgb(234, 236, 240)
+            ? Color.FromArgb(232, 228, 220)
             : amethyst
                 ? UiDesign.Blend(_palette.SoftButtonHoverColor, _palette.SecondaryAccentColor, amethystLight ? 0.12F : 0.18F)
                 : UiDesign.Blend(hoverColor, _palette.SecondaryAccentColor, 0.14F);
         var borderColor = pureWhite
-            ? Color.FromArgb(218, 222, 229)
+            ? Color.FromArgb(223, 219, 211)
             : amethystDark
                 ? Color.FromArgb(90, 206, 196, 248)
                 : amethystLight
                     ? Color.FromArgb(196, 186, 238)
                     : UiDesign.Blend(_palette.BorderColor, _palette.PrimaryColor, dark ? 0.42F : 0.32F);
-        var textColor = dark || amethystLight || pureWhite ? _palette.TextColor : _palette.PrimaryColor;
+        var textColor = pureWhite
+            ? Color.FromArgb(58, 55, 51)
+            : dark || amethystLight ? _palette.TextColor : _palette.PrimaryColor;
 
         button.FlatStyle = FlatStyle.Flat;
         button.FlatAppearance.BorderSize = 1;
@@ -15080,7 +15082,7 @@ public partial class Form1 : Form
                 ? Color.Transparent
                 : Color.FromArgb(dark ? 34 : 42, _palette.SecondaryAccentColor);
             modern.ShadowColor = pureWhite
-                ? Color.FromArgb(10, 15, 23, 42)
+                ? Color.FromArgb(10, 72, 66, 58)
                 : Color.FromArgb(
                     dark ? 44 : 16,
                     UiDesign.Blend(_palette.PrimaryColor, _palette.ShadowColor, 0.16F));
@@ -15121,27 +15123,29 @@ public partial class Form1 : Form
         var dark = ThemeStyler.IsDark(_palette);
         var pureWhite = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode) == ThemeMode.PureWhite;
         var baseColor = pureWhite
-            ? Color.White
+            ? Color.FromArgb(250, 249, 246)
             : UiDesign.Blend(
                 _palette.CardColor,
                 _palette.PrimaryColor,
                 dark ? 0.18F : 0.075F);
         var hoverColor = pureWhite
-            ? Color.FromArgb(243, 244, 246)
+            ? Color.FromArgb(241, 238, 232)
             : UiDesign.Blend(
                 _palette.CardColor,
                 _palette.SecondaryAccentColor,
                 dark ? 0.26F : 0.14F);
         var pressedColor = pureWhite
-            ? Color.FromArgb(234, 236, 240)
+            ? Color.FromArgb(232, 228, 220)
             : UiDesign.Blend(hoverColor, _palette.PrimaryColor, 0.16F);
         var borderColor = pureWhite
-            ? Color.FromArgb(218, 222, 229)
+            ? Color.FromArgb(223, 219, 211)
             : UiDesign.Blend(
                 _palette.BorderColor,
                 _palette.PrimaryColor,
                 dark ? 0.48F : 0.38F);
-        var textColor = dark || pureWhite ? _palette.TextColor : _palette.PrimaryColor;
+        var textColor = pureWhite
+            ? Color.FromArgb(58, 55, 51)
+            : dark ? _palette.TextColor : _palette.PrimaryColor;
 
         button.FlatStyle = FlatStyle.Flat;
         button.FlatAppearance.BorderSize = 1;
@@ -15165,7 +15169,7 @@ public partial class Form1 : Form
                     dark ? 48 : 58,
                     _palette.SecondaryAccentColor);
             modern.ShadowColor = pureWhite
-                ? Color.FromArgb(10, 15, 23, 42)
+                ? Color.FromArgb(10, 72, 66, 58)
                 : Color.FromArgb(
                     dark ? 38 : 18,
                     UiDesign.Blend(_palette.PrimaryColor, _palette.ShadowColor, 0.20F));
@@ -15249,25 +15253,25 @@ public partial class Form1 : Form
         var amethyst = resolvedMode == ThemeMode.AmethystDark;
         var pureWhite = resolvedMode == ThemeMode.PureWhite;
         var baseColor = pureWhite
-            ? Color.White
+            ? Color.FromArgb(250, 249, 246)
             : amethyst
                 ? _palette.SoftButtonColor
                 : UiDesign.Blend(_palette.CardColor, _palette.SecondaryAccentColor, dark ? 0.13F : 0.07F);
         var hoverColor = pureWhite
-            ? Color.FromArgb(243, 244, 246)
+            ? Color.FromArgb(241, 238, 232)
             : amethyst
                 ? _palette.SoftButtonHoverColor
                 : UiDesign.Blend(_palette.CardColor, _palette.SecondaryAccentColor, dark ? 0.22F : 0.14F);
         var pressedColor = pureWhite
-            ? Color.FromArgb(234, 236, 240)
+            ? Color.FromArgb(232, 228, 220)
             : UiDesign.Blend(hoverColor, _palette.PrimaryColor, 0.16F);
         var borderColor = pureWhite
-            ? Color.FromArgb(218, 222, 229)
+            ? Color.FromArgb(223, 219, 211)
             : amethyst
                 ? Color.FromArgb(88, 206, 196, 248)
                 : UiDesign.Blend(_palette.BorderColor, _palette.PrimaryColor, 0.34F);
         var textColor = pureWhite
-            ? Color.FromArgb(55, 65, 81)
+            ? Color.FromArgb(74, 71, 67)
             : amethyst
                 ? _palette.AccentColor
                 : _palette.PrimaryColor;
@@ -15288,7 +15292,7 @@ public partial class Form1 : Form
                 ? Color.Transparent
                 : Color.FromArgb(dark ? 38 : 28, _palette.AccentColor);
             modern.ShadowColor = pureWhite
-                ? Color.FromArgb(8, 15, 23, 42)
+                ? Color.FromArgb(8, 72, 66, 58)
                 : Color.FromArgb(
                     dark ? 38 : 18,
                     UiDesign.Blend(_palette.PrimaryColor, _palette.ShadowColor, 0.12F));
