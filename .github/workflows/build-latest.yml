@@ -52,7 +52,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path '.tools/codex-cli' | Out-Null
-          npm install --prefix '.tools/codex-cli' --no-package-lock --ignore-scripts '@openai/codex@0.163.0'
+          npm install --prefix '.tools/codex-cli' --no-package-lock --ignore-scripts '@openai/codex@0.177.3'
 
       - name: Build and package Windows
         shell: pwsh
@@ -171,7 +171,7 @@ jobs:
       - name: Download the pinned official Apple Silicon CLI
         run: |
           mkdir -p dist
-          curl --fail --location --retry 3 --output dist/openai-codex-0.163.0-darwin-arm64.tgz https://registry.npmjs.org/@openai/codex/-/codex-0.163.0-darwin-arm64.tgz
+          curl --fail --location --retry 3 --output dist/openai-codex-0.177.3-darwin-arm64.tgz https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-darwin-arm64.tgz
       - name: Build and verify macOS package
         working-directory: macos
         run: |
@@ -263,11 +263,13 @@ jobs:
           body: |
             自动构建版本 `${{ env.CAM_VERSION }}`。
 
-            Windows 2.4.35（暖米白柔和黑白极简主题精修版）：
-            - 保留原黑白极简风格，但全面柔化刺眼的高反差纯白与死黑：画布、侧栏与卡片改为温润低眩光的暖米白层次（`#F3F0EA` / `#F8F6F1` / `#FCFBF8`），主操作按钮（「新增账号」「Codex 启动」「语音 / 手机」）与文字由生硬深黑柔化为温润哑光暖炭灰（`#44423E → #5E5B56` 与 `#2C2A27`），描边、侧栏选中态、滚动条与状态标签同步柔化为耐看护眼的暖中性色调；
-            - 延续 2.4.34 启动切号极速优化与 Codex 26.1201+ 就绪识别修复。
+            Windows
+            - 增加“星河紫”动态主题，保留已有的主题选择。
+            - 适配 Codex 26.1209 的原生快速模式入口。从管理器启动后，在支持的模型和工作区内通过推理面板选择速度。
+            - 切号时等待旧窗口和辅助进程退出，检查实际监听端口。未能安全切换时显示具体原因。
+            - 切号和启动前检查本地数据库，短暂占用时自动重试。备份后及时释放连接，回退通过 SQLite 完成。
 
-            macOS 同步升级至 2.4.35，保持双端发布版本元数据一致；使用 macOS 26 Apple Silicon 构建并执行原生安装测试。
+            Windows 和 macOS 均内置 Codex CLI 0.177.3。Windows 自动更新会优先复用已通过校验的同版本 CLI。
           prerelease: true
           make_latest: false
           files: |

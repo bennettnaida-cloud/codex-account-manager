@@ -1,0 +1,195 @@
+[
+  {
+    "url": "app://-/assets/async/118736.5a369a0434.js",
+    "sourceSha256": "862DE991CBCE967507653F72AE18AD83DEAED9AC6CD89BB1EACA865E3982387F",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,t,n){var l=n(\"niyd\"),r=n(\"fo2r\"),o=n(\"eWgO\"),i=n(\"Biv6\"),a=n(\"h6fL\"),s=n(\"B81s\");n.d(t,{},{U:function(e){let t,n,u,d=(0,l.c)(10),c=(0,r.Ul)(i.Dc),p=e?.hostId??c,g=(0,a.tn)(p),f=g?.authMethod===\"chatgpt\"||g?.authMethod===\"personalAccessToken\"||g?.authMethod===\"amazonBedrock\",m=g?.authMethod??null;d[0]!==p||d[1]!==m?(t={authMethod:m,hostId:p},d[0]=p,d[1]=m,d[2]=t):t=d[2];let{data:v,isPending:h}=(0,r._U)(s.b9,t),w=!!g?.isLoading||f&&h;d[3]!==v||d[4]!==w||d[5]!==f?(n=f&&!w&&null!=v?(0,o.W6)(v):null,d[3]=v,d[4]=w,d[5]=f,d[6]=n):n=d[6];let y=n;return d[7]!==w||d[8]!==y?(u={serviceTierAccess:y,isLoading:w},d[7]=w,d[8]=y,d[9]=u):u=d[9],u}})}",
+        "patched": "ipV4(e,t,n){var l=n(\"niyd\"),r=n(\"fo2r\"),o=n(\"eWgO\"),i=n(\"Biv6\"),a=n(\"h6fL\"),s=n(\"B81s\");n.d(t,{},{U:function(e){let t,n,u,d=(0,l.c)(10),c=(0,r.Ul)(i.Dc),p=e?.hostId??c,g=(0,a.tn)(p),f=g?.authMethod===\"chatgpt\"||g?.authMethod===\"personalAccessToken\"||g?.authMethod===\"amazonBedrock\"||g?.authMethod===\"apikey\",m=g?.authMethod??null;d[0]!==p||d[1]!==m?(t={authMethod:m,hostId:p},d[0]=p,d[1]=m,d[2]=t):t=d[2];let{data:v,isPending:h}=(0,r._U)(s.b9,t),w=!!g?.isLoading||f&&h;d[3]!==v||d[4]!==w||d[5]!==f?(n=f&&!w&&null!=v?(g?.authMethod===\"apikey\"?{fast:(0,o.W6)(v).fast,ultrafast:!1}:(0,o.W6)(v)):null,d[3]=v,d[4]=w,d[5]=f,d[6]=n):n=d[6];let y=n;return d[7]!==w||d[8]!==y?(u={serviceTierAccess:y,isLoading:w},d[7]=w,d[8]=y,d[9]=u):u=d[9],u}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,k.bs)(ei?.models,t.model)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,k.bs)(ei?.models,t.model))"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,k.bs)(ei?.models,t??e)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,k.bs)(ei?.models,t??e))"
+      }
+    ],
+    "patchedSha256": "D7A0DD555D64BC52EBE5176F293F1E16BCF11445E393161C02629435E99466E5"
+  },
+  {
+    "url": "app://-/assets/async/160267.d92bbe942a.js",
+    "sourceSha256": "0E153389041682E5D7491F379B22AEC3D86EE561529B1E84C1AC565F31E16F23",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,l,n){var r=n(\"niyd\"),t=n(\"fo2r\"),i=n(\"eWgO\"),o=n(\"Biv6\"),u=n(\"h6fL\"),a=n(\"B81s\");n.d(l,{},{U:function(e){let l,n,s,d=(0,r.c)(10),c=(0,t.Ul)(o.Dc),v=e?.hostId??c,f=(0,u.tn)(v),p=f?.authMethod===\"chatgpt\"||f?.authMethod===\"personalAccessToken\"||f?.authMethod===\"amazonBedrock\",g=f?.authMethod??null;d[0]!==v||d[1]!==g?(l={authMethod:g,hostId:v},d[0]=v,d[1]=g,d[2]=l):l=d[2];let{data:m,isPending:h}=(0,t._U)(a.b9,l),w=!!f?.isLoading||p&&h;d[3]!==m||d[4]!==w||d[5]!==p?(n=p&&!w&&null!=m?(0,i.W6)(m):null,d[3]=m,d[4]=w,d[5]=p,d[6]=n):n=d[6];let P=n;return d[7]!==w||d[8]!==P?(s={serviceTierAccess:P,isLoading:w},d[7]=w,d[8]=P,d[9]=s):s=d[9],s}})}",
+        "patched": "ipV4(e,l,n){var r=n(\"niyd\"),t=n(\"fo2r\"),i=n(\"eWgO\"),o=n(\"Biv6\"),u=n(\"h6fL\"),a=n(\"B81s\");n.d(l,{},{U:function(e){let l,n,s,d=(0,r.c)(10),c=(0,t.Ul)(o.Dc),v=e?.hostId??c,f=(0,u.tn)(v),p=f?.authMethod===\"chatgpt\"||f?.authMethod===\"personalAccessToken\"||f?.authMethod===\"amazonBedrock\"||f?.authMethod===\"apikey\",g=f?.authMethod??null;d[0]!==v||d[1]!==g?(l={authMethod:g,hostId:v},d[0]=v,d[1]=g,d[2]=l):l=d[2];let{data:m,isPending:h}=(0,t._U)(a.b9,l),w=!!f?.isLoading||p&&h;d[3]!==m||d[4]!==w||d[5]!==p?(n=p&&!w&&null!=m?(f?.authMethod===\"apikey\"?{fast:(0,i.W6)(m).fast,ultrafast:!1}:(0,i.W6)(m)):null,d[3]=m,d[4]=w,d[5]=p,d[6]=n):n=d[6];let P=n;return d[7]!==w||d[8]!==P?(s={serviceTierAccess:P,isLoading:w},d[7]=w,d[8]=P,d[9]=s):s=d[9],s}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,D.bs)(eo?.models,l.model)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,D.bs)(eo?.models,l.model))"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,D.bs)(eo?.models,l??e)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,D.bs)(eo?.models,l??e))"
+      }
+    ],
+    "patchedSha256": "CE8D814AA535CE7277F143A7CCACFDE441D12EA89A655C3A428A9CFF365B072F"
+  },
+  {
+    "url": "app://-/assets/async/196000.8f8c90cf93.js",
+    "sourceSha256": "AC18C2E5FDC12996B6DFA94385BC1EDCA87E5396D00BE20C091D9D057B3B512F",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,t,n){var i=n(\"niyd\"),r=n(\"fo2r\"),a=n(\"eWgO\"),l=n(\"Biv6\"),o=n(\"h6fL\"),s=n(\"B81s\");n.d(t,{},{U:function(e){let t,n,_,c=(0,i.c)(10),u=(0,r.Ul)(l.Dc),E=e?.hostId??u,d=(0,o.tn)(E),I=d?.authMethod===\"chatgpt\"||d?.authMethod===\"personalAccessToken\"||d?.authMethod===\"amazonBedrock\",T=d?.authMethod??null;c[0]!==E||c[1]!==T?(t={authMethod:T,hostId:E},c[0]=E,c[1]=T,c[2]=t):t=c[2];let{data:C,isPending:O}=(0,r._U)(s.b9,t),N=!!d?.isLoading||I&&O;c[3]!==C||c[4]!==N||c[5]!==I?(n=I&&!N&&null!=C?(0,a.W6)(C):null,c[3]=C,c[4]=N,c[5]=I,c[6]=n):n=c[6];let A=n;return c[7]!==N||c[8]!==A?(_={serviceTierAccess:A,isLoading:N},c[7]=N,c[8]=A,c[9]=_):_=c[9],_}})}",
+        "patched": "ipV4(e,t,n){var i=n(\"niyd\"),r=n(\"fo2r\"),a=n(\"eWgO\"),l=n(\"Biv6\"),o=n(\"h6fL\"),s=n(\"B81s\");n.d(t,{},{U:function(e){let t,n,_,c=(0,i.c)(10),u=(0,r.Ul)(l.Dc),E=e?.hostId??u,d=(0,o.tn)(E),I=d?.authMethod===\"chatgpt\"||d?.authMethod===\"personalAccessToken\"||d?.authMethod===\"amazonBedrock\"||d?.authMethod===\"apikey\",T=d?.authMethod??null;c[0]!==E||c[1]!==T?(t={authMethod:T,hostId:E},c[0]=E,c[1]=T,c[2]=t):t=c[2];let{data:C,isPending:O}=(0,r._U)(s.b9,t),N=!!d?.isLoading||I&&O;c[3]!==C||c[4]!==N||c[5]!==I?(n=I&&!N&&null!=C?(d?.authMethod===\"apikey\"?{fast:(0,a.W6)(C).fast,ultrafast:!1}:(0,a.W6)(C)):null,c[3]=C,c[4]=N,c[5]=I,c[6]=n):n=c[6];let A=n;return c[7]!==N||c[8]!==A?(_={serviceTierAccess:A,isLoading:N},c[7]=N,c[8]=A,c[9]=_):_=c[9],_}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,R.bs)(el?.models,t.model)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,R.bs)(el?.models,t.model))"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,R.bs)(el?.models,t??e)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,R.bs)(el?.models,t??e))"
+      }
+    ],
+    "patchedSha256": "7E83E838F3780794B95959942DCD61A88D51CDB49CB7AF21D852E37A26A6802E"
+  },
+  {
+    "url": "app://-/assets/async/526419.e3d68054f9.js",
+    "sourceSha256": "50E5BE1951DCF78F0817623A44573C5FB21D609B461EA28F03C9E3388F683DC3",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,t,a){var s=a(\"niyd\"),n=a(\"fo2r\"),r=a(\"eWgO\"),l=a(\"Biv6\"),i=a(\"h6fL\"),o=a(\"B81s\");a.d(t,{},{U:function(e){let t,a,c,d=(0,s.c)(10),u=(0,n.Ul)(l.Dc),g=e?.hostId??u,p=(0,i.tn)(g),h=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\",f=p?.authMethod??null;d[0]!==g||d[1]!==f?(t={authMethod:f,hostId:g},d[0]=g,d[1]=f,d[2]=t):t=d[2];let{data:m,isPending:x}=(0,n._U)(o.b9,t),v=!!p?.isLoading||h&&x;d[3]!==m||d[4]!==v||d[5]!==h?(a=h&&!v&&null!=m?(0,r.W6)(m):null,d[3]=m,d[4]=v,d[5]=h,d[6]=a):a=d[6];let y=a;return d[7]!==v||d[8]!==y?(c={serviceTierAccess:y,isLoading:v},d[7]=v,d[8]=y,d[9]=c):c=d[9],c}})}",
+        "patched": "ipV4(e,t,a){var s=a(\"niyd\"),n=a(\"fo2r\"),r=a(\"eWgO\"),l=a(\"Biv6\"),i=a(\"h6fL\"),o=a(\"B81s\");a.d(t,{},{U:function(e){let t,a,c,d=(0,s.c)(10),u=(0,n.Ul)(l.Dc),g=e?.hostId??u,p=(0,i.tn)(g),h=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\"||p?.authMethod===\"apikey\",f=p?.authMethod??null;d[0]!==g||d[1]!==f?(t={authMethod:f,hostId:g},d[0]=g,d[1]=f,d[2]=t):t=d[2];let{data:m,isPending:x}=(0,n._U)(o.b9,t),v=!!p?.isLoading||h&&x;d[3]!==m||d[4]!==v||d[5]!==h?(a=h&&!v&&null!=m?(p?.authMethod===\"apikey\"?{fast:(0,r.W6)(m).fast,ultrafast:!1}:(0,r.W6)(m)):null,d[3]=m,d[4]=v,d[5]=h,d[6]=a):a=d[6];let y=a;return d[7]!==v||d[8]!==y?(c={serviceTierAccess:y,isLoading:v},d[7]=v,d[8]=y,d[9]=c):c=d[9],c}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,M.bs)(el?.models,t.model)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,M.bs)(el?.models,t.model))"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,M.bs)(el?.models,t??e)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,M.bs)(el?.models,t??e))"
+      }
+    ],
+    "patchedSha256": "B39AFFE9F9C55608C341A0D980F1726E085ED81EB545CB4D266597E7EC567CB1"
+  },
+  {
+    "url": "app://-/assets/async/579485.015c552ac7.js",
+    "sourceSha256": "BF15B2C02EF83F655860F88164A3E808D11BA586502D0BE82F016DBFD635E3AF",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,t,n){var i=n(\"niyd\"),l=n(\"fo2r\"),a=n(\"eWgO\"),s=n(\"Biv6\"),o=n(\"h6fL\"),r=n(\"B81s\");n.d(t,{},{U:function(e){let t,n,c,d=(0,i.c)(10),u=(0,l.Ul)(s.Dc),m=e?.hostId??u,p=(0,o.tn)(m),g=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\",f=p?.authMethod??null;d[0]!==m||d[1]!==f?(t={authMethod:f,hostId:m},d[0]=m,d[1]=f,d[2]=t):t=d[2];let{data:h,isPending:b}=(0,l._U)(r.b9,t),v=!!p?.isLoading||g&&b;d[3]!==h||d[4]!==v||d[5]!==g?(n=g&&!v&&null!=h?(0,a.W6)(h):null,d[3]=h,d[4]=v,d[5]=g,d[6]=n):n=d[6];let x=n;return d[7]!==v||d[8]!==x?(c={serviceTierAccess:x,isLoading:v},d[7]=v,d[8]=x,d[9]=c):c=d[9],c}})}",
+        "patched": "ipV4(e,t,n){var i=n(\"niyd\"),l=n(\"fo2r\"),a=n(\"eWgO\"),s=n(\"Biv6\"),o=n(\"h6fL\"),r=n(\"B81s\");n.d(t,{},{U:function(e){let t,n,c,d=(0,i.c)(10),u=(0,l.Ul)(s.Dc),m=e?.hostId??u,p=(0,o.tn)(m),g=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\"||p?.authMethod===\"apikey\",f=p?.authMethod??null;d[0]!==m||d[1]!==f?(t={authMethod:f,hostId:m},d[0]=m,d[1]=f,d[2]=t):t=d[2];let{data:h,isPending:b}=(0,l._U)(r.b9,t),v=!!p?.isLoading||g&&b;d[3]!==h||d[4]!==v||d[5]!==g?(n=g&&!v&&null!=h?(p?.authMethod===\"apikey\"?{fast:(0,a.W6)(h).fast,ultrafast:!1}:(0,a.W6)(h)):null,d[3]=h,d[4]=v,d[5]=g,d[6]=n):n=d[6];let x=n;return d[7]!==v||d[8]!==x?(c={serviceTierAccess:x,isLoading:v},d[7]=v,d[8]=x,d[9]=c):c=d[9],c}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,A.bs)(es?.models,t.model)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,A.bs)(es?.models,t.model))"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,A.bs)(es?.models,t??e)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,A.bs)(es?.models,t??e))"
+      }
+    ],
+    "patchedSha256": "EA0D5553678252BF11C09C241305CCCDE4B973B7B9071F14EF9B94E8E3114912"
+  },
+  {
+    "url": "app://-/assets/async/676662.45b69577a1.js",
+    "sourceSha256": "44CBDCB0823B18070598322A1F0982B60F06D69F46685D91AD720729121361C7",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,t,s){var n=s(\"niyd\"),a=s(\"fo2r\"),i=s(\"eWgO\"),o=s(\"Biv6\"),l=s(\"h6fL\"),r=s(\"B81s\");s.d(t,{},{U:function(e){let t,s,u,c=(0,n.c)(10),d=(0,a.Ul)(o.Dc),g=e?.hostId??d,p=(0,l.tn)(g),m=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\",f=p?.authMethod??null;c[0]!==g||c[1]!==f?(t={authMethod:f,hostId:g},c[0]=g,c[1]=f,c[2]=t):t=c[2];let{data:h,isPending:v}=(0,a._U)(r.b9,t),b=!!p?.isLoading||m&&v;c[3]!==h||c[4]!==b||c[5]!==m?(s=m&&!b&&null!=h?(0,i.W6)(h):null,c[3]=h,c[4]=b,c[5]=m,c[6]=s):s=c[6];let w=s;return c[7]!==b||c[8]!==w?(u={serviceTierAccess:w,isLoading:b},c[7]=b,c[8]=w,c[9]=u):u=c[9],u}})}",
+        "patched": "ipV4(e,t,s){var n=s(\"niyd\"),a=s(\"fo2r\"),i=s(\"eWgO\"),o=s(\"Biv6\"),l=s(\"h6fL\"),r=s(\"B81s\");s.d(t,{},{U:function(e){let t,s,u,c=(0,n.c)(10),d=(0,a.Ul)(o.Dc),g=e?.hostId??d,p=(0,l.tn)(g),m=p?.authMethod===\"chatgpt\"||p?.authMethod===\"personalAccessToken\"||p?.authMethod===\"amazonBedrock\"||p?.authMethod===\"apikey\",f=p?.authMethod??null;c[0]!==g||c[1]!==f?(t={authMethod:f,hostId:g},c[0]=g,c[1]=f,c[2]=t):t=c[2];let{data:h,isPending:v}=(0,a._U)(r.b9,t),b=!!p?.isLoading||m&&v;c[3]!==h||c[4]!==b||c[5]!==m?(s=m&&!b&&null!=h?(p?.authMethod===\"apikey\"?{fast:(0,i.W6)(h).fast,ultrafast:!1}:(0,i.W6)(h)):null,c[3]=h,c[4]=b,c[5]=m,c[6]=s):s=c[6];let w=s;return c[7]!==b||c[8]!==w?(u={serviceTierAccess:w,isLoading:b},c[7]=b,c[8]=w,c[9]=u):u=c[9],u}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,k.bs)(eo?.models,t.model)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,k.bs)(eo?.models,t.model))"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,k.bs)(eo?.models,t??e)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,k.bs)(eo?.models,t??e))"
+      }
+    ],
+    "patchedSha256": "0AACF95CF1D4E5A5722412E3BC20A1EA809E826C85321E519F6EC79CC52B6E3F"
+  },
+  {
+    "url": "app://-/assets/async/906517.828ed7f9a6.js",
+    "sourceSha256": "D892B0E294DFAF7F7066683AF65FA59BBF02C7AAEA45A3CD7F08669ED420F8E9",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,t,n){var r=n(\"niyd\"),i=n(\"fo2r\"),l=n(\"eWgO\"),o=n(\"Biv6\"),a=n(\"h6fL\"),s=n(\"B81s\");n.d(t,{},{U:function(e){let t,n,c,d=(0,r.c)(10),u=(0,i.Ul)(o.Dc),p=e?.hostId??u,m=(0,a.tn)(p),f=m?.authMethod===\"chatgpt\"||m?.authMethod===\"personalAccessToken\"||m?.authMethod===\"amazonBedrock\",h=m?.authMethod??null;d[0]!==p||d[1]!==h?(t={authMethod:h,hostId:p},d[0]=p,d[1]=h,d[2]=t):t=d[2];let{data:g,isPending:x}=(0,i._U)(s.b9,t),v=!!m?.isLoading||f&&x;d[3]!==g||d[4]!==v||d[5]!==f?(n=f&&!v&&null!=g?(0,l.W6)(g):null,d[3]=g,d[4]=v,d[5]=f,d[6]=n):n=d[6];let y=n;return d[7]!==v||d[8]!==y?(c={serviceTierAccess:y,isLoading:v},d[7]=v,d[8]=y,d[9]=c):c=d[9],c}})}",
+        "patched": "ipV4(e,t,n){var r=n(\"niyd\"),i=n(\"fo2r\"),l=n(\"eWgO\"),o=n(\"Biv6\"),a=n(\"h6fL\"),s=n(\"B81s\");n.d(t,{},{U:function(e){let t,n,c,d=(0,r.c)(10),u=(0,i.Ul)(o.Dc),p=e?.hostId??u,m=(0,a.tn)(p),f=m?.authMethod===\"chatgpt\"||m?.authMethod===\"personalAccessToken\"||m?.authMethod===\"amazonBedrock\"||m?.authMethod===\"apikey\",h=m?.authMethod??null;d[0]!==p||d[1]!==h?(t={authMethod:h,hostId:p},d[0]=p,d[1]=h,d[2]=t):t=d[2];let{data:g,isPending:x}=(0,i._U)(s.b9,t),v=!!m?.isLoading||f&&x;d[3]!==g||d[4]!==v||d[5]!==f?(n=f&&!v&&null!=g?(m?.authMethod===\"apikey\"?{fast:(0,l.W6)(g).fast,ultrafast:!1}:(0,l.W6)(g)):null,d[3]=g,d[4]=v,d[5]=f,d[6]=n):n=d[6];let y=n;return d[7]!==v||d[8]!==y?(c={serviceTierAccess:y,isLoading:v},d[7]=v,d[8]=y,d[9]=c):c=d[9],c}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,J.bs)(eT?.models,eE.model)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,J.bs)(eT?.models,eE.model))"
+      }
+    ],
+    "patchedSha256": "8BFBC324A99D0C706315346138B389DB70AD4345B7CC691CE40A31B0F9920B3C"
+  },
+  {
+    "url": "app://-/assets/async/990328.1f86335014.js",
+    "sourceSha256": "D7849E2F430723ED697989E50B2820EE9B79AE147CDB6CB6F85445A2C6D49BC2",
+    "patches": [
+      {
+        "name": "api-access-hook",
+        "original": "ipV4(e,t,l){var n=l(\"niyd\"),a=l(\"fo2r\"),r=l(\"eWgO\"),i=l(\"Biv6\"),o=l(\"h6fL\"),s=l(\"B81s\");l.d(t,{},{U:function(e){let t,l,u,d=(0,n.c)(10),c=(0,a.Ul)(i.Dc),m=e?.hostId??c,g=(0,o.tn)(m),p=g?.authMethod===\"chatgpt\"||g?.authMethod===\"personalAccessToken\"||g?.authMethod===\"amazonBedrock\",f=g?.authMethod??null;d[0]!==m||d[1]!==f?(t={authMethod:f,hostId:m},d[0]=m,d[1]=f,d[2]=t):t=d[2];let{data:v,isPending:h}=(0,a._U)(s.b9,t),y=!!g?.isLoading||p&&h;d[3]!==v||d[4]!==y||d[5]!==p?(l=p&&!y&&null!=v?(0,r.W6)(v):null,d[3]=v,d[4]=y,d[5]=p,d[6]=l):l=d[6];let w=l;return d[7]!==y||d[8]!==w?(u={serviceTierAccess:w,isLoading:y},d[7]=y,d[8]=w,d[9]=u):u=d[9],u}})}",
+        "patched": "ipV4(e,t,l){var n=l(\"niyd\"),a=l(\"fo2r\"),r=l(\"eWgO\"),i=l(\"Biv6\"),o=l(\"h6fL\"),s=l(\"B81s\");l.d(t,{},{U:function(e){let t,l,u,d=(0,n.c)(10),c=(0,a.Ul)(i.Dc),m=e?.hostId??c,g=(0,o.tn)(m),p=g?.authMethod===\"chatgpt\"||g?.authMethod===\"personalAccessToken\"||g?.authMethod===\"amazonBedrock\"||g?.authMethod===\"apikey\",f=g?.authMethod??null;d[0]!==m||d[1]!==f?(t={authMethod:f,hostId:m},d[0]=m,d[1]=f,d[2]=t):t=d[2];let{data:v,isPending:h}=(0,a._U)(s.b9,t),y=!!g?.isLoading||p&&h;d[3]!==v||d[4]!==y||d[5]!==p?(l=p&&!y&&null!=v?(g?.authMethod===\"apikey\"?{fast:(0,r.W6)(v).fast,ultrafast:!1}:(0,r.W6)(v)):null,d[3]=v,d[4]=y,d[5]=p,d[6]=l):l=d[6];let w=l;return d[7]!==y||d[8]!==w?(u={serviceTierAccess:w,isLoading:y},d[7]=y,d[8]=w,d[9]=u):u=d[9],u}})}"
+      },
+      {
+        "name": "api-model-tier-0",
+        "original": "(0,T.bs)(ei?.models,t.model)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,T.bs)(ei?.models,t.model))"
+      },
+      {
+        "name": "api-model-tier-1",
+        "original": "(0,T.bs)(ei?.models,t??e)",
+        "patched": "(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)((0,T.bs)(ei?.models,t??e))"
+      }
+    ],
+    "patchedSha256": "35A41E763F7943F7B9A04F3E1B5FCB48F91E4CFBC9D11961A77A93EF7A6192AD"
+  },
+  {
+    "url": "app://-/assets/async/440541.547c4916e6.js",
+    "sourceSha256": "DCCECE74C6F1ECEC0700BFBFA6149CF7EA11883B705093949E14FAE62A505B3F",
+    "patches": [
+      {
+        "name": "current-model-options",
+        "original": "t1=!nR&&null!=ty&&th.availableOptions.length>1",
+        "patched": "camTiers=((list,model,access)=>{if(access?.fast!==true||model==null||list.some(t=>t.iconKind===\"fast\"))return list;const current=(m=>m!=null&&m.additionalSpeedTiers?.includes(\"fast\")&&!m.serviceTiers?.some(t=>t.id===\"priority\"||t.id===\"fast\")?{...m,serviceTiers:[...(m.serviceTiers??[]),{id:\"priority\",name:\"Fast\",description:\"\"}]}:m)(model);const fast=(0,eP.HN)(current).find(t=>t.iconKind===\"fast\"&&(0,h.uw)(t.value,access));return fast?[...(list.length?list:(0,eP.HN)(null)),fast]:list})(th.availableOptions,tb,ty),t1=!nR&&null!=ty&&camTiers.length>1"
+      },
+      {
+        "name": "current-model-selection",
+        "original": "t8=th.selectedServiceTier;if(lE[46]!==t8||lE[47]!==th.availableOptions){let e;lE[49]!==t8?(e=e=>e.value===t8,lE[49]=t8,lE[50]=e):e=lE[50],ld=th.availableOptions.find(e),lE[46]=t8,lE[47]=th.availableOptions,lE[48]=ld}else ld=lE[48];let t9=ld,oe=th.availableOptions.filter(e7),",
+        "patched": "t8=th.selectedServiceTier;if(lE[46]!==t8||lE[47]!==camTiers){let e;lE[49]!==t8?(e=e=>e.value===t8,lE[49]=t8,lE[50]=e):e=lE[50],ld=camTiers.find(e),lE[46]=t8,lE[47]=camTiers,lE[48]=ld}else ld=lE[48];let t9=ld,oe=camTiers.filter(e7),"
+      },
+      {
+        "name": "current-model-picker",
+        "original": "serviceTierOptions:t1?th.availableOptions:[]",
+        "patched": "serviceTierOptions:t1?camTiers:[]"
+      }
+    ],
+    "patchedSha256": "58F675C09CD6641358598DFCE2CC1C801DF27D9BBAF8DAC0BE878F49F6A03D3A"
+  }
+]

@@ -166,7 +166,7 @@ public sealed partial class CodexCliService
     private static long _windowsClientLaunchGeneration;
     private static long _officialAccountDisplayGeneration;
     private static readonly SemaphoreSlim OfficialAccountDisplayGate = new(1, 1);
-    private static readonly TimeSpan WindowsClientGracefulShutdownTimeout = TimeSpan.FromSeconds(0.75);
+    private static readonly TimeSpan WindowsClientGracefulShutdownTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan WindowsClientForceShutdownTimeout = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan WindowsClientRuntimeStableDuration = TimeSpan.FromSeconds(3);
     private static bool _sqliteProviderInitialized;
@@ -433,13 +433,17 @@ public sealed partial class CodexCliService
         bool allowWhileOfficialClientRunning = false,
         bool includeGlobalState = true)
     {
-        if (!allowWhileOfficialClientRunning && IsOfficialWindowsClientRunning())
-        {
-            return false;
-        }
-
+        // The post-exit monitor can wake in the middle of an account switch. The switch
+        // already prunes the catalog itself. Never race its database handoff to Electron.
+        using var switchMutex = new Mutex(false, WindowsClientSwitchMutexName);
+        var acquired = false;
         try
         {
+            try { acquired = switchMutex.WaitOne(TimeSpan.Zero); }
+            catch (AbandonedMutexException) { acquired = true; }
+            if (!acquired || (!allowWhileOfficialClientRunning && IsOfficialWindowsClientRunning()))
+                return false;
+
             var codexHome = GetDefaultCodexHome();
             var deletedThreadIds = SharedHistoryService.LoadDeletedThreadIds(codexHome);
             string? backupDirectory = null;
@@ -500,6 +504,10 @@ public sealed partial class CodexCliService
             // Sidebar cleanup is best-effort.  A locked/corrupt desktop cache must never
             // prevent the account manager or PAT gateway from starting.
             return false;
+        }
+        finally
+        {
+            if (acquired) switchMutex.ReleaseMutex();
         }
     }
 
@@ -2421,16 +2429,18 @@ public sealed partial class CodexCliService
                         shutdownTargets,
                         shutdownNativeFastPorts,
                         launchGeneration,
-                        OfficialCodexRecoveryReleaseTimeout) ||
+                        OfficialCodexRecoveryReleaseTimeout, out var blocker) ||
                     !WaitForOfficialCodexSwitchQuiescence(
                         launchGeneration,
-                        OfficialCodexRecoveryReleaseTimeout))
+                        OfficialCodexRecoveryReleaseTimeout, out blocker))
                 {
-                    throw new TimeoutException(
-                        "Codex did not remain fully closed before CLI credential preparation. " +
-                        "Shared credentials were not changed; close Codex completely and retry.");
+                    throw new TimeoutException(DescribeShutdownBlocker(blocker));
                 }
 
+                EnsureDesktopDatabaseReady(GetDefaultCodexHome(), launchGeneration, beforeSwitch: true);
+                if (!WaitForOfficialCodexSwitchQuiescence(
+                        launchGeneration, OfficialCodexRecoveryReleaseTimeout, out blocker))
+                    throw new TimeoutException(DescribeShutdownBlocker(blocker));
                 var cliProjection = ProjectWindowsClientAccount(
                     account,
                     status,
@@ -2582,7 +2592,8 @@ public sealed partial class CodexCliService
             {
                 try
                 {
-                    mutexAcquired = switchMutex.WaitOne(TimeSpan.Zero);
+                    // A short post-exit sidebar cleanup may own the same mutex.
+                    mutexAcquired = switchMutex.WaitOne(TimeSpan.FromSeconds(3));
                 }
                 catch (AbandonedMutexException)
                 {
@@ -2656,14 +2667,12 @@ public sealed partial class CodexCliService
                         shutdownTargets,
                         shutdownNativeFastPorts,
                         launchGeneration,
-                        OfficialCodexRecoveryReleaseTimeout) ||
+                        OfficialCodexRecoveryReleaseTimeout, out var blocker) ||
                     !WaitForOfficialCodexSwitchQuiescence(
                         launchGeneration,
-                        OfficialCodexRecoveryReleaseTimeout))
+                        OfficialCodexRecoveryReleaseTimeout, out blocker))
                 {
-                    throw new TimeoutException(
-                        "Codex did not remain fully closed, or a native bridge port did not release cleanly. " +
-                        "Account credentials were not changed; close Codex completely and retry.");
+                    throw new TimeoutException(DescribeShutdownBlocker(blocker));
                 }
 
                 // A stopped official client no longer owns its persisted sidebar cache. Prune
@@ -2672,6 +2681,7 @@ public sealed partial class CodexCliService
                 // while Codex was still open.
                 LaunchPhase("launch-old-processes-exited", "旧 Codex 已退出，正在检查本地历史索引…",
                     $"count={shutdownTargets.Count}");
+                EnsureDesktopDatabaseReady(GetDefaultCodexHome(), launchGeneration, beforeSwitch: true);
                 LaunchPhase("launch-history-maintenance-start", "正在检查本地历史索引…");
                 var historyRepair = CodexRolloutHistoryRepairService.TryRepairLaggingPaginatedRollouts(
                     GetDefaultCodexHome(),
@@ -2680,6 +2690,11 @@ public sealed partial class CodexCliService
                 // NormalizeDesktopSidebarState runs immediately below on .codex-global-state.{json,sqlite};
                 // skip repeating that global-state scan here so we only prune session_index and catalogs once.
                 TryPruneDeletedDesktopSidebarState(includeGlobalState: false);
+                // Maintenance can take time. A manually reopened client must never have
+                // its credentials changed, even if the original snapshot is long gone.
+                if (!WaitForOfficialCodexSwitchQuiescence(
+                        launchGeneration, OfficialCodexRecoveryReleaseTimeout, out blocker))
+                    throw new TimeoutException(DescribeShutdownBlocker(blocker));
                 LaunchPhase("launch-history-maintenance-complete", "历史检查完成，正在准备新配置…",
                     $"scanned_files={historyRepair.ScannedFiles}; scanned_bytes={historyRepair.ScannedBytes}; " +
                     $"repaired_records={historyRepair.RepairedRecords}; deferred={historyRepair.WorkDeferred}");
@@ -2831,6 +2846,12 @@ public sealed partial class CodexCliService
                 }
 
             }
+            catch (OperationCanceledException) when (CurrentLaunchCancellation.IsCancellationRequested)
+            {
+                // A newer click owns the next activation. Do not relaunch the old
+                // profile via the dual-login recovery path.
+                throw;
+            }
             catch (Exception ex)
             {
                 projection.ClientLaunchStarted = false;
@@ -2953,10 +2974,10 @@ public sealed partial class CodexCliService
                 failedLaunchTargets,
                 failedLaunchPorts,
                 launchGeneration,
-                OfficialCodexRecoveryReleaseTimeout) ||
+                OfficialCodexRecoveryReleaseTimeout, out _) ||
             !WaitForOfficialCodexSwitchQuiescence(
                 launchGeneration,
-                OfficialCodexRecoveryReleaseTimeout))
+                OfficialCodexRecoveryReleaseTimeout, out _))
         {
             projection.FailedLaunchRecoveryError =
                 "失败的 Codex 进程或端口未完全释放，未在运行中的客户端下回写旧凭据。";
@@ -4678,6 +4699,8 @@ public sealed partial class CodexCliService
         SanitizeCuratedPluginManifests(codexHome);
         LaunchPhase("launch-plugin-check-complete", "插件检查完成，正在打开 Codex…");
 
+        EnsureDesktopDatabaseReady(codexHome, launchGeneration, beforeSwitch: false);
+        ThrowIfLaunchSuperseded();
         return mode switch
         {
             WindowsClientMode.OfficialCodex => LaunchOfficialCodex(
@@ -5099,10 +5122,10 @@ public sealed partial class CodexCliService
                 shutdownTargets,
                 releasePorts,
                 launchGeneration,
-                OfficialCodexRecoveryReleaseTimeout) ||
+                OfficialCodexRecoveryReleaseTimeout, out _) ||
             !WaitForOfficialCodexSwitchQuiescence(
                 launchGeneration,
-                OfficialCodexRecoveryReleaseTimeout))
+                OfficialCodexRecoveryReleaseTimeout, out _))
         {
             WriteWindowsClientLaunchDiagnostic(
                 "official-clean-restart-release-timeout",
@@ -5114,6 +5137,8 @@ public sealed partial class CodexCliService
             return false;
         }
 
+        if (!WaitForDesktopDatabase(GetDefaultCodexHome(), launchGeneration, DesktopDatabaseTimeout, out _))
+            return false;
         var retryLogBaseline = CaptureOfficialCodexLaunchLogBaseline();
         WindowsClientActivationIdentity retryIdentity;
         try
@@ -5209,7 +5234,7 @@ public sealed partial class CodexCliService
             shutdownTargets,
             releasePorts,
             launchGeneration,
-            OfficialCodexRecoveryReleaseTimeout);
+            OfficialCodexRecoveryReleaseTimeout, out _);
         WriteWindowsClientLaunchDiagnostic(
             released
                 ? "official-clean-restart-cleanup-complete"
@@ -5221,76 +5246,33 @@ public sealed partial class CodexCliService
         IReadOnlyList<WindowsClientProcessSnapshot> shutdownTargets,
         IReadOnlyCollection<int> nativeFastPorts,
         long launchGeneration,
-        TimeSpan timeout)
+        TimeSpan timeout,
+        out string blocker)
     {
         if (shutdownTargets.Count == 0 && nativeFastPorts.Count == 0)
         {
-            return IsCurrentWindowsClientLaunchGeneration(launchGeneration);
+            blocker = IsCurrentWindowsClientLaunchGeneration(launchGeneration) ? "" : "superseded";
+            return blocker.Length == 0;
         }
-
-        var deadline = DateTime.UtcNow + timeout;
-        var stableReleasedSamples = 0;
-        while (DateTime.UtcNow < deadline)
+        return WaitForStableShutdown(launchGeneration, timeout, () =>
         {
-            if (!IsCurrentWindowsClientLaunchGeneration(launchGeneration))
-            {
-                return false;
-            }
-
-            var processesReleased = AreWindowsClientProcessSnapshotsReleased(shutdownTargets);
-            var portsReleased = nativeFastPorts.All(IsOfficialNativeFastCdpPortAvailable);
-            if (processesReleased && portsReleased)
-            {
-                stableReleasedSamples++;
-                if (stableReleasedSamples >= 2)
-                {
-                    return true;
-                }
-            }
-            else
-            {
-                stableReleasedSamples = 0;
-            }
-
-            Thread.Sleep(50);
-        }
-
-        return false;
+            if (!AreWindowsClientProcessSnapshotsReleased(shutdownTargets)) return "old-process";
+            return FindBridgeBlocker(nativeFastPorts, requireOfficialOwner: false);
+        }, out blocker);
     }
 
     private static bool WaitForOfficialCodexSwitchQuiescence(
         long launchGeneration,
-        TimeSpan timeout)
+        TimeSpan timeout,
+        out string blocker)
     {
-        var deadline = DateTime.UtcNow + timeout;
-        var stableQuiescentSamples = 0;
-        while (DateTime.UtcNow < deadline)
+        var candidates = OfficialNativeFastCdpPortCandidates();
+        return WaitForStableShutdown(launchGeneration, timeout, () =>
         {
-            if (!IsCurrentWindowsClientLaunchGeneration(launchGeneration))
-            {
-                return false;
-            }
-
-            var processScanAvailable = TryAreOfficialCodexProcessesAbsent(out var processesAbsent);
-            var managerOwnedCdpOwnerAbsent = !OfficialNativeFastCdpPortCandidates().Any(
-                port => TryGetOfficialCodexLoopbackListenerIdentity(port, out _));
-            if (processScanAvailable && processesAbsent && managerOwnedCdpOwnerAbsent)
-            {
-                stableQuiescentSamples++;
-                if (stableQuiescentSamples >= 2)
-                {
-                    return true;
-                }
-            }
-            else
-            {
-                stableQuiescentSamples = 0;
-            }
-
-            Thread.Sleep(50);
-        }
-
-        return false;
+            if (!TryAreOfficialCodexProcessesAbsent(out var absent)) return "process-scan";
+            if (!absent) return "official-process";
+            return FindBridgeBlocker(candidates, requireOfficialOwner: true);
+        }, out blocker);
     }
 
     private static bool TryAreOfficialCodexProcessesAbsent(out bool processesAbsent)
@@ -5524,6 +5506,8 @@ public sealed partial class CodexCliService
         long? expectedLaunchGeneration = null)
     {
         var launchGeneration = expectedLaunchGeneration ?? BeginWindowsClientLaunchGeneration();
+        if (!WaitForDesktopDatabase(GetDefaultCodexHome(), launchGeneration, DesktopDatabaseTimeout, out _))
+            return false;
         try
         {
             var launchStartedUtc = DateTime.UtcNow;
@@ -8837,7 +8821,7 @@ public sealed partial class CodexCliService
         createdBackupPath = null;
         EnsureSqliteProvider();
         bool needsProviderMigration;
-        using (var inspect = new SqliteConnection("Data Source=" + stateDatabasePath))
+        using (var inspect = CreateDesktopConnection(stateDatabasePath))
         {
             inspect.Open();
             using (var busy = inspect.CreateCommand())
@@ -8867,7 +8851,7 @@ public sealed partial class CodexCliService
 
         var backupDir = EnsureProjectionBackupDirectory(projection);
         createdBackupPath = BackupSqliteDatabase(stateDatabasePath, backupDir, backupFileName);
-        using var connection = new SqliteConnection("Data Source=" + stateDatabasePath);
+        using var connection = CreateDesktopConnection(stateDatabasePath);
         connection.Open();
         using (var busy = connection.CreateCommand())
         {
@@ -10417,6 +10401,14 @@ public sealed partial class CodexCliService
             },
             new JsonSerializerOptions { WriteIndented = true });
         WriteTextAtomically(GetActiveAccountStatePath(normalizedProfileHome), contents);
+    }
+
+    internal static bool IsActiveCompatibleApiForNativeSpeed()
+    {
+        var home = Path.GetFullPath(GetDefaultCodexHome());
+        return TryReadActiveAccountState(home, out var key, out var accountHome, out var mode) &&
+               mode is DesktopSelectionModeChatGptCompatibleApi or DesktopSelectionModeDirectCompatibleApi &&
+               IsActiveAccountCredentialCurrent(home, key, accountHome, mode);
     }
 
     private static bool TryReadActiveAccountState(
@@ -13876,7 +13868,7 @@ public sealed partial class CodexCliService
 
         try
         {
-            var gracefulTargets = new List<Process>();
+            var closeRequested = false;
             foreach (var process in processes)
             {
                 try
@@ -13889,7 +13881,7 @@ public sealed partial class CodexCliService
                     if (process.MainWindowHandle != IntPtr.Zero &&
                         process.CloseMainWindow())
                     {
-                        gracefulTargets.Add(process);
+                        closeRequested = true;
                     }
                     // Renderer/helper processes are deliberately left alive until the main
                     // window has had time to flush its profile and close its app-server. A
@@ -13902,7 +13894,11 @@ public sealed partial class CodexCliService
                 }
             }
 
-            WaitForProcessesToExit(gracefulTargets, WindowsClientGracefulShutdownTimeout);
+            // The last window can disappear before the database-owning helper exits.
+            // One shared deadline, with immediate return as soon as all targets exit.
+            WaitForProcessesToExit(processes, closeRequested
+                ? WindowsClientGracefulShutdownTimeout : TimeSpan.FromMilliseconds(500));
+            var forcedCount = 0;
 
             // Use one shared force-stop budget instead of adding a timeout for every
             // renderer/helper process. This bounds shutdown even when Codex has many children.
@@ -13920,6 +13916,7 @@ public sealed partial class CodexCliService
                         // own PID + start time + name + executable-path snapshot and is stopped
                         // individually.
                         process.Kill();
+                        forcedCount++;
                     }
                 }
                 catch
@@ -13929,6 +13926,8 @@ public sealed partial class CodexCliService
                 }
             }
             WaitForProcessesToExit(processes, WindowsClientForceShutdownTimeout);
+            WriteWindowsClientLaunchDiagnostic("windows-client-shutdown-complete",
+                $"verified={processes.Count}; close_requested={closeRequested}; forced={forcedCount}");
         }
         finally
         {
@@ -15543,8 +15542,8 @@ public sealed partial class CodexCliService
             File.Delete(backupPath);
         }
 
-        using var source = new SqliteConnection("Data Source=" + path);
-        using var destination = new SqliteConnection("Data Source=" + backupPath);
+        using var source = CreateDesktopConnection(path);
+        using var destination = CreateDesktopConnection(backupPath, SqliteOpenMode.ReadWriteCreate);
         source.Open();
         destination.Open();
         source.BackupDatabase(destination);
@@ -16775,17 +16774,15 @@ public sealed partial class CodexCliService
         string? backupPath,
         bool existedBefore)
     {
-        foreach (var suffix in new[] { "-wal", "-shm" })
-        {
-            var sidecar = targetPath + suffix;
-            if (File.Exists(sidecar))
-            {
-                ClearReadOnlyAttribute(sidecar);
-                File.Delete(sidecar);
-            }
-        }
-
-        RestoreFile(targetPath, backupPath, existedBefore);
+        // These migrations only edit existing databases. Never remove a newly created
+        // database or unlink WAL/SHM files that may still be mapped by another process.
+        if (!existedBefore || string.IsNullOrWhiteSpace(backupPath)) return;
+        EnsureSqliteProvider();
+        using var backup = CreateDesktopConnection(backupPath, SqliteOpenMode.ReadOnly);
+        using var target = CreateDesktopConnection(targetPath, SqliteOpenMode.ReadWriteCreate);
+        backup.Open();
+        target.Open();
+        backup.BackupDatabase(target);
     }
 
     private static void ClearReadOnlyAttribute(string path)

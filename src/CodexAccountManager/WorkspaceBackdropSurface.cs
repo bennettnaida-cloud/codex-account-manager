@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -30,6 +31,9 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
         [typeof(ControlStyles), typeof(bool)]);
 
     private Bitmap? _staticBackdropCache;
+    // Only retain artwork. Never cache UI text, controls or the animated layer.
+    private const long InactiveSkyBudget = 24L * 1024 * 1024;
+    private readonly List<(ThemeMode Mode, int Dpi, int Palette, Bitmap Sky)> _inactiveSkies = [];
     private Bitmap? _backdropCache;
     private Size _cacheSize;
     private int _cacheDpi;
@@ -48,9 +52,13 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
     /// light themes (`极光浅色`, `青瓷浅色`) use a bright, airy daylight-luminous pastel aurora canvas.
     /// </summary>
     public static bool UsesDarkCosmicBackdrop(ThemeMode mode) =>
-        mode is ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark;
+        mode is ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark or ThemeMode.Galaxy;
 
-    private static bool UsesAnimatedAmethystMeteors(ThemeMode mode) =>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Control? GalaxyHeader { get; set; }
+
+    private static bool UsesAnimatedMeteors(ThemeMode mode) =>
+        mode == ThemeMode.Galaxy ||
         (mode == ThemeMode.AmethystDark && AmethystThemeArtwork.AssetsAvailable()) ||
         (mode == ThemeMode.AmethystLight && AmethystThemeArtwork.LightAssetsAvailable());
 
@@ -74,7 +82,8 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
     {
         ArgumentNullException.ThrowIfNull(palette);
         var paletteHash = ComputePaletteHash(palette);
-        var cosmicBase = ResolveBackdropSpec(resolvedThemeMode, palette).GradientStops[0];
+        var cosmicBase = resolvedThemeMode == ThemeMode.Galaxy
+            ? palette.FormBackColor : ResolveBackdropSpec(resolvedThemeMode, palette).GradientStops[0];
         if (_resolvedThemeMode == resolvedThemeMode &&
             _cachePaletteHash == paletteHash &&
             _palette != null)
@@ -84,6 +93,7 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
             return;
         }
 
+        if (_resolvedThemeMode != resolvedThemeMode) RememberStaticSky();
         _resolvedThemeMode = resolvedThemeMode;
         _palette = palette;
         BackColor = cosmicBase;
@@ -93,6 +103,41 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
         {
             Invalidate(invalidateChildren: true);
         }
+    }
+
+    private void RememberStaticSky()
+    {
+        if (_staticBackdropCache is not { } sky) return;
+        static long Bytes(Bitmap b) => 4L * b.Width * b.Height;
+        var bytes = Bytes(sky);
+        if (bytes > InactiveSkyBudget) return;
+        for (var i = _inactiveSkies.Count - 1; i >= 0; i--)
+        {
+            var previous = _inactiveSkies[i];
+            if (previous.Mode == _resolvedThemeMode || bytes + Bytes(previous.Sky) > InactiveSkyBudget)
+            {
+                previous.Sky.Dispose();
+                _inactiveSkies.RemoveAt(i);
+            }
+            else bytes += Bytes(previous.Sky);
+        }
+        _inactiveSkies.Add((_resolvedThemeMode, _cacheDpi, _cachePaletteHash, sky));
+        _staticBackdropCache = null;
+    }
+
+    private Bitmap? TakeStaticSky(Size size, int paletteHash)
+    {
+        for (var i = 0; i < _inactiveSkies.Count; i++)
+        {
+            var entry = _inactiveSkies[i];
+            if (entry.Mode != _resolvedThemeMode) continue;
+            _inactiveSkies.RemoveAt(i);
+            if (entry.Dpi == DeviceDpi && entry.Palette == paletteHash && entry.Sky.Size == size)
+                return entry.Sky;
+            entry.Sky.Dispose();
+            break;
+        }
+        return null;
     }
 
     public void ReleaseBackdropCache()
@@ -320,6 +365,8 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
             _meteorAnimationTimer.Tick -= HandleMeteorAnimationTick;
             _meteorAnimationTimer.Dispose();
             ReleaseBackdropCache();
+            foreach (var entry in _inactiveSkies) entry.Sky.Dispose();
+            _inactiveSkies.Clear();
         }
         base.Dispose(disposing);
     }
@@ -350,6 +397,12 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
         return false;
     }
 
+    internal void PrepareInitialFrame()
+    {
+        if (!IsDisposed && ClientSize.Width > 1 && ClientSize.Height > 1)
+            _ = EnsureBackdropCache();
+    }
+
     private Bitmap? EnsureBackdropCache()
     {
         var size = ClientSize;
@@ -371,15 +424,19 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
         ReleaseBackdropCache();
         var dpiScale = Math.Max(1F, DeviceDpi / 96F);
         var resolution = DeviceDpi > 0 ? DeviceDpi : 96F;
-        if (UsesAnimatedAmethystMeteors(_resolvedThemeMode))
+        if (UsesAnimatedMeteors(_resolvedThemeMode))
         {
-            var staticBitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
-            staticBitmap.SetResolution(resolution, resolution);
-            using (var staticGraphics = Graphics.FromImage(staticBitmap))
+            var staticBitmap = TakeStaticSky(size, paletteHash);
+            if (staticBitmap == null)
             {
+                staticBitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+                staticBitmap.SetResolution(resolution, resolution);
+                using var staticGraphics = Graphics.FromImage(staticBitmap);
                 staticGraphics.SmoothingMode = SmoothingMode.AntiAlias;
                 staticGraphics.CompositingMode = CompositingMode.SourceOver;
-                staticGraphics.CompositingQuality = CompositingQuality.HighQuality;
+                // Avoid per-pixel gamma correction on the full-screen translucent
+                // layers. This does not affect the text or controls painted above.
+                staticGraphics.CompositingQuality = CompositingQuality.AssumeLinear;
                 staticGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 RenderBackdrop(staticGraphics, new RectangleF(0F, 0F, size.Width, size.Height), _resolvedThemeMode, palette, dpiScale);
             }
@@ -406,13 +463,7 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
                     size.Height,
                     GraphicsUnit.Pixel);
 
-                AmethystThemeArtwork.RenderAnimatedMeteors(
-                    compositeGraphics,
-                    new RectangleF(0F, 0F, size.Width, size.Height),
-                    dpiScale,
-                    (float)_meteorClock.Elapsed.TotalSeconds,
-                    _resolvedThemeMode == ThemeMode.AmethystLight,
-                    _prevMeteorRects);
+                RenderSkyMotion(compositeGraphics, size, dpiScale, _prevMeteorRects);
             }
 
             _staticBackdropCache = staticBitmap;
@@ -489,7 +540,7 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
 
     private bool CanAnimateMeteors()
     {
-        if (!UsesAnimatedAmethystMeteors(_resolvedThemeMode) ||
+        if (!UsesAnimatedMeteors(_resolvedThemeMode) ||
             IsDisposed ||
             Disposing ||
             !IsHandleCreated ||
@@ -539,6 +590,19 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
         }
     }
 
+    private void RenderSkyMotion(Graphics graphics, Size size, float scale, List<Rectangle> rects)
+    {
+        var seconds = (float)_meteorClock.Elapsed.TotalSeconds;
+        if (_resolvedThemeMode == ThemeMode.Galaxy)
+        {
+            var height = Math.Min(size.Height, GalaxyHeader?.Height ?? (int)(102 * scale));
+            GalaxyArtwork.DrawMotion(graphics, new Rectangle(0, 0, size.Width, height), scale, seconds, rects);
+            return;
+        }
+        AmethystThemeArtwork.RenderAnimatedMeteors(graphics, new RectangleF(PointF.Empty, size),
+            scale, seconds, _resolvedThemeMode == ThemeMode.AmethystLight, rects);
+    }
+
     private void HandleMeteorAnimationTick(object? sender, EventArgs e)
     {
         if (!CanAnimateMeteors())
@@ -554,8 +618,6 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
             _ = EnsureBackdropCache();
             return;
         }
-
-        var scrollingActive = HasScrollingDescendant(this);
 
         var cacheBounds = new Rectangle(0, 0, _backdropCache.Width, _backdropCache.Height);
         var dpiScale = Math.Max(1F, DeviceDpi / 96F);
@@ -581,13 +643,7 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
                 }
             }
 
-            AmethystThemeArtwork.RenderAnimatedMeteors(
-                graphics,
-                new RectangleF(0F, 0F, _backdropCache.Width, _backdropCache.Height),
-                dpiScale,
-                (float)_meteorClock.Elapsed.TotalSeconds,
-                _resolvedThemeMode == ThemeMode.AmethystLight,
-                _currMeteorRects);
+            RenderSkyMotion(graphics, _backdropCache.Size, dpiScale, _currMeteorRects);
         }
 
         _dirtyMeteorRects.Clear();
@@ -603,7 +659,22 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
         _prevMeteorRects.Clear();
         _prevMeteorRects.AddRange(_currMeteorRects);
 
-        if (scrollingActive)
+        // The Galaxy animation is confined to the header, a sibling of the
+        // scrolling viewport. Do not traverse or invalidate the list on its ticks.
+        if (_resolvedThemeMode == ThemeMode.Galaxy && GalaxyHeader is { } header)
+        {
+            if (header.IsDisposed || !header.Visible || !header.IsHandleCreated) return;
+            foreach (var dirty in _dirtyMeteorRects)
+            {
+                var clip = Rectangle.Intersect(dirty, header.ClientRectangle);
+                if (clip.Width <= 0 || clip.Height <= 0) continue;
+                header.Invalidate(clip, invalidateChildren: false);
+                InvalidateIntersectingDescendants(header, clip);
+            }
+            return;
+        }
+
+        if (_resolvedThemeMode != ThemeMode.Galaxy && HasScrollingDescendant(this))
         {
             return;
         }
@@ -753,6 +824,12 @@ internal sealed class WorkspaceBackdropPanel : Panel, IBackdropSurface
         ThemePalette? palette,
         float dpiScale)
     {
+        if (themeMode == ThemeMode.Galaxy && palette != null)
+        {
+            GalaxyArtwork.DrawSky(graphics, bounds, dpiScale, palette);
+            return;
+        }
+
         if (themeMode == ThemeMode.PureWhite)
         {
             RenderPureWhiteBackdrop(graphics, bounds, palette);

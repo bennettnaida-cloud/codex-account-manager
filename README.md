@@ -17,9 +17,9 @@ Codex Account Manager 是一个在本机运行的 Codex 多账号管理器。它
 
 也可以打开 [Latest Release](https://github.com/bennettnaida-cloud/codex-account-manager/releases/tag/latest) 查看版本、发布时间和全部文件。
 
-当前发布版本为 **2.4.20**：沿用 2.4.17 轻量安装包与自动更新免重下 CLI 机制（内置 Codex CLI 0.163.0）；修复首次安装管理器并登录兼容 API 中转站后原有聊天记录与侧边栏自定义目录“看不见”的多重根因——支持将本地 `state_5.sqlite`（含任意第三方/自定义中转站 `model_provider`）及新版桌面端 `sqlite/codex.db` 物化目录全量无损对齐至当前活跃账号，适配 Codex Desktop 26.1201+ 新增的 `.codex-global-state.sqlite` 与 `electron-owner-atoms:signed-out` 作用域（自动同步原官方账号下的自定义聊天目录至中转站 `__local__` 桶，并保持侧边栏展开与全局时间序列表视图），补齐 CLI 启动与配置复用重启时的历史数据库对齐，并在管理器内置「聊天记录」查询中显式跨全部 `modelProviders` 拉取；同时保留 2.4.19 的紧凑卡片布局比例与满载快重试（Capacity Relay）功能。macOS 同步升级至 2.4.20 以保持双端发布版本一致。详见 [2.4.20 更新说明](docs/release-2.4.20.md)。
+当前发布版本为 **2.4.37**，Windows 和 macOS 均内置 Codex CLI `0.177.3`。Windows 自动更新会优先复用已通过校验的同版本 CLI。首次安装请使用上方完整安装包。
 
-保留旧会话续聊用量统计、轮换、逐账号代理与模型目录，以及升级时同步桌面和任务栏快捷方式。本次快速模式适配 Windows OpenAI.Codex 26.1120.6357.0（ChatGPT.exe），已完成首次加载回归和本机用户确认；未来客户端版本及第三方上游仍需按实际协议验证。
+Windows 新增“星河紫”动态主题，改进切号时的进程退出检测和本地数据库占用处理。从“账号切换”页点“Codex 启动”后，在支持的桌面版中可通过输入框的推理面板选择快速模式。已适配 Windows Codex 26.1120 和 26.1209 的部分构建。可用选项取决于模型及工作区权限，实际处理档位与费用以服务方为准。
 
 ## 这个项目解决什么问题
 

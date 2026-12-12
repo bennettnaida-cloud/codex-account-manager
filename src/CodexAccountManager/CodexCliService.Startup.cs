@@ -561,6 +561,7 @@ public sealed partial class CodexCliService
 
     private static void ValidateOfficialCodexStartupObservation()
     {
+        ValidateSwitchReadiness();
         LocalPatGateway.ValidateDesktopStartupPreparation();
         ValidateNonDestructiveStartupPolicy();
         var selectedPorts = 0;

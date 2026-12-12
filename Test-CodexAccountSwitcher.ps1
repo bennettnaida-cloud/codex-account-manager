@@ -2778,8 +2778,8 @@ if ($cliServiceSource -notmatch 'ProcessName\.Equals\("ChatGPT"' -or
     $cliServiceSource -notmatch 'SanitizeCuratedPluginManifests' -or
     $cliServiceSource -notmatch 'MaxPluginDefaultPromptLength\s*=\s*128' -or
     $cliServiceSource -notmatch 'OpenNewTaskAfterOfficialCodexLaunchInBackground' -or
-    $cliServiceSource -notmatch 'WindowsClientGracefulShutdownTimeout\s*=\s*TimeSpan\.FromSeconds\(0\.75\)' -or
-    $cliServiceSource -notmatch 'WaitForProcessesToExit\(gracefulTargets, WindowsClientGracefulShutdownTimeout\)' -or
+    $cliServiceSource -notmatch 'WindowsClientGracefulShutdownTimeout\s*=\s*TimeSpan\.FromSeconds\(3\)' -or
+    $cliServiceSource -notmatch 'WaitForProcessesToExit\(processes, closeRequested\s*\?\s*WindowsClientGracefulShutdownTimeout' -or
     $cliServiceSource -match 'process\.WaitForExit\(60000\)') {
     throw 'Windows client restart must close Codex with shared deadlines, sanitize the launch environment, and keep successful-launch readiness checks in the background.'
 }

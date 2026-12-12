@@ -465,8 +465,8 @@ try {
     $bundledCliVersion = $bundledCliVersion.Trim()
     # Independent of VERSION: ordinary manager releases must reuse this CLI.
     # Change only for an explicit compatibility/security fix or user request.
-    if ($bundledCliVersion -ne '0.163.0') {
-        throw "Unexpected Codex CLI $bundledCliVersion. This release line is pinned to 0.163.0; manager version bumps must not change it."
+    if ($bundledCliVersion -ne '0.177.3') {
+        throw "Unexpected Codex CLI $bundledCliVersion. This release line is pinned to 0.177.3; manager version bumps must not change it."
     }
     [IO.File]::WriteAllText(
         (Join-Path $packageRoot 'required-cli-version.txt'),

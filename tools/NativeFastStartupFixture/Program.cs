@@ -6,7 +6,7 @@ using CodexAccountManager;
 var root = Path.GetFullPath(args[0]);
 var fixture = Path.Combine(root, "tools/NativeFastStartupFixture");
 var mode = args.Length > 1 ? args[1] : "normal";
-if (mode is not ("normal" or "late" or "changed")) throw new ArgumentException("Unknown test mode");
+if (mode is not ("normal" or "combined" or "late" or "changed")) throw new ArgumentException("Unknown test mode");
 var sources = args.Length > 2 ? Path.GetFullPath(args[2]) : Path.Combine(root, ".tools/fast-2413");
 var run = Path.Combine(root, ".tools/native-fast-startup-fixture/run-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(run);
@@ -15,13 +15,16 @@ using (var reservation = new System.Net.Sockets.TcpListener(System.Net.IPAddress
 { reservation.Server.ExclusiveAddressUse=true; reservation.Start(); }
 var bridge = typeof(CodexCliService).Assembly.GetType("CodexAccountManager.CodexNativeFastBridge")!;
 const BindingFlags Flags = BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Static|BindingFlags.Instance;
+bridge.GetField("_useManagedApiPicker",Flags)!.SetValue(null,true);
 async Task<object?> Call(Type type, object? obj, string name, params object?[] arguments)
 {
     var result = type.GetMethod(name, Flags)!.Invoke(obj, arguments);
     if (result is Task task) { await task; return task.GetType().GetProperty("Result")?.GetValue(task); }
     return result;
 }
-var psi = new ProcessStartInfo(Path.Combine(root,"macos/node_modules/electron/dist/electron.exe"))
+var electron = args.Length > 3 ? Path.GetFullPath(args[3]) :
+    Path.Combine(root,"macos/node_modules/electron/dist/electron.exe");
+var psi = new ProcessStartInfo(electron)
 { UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true, RedirectStandardError=true };
 psi.ArgumentList.Add(Path.Combine(fixture,"main.cjs")); psi.ArgumentList.Add(run); psi.ArgumentList.Add(mode);
 psi.ArgumentList.Add(sources);
@@ -79,7 +82,7 @@ try
     if(worker==null) throw new Exception("New page was not gated before execution");
     for(int i=0;i<150&&!File.Exists(Path.Combine(run,"result.json"));i++) await Task.Delay(100);
     var result=JsonDocument.Parse(File.ReadAllText(Path.Combine(run,"result.json")));
-    var expectFast=mode=="normal";
+    var expectFast=mode is "normal" or "combined";
     if(result.RootElement.GetProperty("fast").GetBoolean()!=expectFast) throw new Exception("Wrong API hook outcome for "+mode);
     if(result.RootElement.GetProperty("loads").GetInt32()!=1) throw new Exception("Renderer unexpectedly reloaded");
     for(int i=0;i<30&&!ready;i++) await Task.Delay(100);

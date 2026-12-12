@@ -8,6 +8,9 @@ public sealed class AppSettings
 {
     [JsonIgnore] public bool LoadFailed { get; internal set; }
     public ThemeMode ThemeMode { get; set; } = ThemeMode.PureWhite;
+    // Read the last theme selected in the preview builds once on upgrade.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ThemeMode? PreviewThemeMode { get; set; }
     public WindowsClientMode WindowsClientMode { get; set; } =
         global::CodexAccountManager.WindowsClientMode.OfficialCodex;
     public string? CurrentAccountName { get; set; }
@@ -81,7 +84,8 @@ public enum ThemeMode
     NebulaDark = 4,
     AmethystDark = 5,
     AmethystLight = 6,
-    PureWhite = 7
+    PureWhite = 7,
+    Galaxy = 8
 }
 
 public sealed class ThemePalette
@@ -177,7 +181,8 @@ public sealed class ThemeService
                                    throw new JsonException("Settings file deserialized to null.");
                 // Legacy value 0 selected the retired client; all desktop launches now use official Codex.
                 deserialized.WindowsClientMode = WindowsClientMode.OfficialCodex;
-                deserialized.ThemeMode = NormalizeThemeMode(deserialized.ThemeMode);
+                deserialized.ThemeMode = NormalizeThemeMode(deserialized.PreviewThemeMode ?? deserialized.ThemeMode);
+                deserialized.PreviewThemeMode = null;
                 deserialized.LoadFailed = false;
                 settings = deserialized;
                 return true;
@@ -315,6 +320,14 @@ public sealed class ThemeService
             if (new AppSettings().WindowsClientMode != WindowsClientMode.OfficialCodex ||
                 new WindowsClientAccountProjection().ClientMode != WindowsClientMode.OfficialCodex)
                 throw new InvalidOperationException("New settings and account projections must default to official Codex.");
+            File.WriteAllText(path, "{\"ThemeMode\":5,\"PreviewThemeMode\":8}");
+            var preview = service.LoadSettings();
+            if (preview.ThemeMode != ThemeMode.Galaxy || preview.PreviewThemeMode != null)
+                throw new InvalidOperationException("The theme selected in the preview did not migrate.");
+            preview.ThemeMode = ThemeMode.AmethystDark;
+            service.SaveSettings(preview);
+            if (service.LoadSettings().ThemeMode != ThemeMode.AmethystDark)
+                throw new InvalidOperationException("A stale preview preference replaced the newly selected theme.");
             // Corrupt JSON must be backed up, flag LoadFailed/SettingsLoadFailed, and never be overwritten by fallback saves.
             const string corruptJson = "{not-valid-json";
             File.WriteAllText(path, corruptJson);
@@ -345,6 +358,7 @@ public sealed class ThemeService
         {
             ThemeMode.AmethystDark => CreateAmethystDarkPalette(),
             ThemeMode.AmethystLight => CreateAmethystLightPalette(),
+            ThemeMode.Galaxy => CreateGalaxyPalette(),
             _ => CreatePureWhitePalette()
         };
     }
@@ -352,6 +366,7 @@ public sealed class ThemeService
     internal static ThemeMode NormalizeThemeMode(ThemeMode mode) => mode switch
     {
         ThemeMode.PureWhite => ThemeMode.PureWhite,
+        ThemeMode.Galaxy => ThemeMode.Galaxy,
         ThemeMode.Light or ThemeMode.PorcelainLight or ThemeMode.AmethystLight => ThemeMode.AmethystLight,
         ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark => ThemeMode.AmethystDark,
         _ => ThemeMode.PureWhite
@@ -612,6 +627,27 @@ public sealed class ThemeService
             ShadowColor = Color.FromArgb(76, 48, 148),
             DisabledColor = Color.FromArgb(216, 212, 236),
             ProgressTrackColor = Color.FromArgb(214, 208, 240)
+        };
+    }
+
+    private static ThemePalette CreateGalaxyPalette()
+    {
+        static Color C(int rgb) => Color.FromArgb(255, Color.FromArgb(rgb));
+        return new ThemePalette
+        {
+            FormBackColor = C(0x100D21), SurfaceColor = C(0x1B1732), SurfaceAltColor = C(0x292344),
+            SidebarColor = C(0x100E20), CardColor = C(0x201C38),
+            BorderColor = C(0x40395E), DividerColor = C(0x393253),
+            PrimaryColor = C(0x7644DE), PrimaryHoverColor = C(0x885BED), PrimaryPressedColor = C(0x6135C8),
+            AccentColor = C(0xC3AEFF), SecondaryAccentColor = C(0xAA84FF), TertiaryAccentColor = C(0xEC9CE7),
+            FocusColor = C(0xCAB2FF), SoftButtonColor = C(0x2F2949), SoftButtonHoverColor = C(0x423665),
+            InputBackColor = C(0x19152F), TextColor = C(0xF6F4FF), MutedTextColor = C(0xACA6CA),
+            StatusBackColor = C(0x141125), SuccessColor = C(0x74E7C1), WarningColor = C(0xFFD48E),
+            DangerColor = C(0xFF879B), SidebarTextColor = C(0xF3EDFF), SidebarMutedTextColor = C(0xB9B4D1),
+            SidebarHoverColor = C(0x211D38), SidebarSelectedColor = C(0x35265F),
+            SidebarBorderColor = C(0x33294F), HeroStartColor = C(0x251944), HeroEndColor = C(0x512690),
+            HeroTextColor = Color.White, HeroMutedTextColor = C(0xD7CAFF), ShadowColor = C(0x080617),
+            DisabledColor = C(0x302B47), ProgressTrackColor = C(0x3B3455)
         };
     }
 

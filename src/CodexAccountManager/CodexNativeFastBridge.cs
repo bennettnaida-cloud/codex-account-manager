@@ -400,6 +400,8 @@ internal static partial class CodexNativeFastBridge
                     "The Codex CDP port is not owned by the verified Codex process.");
             }
 
+            _useManagedApiPicker = CodexCliService.IsActiveCompatibleApiForNativeSpeed();
+            Log("renderer_managed_api_picker", $"active={_useManagedApiPicker}");
             using var cancellation = new CancellationTokenSource();
             Console.CancelKeyPress += (_, eventArgs) =>
             {
@@ -4480,7 +4482,7 @@ internal static partial class CodexNativeFastBridge
 
         private IEnumerable<RendererPatchProfile> ActiveFetchProfiles() =>
             _selectedProfile == null ? Array.Empty<RendererPatchProfile>() :
-            IsReviewedChunkUrl(_selectedProfile.BundleUrl) ? ChunkRendererProfiles : [_selectedProfile];
+            IsReviewedChunkUrl(_selectedProfile.BundleUrl) ? ActiveChunkProfiles() : [_selectedProfile];
 
         private bool IsActiveFetchUrl(string? url) => ActiveFetchProfiles().Any(p => p.BundleUrl == url);
 

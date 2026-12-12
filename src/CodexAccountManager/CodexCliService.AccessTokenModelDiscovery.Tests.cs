@@ -113,6 +113,19 @@ public sealed partial class CodexCliService
                 scheduleBackgroundRefresh: () => oauthBg++) &&
                 requests == staleSwrBefore && oauthBg == 1,
                 "interactive official OAuth launch without verified cache must defer remote discovery to background");
+            var versionFetches = 0;
+            Check(!await RefreshAccessTokenCatalogCoreAsync(oauthAccount, "fixture-identity", false, false, () => true,
+                _ =>
+                {
+                    versionFetches++;
+                    return Task.FromResult((remote.DeepClone().AsArray(), "0.177.1"));
+                }, CancellationToken.None, "0.177.1", allowStaleBackgroundRefresh: true,
+                scheduleBackgroundRefresh: () => oauthBg++) &&
+                versionFetches == 1 && oauthBg == 1 &&
+                ReadVerifiedAccessTokenCatalog(path, "fixture-identity", out _, out var desktopVersion) != null &&
+                desktopVersion == "0.177.1",
+                "interactive launch must refresh a different client's verified model catalog before projecting it");
+            File.WriteAllText(path + ".refresh.json", JsonSerializer.Serialize(stale));
             mode = "503";
             Check(!await Refresh(false, true), "offline startup may reuse the same credential's verified last-good catalog");
             mode = "401";

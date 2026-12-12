@@ -10,8 +10,8 @@ import { isForbiddenPrivateFile, scanSensitiveTextFile } from './release-privacy
 
 const ELECTRON_PAYLOAD = 'electron-v43.8.1-darwin-arm64.zip';
 const ELECTRON_SHA256 = '01bb5d8756d220002ed5f8dccfb5a01391c4b919667af7156257cf5252e3e8ae';
-const CODEX_CLI_PAYLOAD = 'openai-codex-0.163.0-darwin-arm64.tgz';
-const CODEX_CLI_SHA256 = '1193ff4ce72387a5d6c34820b54a9dc57d007c67a958e8acb4715924facd3c31';
+const CODEX_CLI_PAYLOAD = 'openai-codex-0.177.3-darwin-arm64.tgz';
+const CODEX_CLI_SHA256 = '36c1be20358cb69de2152265ebede052e9fc5cc0160f26a739d429e87cebe357';
 const CODEX_CLI_FILES = JSON.parse(await readFile(new URL('./codex-cli-payload-files.json', import.meta.url), 'utf8'));
 const LOOSE_FILES = ['一键安装.command', '卸载.command', 'README.md', 'app-version.txt'];
 const EXPECTED_CHECKSUM_FILES = new Set([
@@ -119,12 +119,12 @@ function verifyCodexCliPayload(codexCliTgz) {
   const metadata = JSON.parse(runTar([
     '-xOzf', codexCliTgz, 'package/vendor/aarch64-apple-darwin/codex-package.json',
   ], { maxBuffer: 1_048_576 }));
-  if (packageJson?.name !== '@openai/codex' || packageJson?.version !== '0.163.0-darwin-arm64' ||
+  if (packageJson?.name !== '@openai/codex' || packageJson?.version !== '0.177.3-darwin-arm64' ||
       packageJson?.os?.length !== 1 || packageJson.os[0] !== 'darwin' ||
       packageJson?.cpu?.length !== 1 || packageJson.cpu[0] !== 'arm64' ||
-      metadata?.version !== '0.163.0' || metadata?.target !== 'aarch64-apple-darwin' ||
+      metadata?.version !== '0.177.3' || metadata?.target !== 'aarch64-apple-darwin' ||
       metadata?.entrypoint !== 'bin/codex') {
-    throw new Error('Codex CLI metadata 与固定的 0.163.0 Apple Silicon 版本不一致。');
+    throw new Error('Codex CLI metadata 与固定的 0.177.3 Apple Silicon 版本不一致。');
   }
 }
 

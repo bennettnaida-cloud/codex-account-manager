@@ -31,6 +31,18 @@ static class Program
             }
         }
 
+        var uiPreview = Array.IndexOf(args, "--ui-preview");
+        if (uiPreview >= 0 && uiPreview + 1 < args.Length)
+        {
+            try
+            {
+                ApplicationConfiguration.Initialize();
+                Form1.RenderUiPreview(args[uiPreview + 1], args.Contains("--capture-motion"));
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        }
+
         if (args.Contains("--pack-cli-zstd", StringComparer.OrdinalIgnoreCase))
         {
             return PayloadArchiveTool.RunPackCommand(args);

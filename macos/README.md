@@ -11,7 +11,7 @@ Access Token 账号通过独立后台网关访问 `127.0.0.1:8317`。网关只�
 ## 版本固定
 
 - Electron `43.8.1`
-- Codex CLI `0.163.0`
+- Codex CLI `0.177.3`
 - `@electron/get` `5.0.0`
 - 目标架构：`darwin-arm64`（Apple Silicon）
 - 最低系统：macOS 12
@@ -42,7 +42,7 @@ Windows 构建机不会展开 macOS `.app`，因此不需要 Windows 符号链�
 ## 发布内容
 
 - `payload/electron-v43.8.1-darwin-arm64.zip`
-- `payload/openai-codex-0.163.0-darwin-arm64.tgz`
+- `payload/openai-codex-0.177.3-darwin-arm64.tgz`
 - `payload/app.asar`
 - `payload/AppIcon.icns`
 - `一键安装.command`

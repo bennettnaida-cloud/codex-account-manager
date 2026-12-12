@@ -87,11 +87,17 @@ internal static class AmethystThemeArtwork
         return _nebulaLight != null;
     }
 
+    internal static void DrawNebulaLayer(Graphics graphics, RectangleF bounds, float opacity)
+    {
+        EnsureLoaded();
+        if (_nebula != null) DrawCover(graphics, _nebula, bounds, opacity);
+    }
+
     internal static void Render(Graphics graphics, RectangleF bounds, float dpiScale)
     {
         EnsureLoaded();
         var previousInterpolation = graphics.InterpolationMode;
-        graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        graphics.InterpolationMode = InterpolationMode.Bilinear;
         try
         {
             FillVertical(graphics, bounds, [Color.FromArgb(14, 12, 24), Canvas], [0F, 1F]);
@@ -122,6 +128,7 @@ internal static class AmethystThemeArtwork
             DrawStars(graphics, bounds, dpiScale);
             if (_planet != null)
             {
+                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 DrawPlanet(graphics, _planet, bounds, dpiScale);
             }
         }
@@ -135,7 +142,7 @@ internal static class AmethystThemeArtwork
     {
         EnsureLoaded();
         var previousInterpolation = graphics.InterpolationMode;
-        graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        graphics.InterpolationMode = InterpolationMode.Bilinear;
         try
         {
             FillVertical(
@@ -384,22 +391,31 @@ internal static class AmethystThemeArtwork
         graphics.FillRectangle(brush, bounds);
     }
 
-    private static void FillRadial(Graphics graphics, RectangleF ellipse, Color center)
+    // Large, soft glows have no fine detail. Rasterize the gradient on a small
+    // surface and stretch it, leaving stars, planet edges and text at native DPI.
+    internal static void FillRadial(Graphics graphics, RectangleF ellipse, Color center, bool galaxy = false)
     {
         if (ellipse.Width <= 1F || ellipse.Height <= 1F)
         {
             return;
         }
 
+        const int edge = 192;
+        using var glow = new Bitmap(edge, edge, PixelFormat.Format32bppPArgb);
         using var path = new GraphicsPath();
-        path.AddEllipse(ellipse);
+        path.AddEllipse(0, 0, edge, edge);
         using var brush = new PathGradientBrush(path)
         {
             CenterColor = center,
-            SurroundColors = [Color.FromArgb(0, center)],
-            FocusScales = new PointF(0.05F, 0.05F)
+            SurroundColors = [Color.FromArgb(0, center)]
         };
-        graphics.FillPath(brush, path);
+        if (galaxy)
+            brush.Blend = new Blend { Positions = [0, .45F, .8F, 1], Factors = [0, .12F, .55F, 1] };
+        else
+            brush.FocusScales = new PointF(.05F, .05F);
+        using (var g = Graphics.FromImage(glow))
+            g.FillPath(brush, path);
+        graphics.DrawImage(glow, ellipse);
     }
 
     private static void DrawCover(Graphics graphics, Bitmap image, RectangleF bounds, float opacity)

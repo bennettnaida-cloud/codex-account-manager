@@ -74,7 +74,12 @@ internal enum ModernButtonGlyph
     SystemConfig,
     ProxyManagement,
     Plus,
-    Refresh
+    Refresh,
+    Play,
+    Phone,
+    Terminal,
+    Fold,
+    Unfold
 }
 
 internal interface IBackdropSurface
@@ -426,6 +431,9 @@ internal sealed class ModernButton : Button
     public int IconWidth { get; set; } = 30;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool CenterGlyphWithText { get; set; }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool AutoShrinkText { get; set; } = true;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -661,6 +669,15 @@ internal sealed class ModernButton : Button
         var hasIcon = IconGlyph != ModernButtonGlyph.None || !string.IsNullOrEmpty(IconText);
         if (hasIcon && IconWidth > 0)
         {
+            int gap = CenterGlyphWithText ? (int)Math.Round(5 * DeviceDpi / 96F) : 8;
+            if (CenterGlyphWithText)
+            {
+                var natural = TextRenderer.MeasureText(graphics, Text, Font, Size.Empty,
+                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
+                var inset = Math.Max(0, (content.Width - natural - IconWidth - gap) / 2);
+                content.X += inset;
+                content.Width -= inset;
+            }
             var iconRect = new Rectangle(content.Left, content.Top, IconWidth, content.Height);
             if (ShowIconTile && IconTileColor.A > 0)
             {
@@ -696,8 +713,8 @@ internal sealed class ModernButton : Button
                     TextFormatFlags.NoPrefix);
             }
 
-            content.X += IconWidth + 8;
-            content.Width = Math.Max(1, content.Width - IconWidth - 8);
+            content.X += IconWidth + gap;
+            content.Width = Math.Max(1, content.Width - IconWidth - gap);
             flags &= ~TextFormatFlags.HorizontalCenter;
             flags |= TextFormatFlags.Left;
         }
@@ -754,6 +771,9 @@ internal sealed class ModernButton : Button
     {
         var scale = Math.Max(1F, DeviceDpi / 96F);
         var size = Math.Min(13.5F * scale, Math.Max(11F, Math.Min(iconRect.Width, iconRect.Height) * 0.56F));
+        if (CenterGlyphWithText) size = Math.Min(IconWidth, 14 * scale);
+        else if (!ShowIconTile && Name.StartsWith("SidebarNav", StringComparison.Ordinal))
+            size = Math.Min(IconWidth, 18 * scale);
         var cx = iconRect.Left + (iconRect.Width / 2F);
         var cy = iconRect.Top + (iconRect.Height / 2F);
         var r = size / 2F;
@@ -767,6 +787,26 @@ internal sealed class ModernButton : Button
 
         switch (glyph)
         {
+            case ModernButtonGlyph.Play:
+                graphics.DrawPolygon(pen, new PointF[] {
+                    new(cx-r*.56F, cy-r*.78F), new(cx+r*.77F, cy), new(cx-r*.56F, cy+r*.78F) });
+                break;
+            case ModernButtonGlyph.Phone:
+                using (var phone = UiDesign.CreateRoundedPath(new RectangleF(cx-r*.59F,cy-r*.92F,r*1.18F,r*1.84F), scale*1.5F))
+                    graphics.DrawPath(pen, phone);
+                graphics.DrawLine(pen, cx-r*.12F, cy+r*.53F, cx+r*.12F, cy+r*.53F);
+                break;
+            case ModernButtonGlyph.Terminal:
+                graphics.DrawLines(pen, new PointF[] {
+                    new(cx-r*.82F,cy-r*.58F), new(cx-r*.23F,cy), new(cx-r*.82F,cy+r*.58F) });
+                graphics.DrawLine(pen, cx, cy+r*.58F, cx+r*.86F, cy+r*.58F);
+                break;
+            case ModernButtonGlyph.Fold:
+            case ModernButtonGlyph.Unfold:
+                var rise = glyph == ModernButtonGlyph.Fold ? r*.3F : -r*.3F;
+                graphics.DrawLines(pen, new PointF[] {
+                    new(cx-r*.64F,cy+rise), new(cx,cy-rise), new(cx+r*.64F,cy+rise) });
+                break;
             case ModernButtonGlyph.AccountSwitch:
                 // Opposing horizontal swap arrows
                 var topY = cy - (r * 0.42F);

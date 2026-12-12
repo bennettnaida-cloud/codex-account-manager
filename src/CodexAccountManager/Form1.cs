@@ -227,6 +227,7 @@ public partial class Form1 : Form
         ["未分类", "已归档", "已置顶"];
     private static readonly (string Label, ThemeMode Mode)[] ThemeOptions =
     [
+        ("星河紫", ThemeMode.Galaxy),
         ("暖米白", ThemeMode.PureWhite),
         ("紫晶星环", ThemeMode.AmethystDark),
         ("星梦浅色", ThemeMode.AmethystLight)
@@ -443,7 +444,8 @@ public partial class Form1 : Form
 
     public Form1(
         bool preserveExistingPatGatewayOnStartup = false,
-        bool refreshNativeFastBridgeOnStartup = false)
+        bool refreshNativeFastBridgeOnStartup = false,
+        bool renderSample = false)
     {
         _preserveExistingPatGatewayOnStartup = preserveExistingPatGatewayOnStartup;
         _refreshNativeFastBridgeOnStartup = refreshNativeFastBridgeOnStartup;
@@ -453,6 +455,7 @@ public partial class Form1 : Form
         _passiveQuotaMonitoring = new PassiveQuotaMonitoringService(_store.RootPath);
         _quotaSnapshotStore = new QuotaSnapshotStore(_store.RootPath);
         _appSettings = _themeService.LoadSettings();
+        _appearance = renderSample ? ThemeMode.Galaxy : _appSettings.ThemeMode;
         if (!double.IsFinite(_appSettings.PatAutoRotationUsedPercentThreshold))
         {
             _appSettings.PatAutoRotationUsedPercentThreshold =
@@ -462,11 +465,12 @@ public partial class Form1 : Form
             _appSettings.PatAutoRotationUsedPercentThreshold,
             95D,
             99D);
-        _palette = _themeService.GetPalette(_appSettings.ThemeMode);
+        _palette = _themeService.GetPalette(_appearance);
         _currentAccountName = _appSettings.CurrentAccountName;
 
         BuildUi();
         ApplyTheme(renderCards: false);
+        if (renderSample) return;
         LoadAccounts();
         ConfigureQuotaAutoRefresh();
         ConfigureAutomaticModelCatalogRefresh();
@@ -501,6 +505,34 @@ public partial class Form1 : Form
     {
         base.OnLoad(e);
         ApplyInitialWindowBounds();
+        // Prepare the large background before Windows exposes the first client frame.
+        PerformLayout();
+        _contentPanel?.PrepareInitialFrame();
+        if (_renderedWorkspaceWidth > 0 && WindowState != FormWindowState.Minimized)
+        {
+            _layoutRefreshTimer.Stop();
+            if (_renderedWorkspaceWidth != GetWorkspaceWidth())
+                RenderCards();
+        }
+    }
+
+    protected override void OnLayout(LayoutEventArgs levent)
+    {
+        // An iconic window has an empty client area. Docking the table to that size
+        // collapses the workspace to 1x1, discards the sky and resets the scrollbars.
+        // Keep the last real layout until Windows supplies the restored client bounds.
+        if (WindowState == FormWindowState.Minimized ||
+            ClientSize.Width <= 1 || ClientSize.Height <= 1)
+            return;
+        base.OnLayout(levent);
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        // Paint the complete client tree before startup tasks can occupy the UI thread.
+        if (!_formClosed && WindowState != FormWindowState.Minimized)
+            NativeWindowTheme.FlushViewportNow(this);
+        base.OnShown(e);
     }
 
     protected override void Dispose(bool disposing)
@@ -744,6 +776,7 @@ public partial class Form1 : Form
         var sidebar = new Panel
         {
             Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
             Padding = new Padding(16, 20, 16, 18),
             Name = "Sidebar",
             BackColor = _palette.SidebarColor
@@ -753,11 +786,13 @@ public partial class Form1 : Form
             if (sidebar.Width <= 1 || sidebar.Height <= 1) return;
             using var dividerPen = new Pen(_palette.SidebarBorderColor, 1F);
             e.Graphics.DrawLine(dividerPen, sidebar.Width - 1, 0, sidebar.Width - 1, sidebar.Height);
+            if (IsGalaxy) DrawGalaxySidebar(e.Graphics, sidebar);
         };
         layout.Controls.Add(sidebar, 0, 0);
 
         var logo = new PictureBox
         {
+            Name = "ManagerIcon",
             Width = 36,
             Height = 36,
             SizeMode = PictureBoxSizeMode.Zoom,
@@ -811,7 +846,7 @@ public partial class Form1 : Form
         _themeModePicker.SetItems(ThemeOptions.Select(option => option.Label));
         _themeModePicker.SelectedIndex = Array.FindIndex(
             ThemeOptions,
-            option => option.Mode == _appSettings.ThemeMode);
+            option => option.Mode == _appearance);
         if (_themeModePicker.SelectedIndex < 0)
         {
             _themeModePicker.SelectedIndex = 0;
@@ -890,7 +925,7 @@ public partial class Form1 : Form
             Name = "Content",
             BackColor = _palette.FormBackColor
         };
-        content.SetTheme(ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode), _palette);
+        content.SetTheme(ThemeService.ResolveEffectiveThemeMode(_appearance), _palette);
         layout.Controls.Add(content, 1, 0);
 
         var contentLayout = _contentLayout = new BufferedTableLayoutPanel
@@ -926,6 +961,7 @@ public partial class Form1 : Form
             Name = "HeaderPanel"
         };
         contentLayout.Controls.Add(header, 0, 0);
+        content.GalaxyHeader = header;
 
         _headerTitle.Text = "账号切换";
         _headerTitle.Left = 18;
@@ -1008,6 +1044,7 @@ public partial class Form1 : Form
             Radius = 10
         };
         header.Controls.Add(_searchShell);
+        InstallGalaxySearchHint();
 
         // Keep the bulk quota probe as a persistent control so its progress/handler survive
         // list refreshes. It is reparented to the first quota account-group header rather
@@ -1332,13 +1369,10 @@ public partial class Form1 : Form
         }
 
         _windowWasMinimized = false;
-        _layoutRefreshTimer.Stop();
-        _contentLayout?.PerformLayout();
-        _accountLayout.PerformLayout();
-        _cardsPanel.PerformLayout();
+        PerformLayout();
         _layoutRefreshTimer.Stop();
 
-        var restoredWidth = _cardsPanel.Width;
+        var restoredWidth = _cardsViewportHost?.Width ?? _cardsPanel.Width;
         if (restoredWidth <= 0)
         {
             return;
@@ -1347,13 +1381,9 @@ public partial class Form1 : Form
         _lastCardsPanelOuterWidth = restoredWidth;
         var restoredWorkspaceWidth = GetWorkspaceWidth();
 
-        // Minimizing does not invalidate the existing page model or its controls.  A full
-        // RenderCards call here used to dispose every row immediately after Windows made
-        // the Form visible again.  While that synchronous rebuild was running, DWM could
-        // briefly expose the empty parent background.  Keep the completed control tree,
-        // update only its responsive widths, and paint the already-themed frame now.
-        Invalidate(invalidateChildren: true);
-        Update();
+        // Flush child windows as well as the form. Updating just the parent leaves
+        // the workspace blank until its own WM_PAINT messages get serviced.
+        NativeWindowTheme.FlushViewportNow(this);
         if (_renderedWorkspaceWidth > 0 &&
             restoredWorkspaceWidth != _renderedWorkspaceWidth)
         {
@@ -1365,7 +1395,8 @@ public partial class Form1 : Form
             {
                 BeginInvoke((Action)(() =>
                 {
-                    if (_formClosed || IsDisposed)
+                    if (_formClosed || IsDisposed || WindowState == FormWindowState.Minimized ||
+                        _renderedWorkspaceWidth == GetWorkspaceWidth())
                     {
                         return;
                     }
@@ -1376,39 +1407,6 @@ public partial class Form1 : Form
             catch (InvalidOperationException)
             {
             }
-            return;
-        }
-
-        ResizeExistingWorkspaceCards();
-    }
-
-    private void ResizeExistingWorkspaceCards()
-    {
-        if (_cardsPanel.IsDisposed || _cardsPanel.Controls.Count == 0)
-        {
-            return;
-        }
-
-        var workspaceWidth = GetWorkspaceWidth();
-        if (workspaceWidth <= 0)
-        {
-            return;
-        }
-
-        _cardsPanel.SuspendLayout();
-        try
-        {
-            foreach (Control card in _cardsPanel.Controls)
-            {
-                if (card.Dock == DockStyle.None && card.Width != workspaceWidth)
-                {
-                    card.Width = workspaceWidth;
-                }
-            }
-        }
-        finally
-        {
-            _cardsPanel.ResumeLayout(performLayout: true);
         }
     }
 
@@ -1505,7 +1503,8 @@ public partial class Form1 : Form
             {
                 ShowWindow(Handle, SwRestore);
             }
-            WindowState = FormWindowState.Normal;
+            if (WindowState == FormWindowState.Minimized)
+                WindowState = FormWindowState.Normal;
         }
         Activate();
         BringToFront();
@@ -1594,6 +1593,11 @@ public partial class Form1 : Form
 
         var footer = _sidebarFooter;
         var sidebar = footer.Parent;
+        if (IsGalaxy)
+        {
+            LayoutGalaxySidebar(sidebar, footer, _managerAppearanceLabel);
+            return;
+        }
         var scale = DpiScaleFactor;
         var hasUpdate = _updateAvailableButton.Visible;
         var updateBtnHeight = Math.Max(36, (int)Math.Round(38 * scale));
@@ -1605,7 +1609,7 @@ public partial class Form1 : Form
             : labelHeight + gapSmall + pickerHeight;
 
         var sideInset = _systemConfigNavButton.Left;
-        var footerWidth = Math.Max(160, _systemConfigNavButton.Width);
+        var footerWidth = Math.Max(1, sidebar.ClientSize.Width - 2 * sideInset);
         _updateAvailableButton.SetBounds(0, 0, footerWidth, updateBtnHeight);
         var labelTop = hasUpdate ? updateBtnHeight + gapSmall : 0;
         _managerAppearanceLabel.SetBounds(2, labelTop, Math.Max(120, footerWidth - 4), labelHeight);
@@ -1661,8 +1665,8 @@ public partial class Form1 : Form
 
     private void ApplyTheme(bool renderCards = true)
     {
-        _palette = _themeService.GetPalette(_appSettings.ThemeMode);
-        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        _palette = _themeService.GetPalette(_appearance);
+        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appearance);
         var isDark = ThemeStyler.IsDark(_palette);
         BackColor = _palette.FormBackColor;
         _contentPanel?.SetTheme(resolvedThemeMode, _palette);
@@ -1678,13 +1682,22 @@ public partial class Form1 : Form
             }
         }
 
-        ApplyThemeRecursive(this);
+        ApplyThemeRecursive(this, skipAccountRows: renderCards &&
+            _activeView == WorkspaceView.AccountSwitch && !_showAccountDetail);
+        ApplyWorkspaceLayout();
         _proxySidebar?.ApplyPalette(_palette);
         ThemeStyler.ApplyInput(_searchBox, _palette);
         if (_searchShell != null)
         {
             ThemeStyler.ApplyInputShell(_searchShell, _palette);
-            if (isDark)
+            if (IsGalaxy)
+            {
+                _searchShell.FillColor = _palette.InputBackColor;
+                _searchShell.BorderColor = Color.FromArgb(100, 86, 150);
+                _searchShell.FocusBorderColor = _palette.FocusColor;
+                _searchShell.GlyphColor = _palette.AccentColor;
+            }
+            else if (isDark)
             {
                 _searchShell.FillColor = UiDesign.Blend(_palette.InputBackColor, _palette.HeroStartColor, 0.24F);
                 _searchShell.BorderColor = Color.FromArgb(148, UiDesign.Blend(_palette.BorderColor, _palette.AccentColor, 0.42F));
@@ -1695,6 +1708,7 @@ public partial class Form1 : Form
             {
                 _searchShell.FillColor = resolvedThemeMode switch
                 {
+                    ThemeMode.Galaxy => Color.White,
                     ThemeMode.PureWhite => Color.FromArgb(244, 241, 235),
                     ThemeMode.AmethystLight => Color.FromArgb(241, 236, 254),
                     ThemeMode.PorcelainLight => Color.FromArgb(250, 253, 252),
@@ -1702,6 +1716,7 @@ public partial class Form1 : Form
                 };
                 _searchShell.BorderColor = resolvedThemeMode switch
                 {
+                    ThemeMode.Galaxy => Color.FromArgb(199, 221, 220),
                     ThemeMode.PureWhite => Color.FromArgb(226, 222, 214),
                     ThemeMode.AmethystLight => Color.FromArgb(196, 186, 238),
                     ThemeMode.PorcelainLight => Color.FromArgb(199, 223, 218),
@@ -1732,18 +1747,22 @@ public partial class Form1 : Form
         ApplySidebarNavButtons();
         if (renderCards)
         {
-            RenderCards();
+            // Consume any pending resize here. The final layout and chrome are
+            // already in place, so only build the card controls once.
+            _layoutRefreshTimer.Stop();
+            RenderCards(skipChromeUpdate: true);
         }
         Invalidate(true);
     }
 
     private Color GetWorkspaceChromeTitleColor()
     {
-        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appearance);
         return resolvedThemeMode switch
         {
             ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark => _palette.HeroTextColor,
             ThemeMode.PureWhite => Color.FromArgb(44, 42, 39),
+            ThemeMode.Galaxy => _palette.TextColor,
             ThemeMode.AmethystLight => Color.FromArgb(31, 27, 46),
             ThemeMode.PorcelainLight => Color.FromArgb(19, 43, 40),
             _ => Color.FromArgb(19, 29, 54)
@@ -1752,11 +1771,12 @@ public partial class Form1 : Form
 
     private Color GetWorkspaceChromeSubtitleColor()
     {
-        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appearance);
         return resolvedThemeMode switch
         {
             ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark => UiDesign.Blend(_palette.HeroMutedTextColor, Color.White, 0.28F),
             ThemeMode.PureWhite => Color.FromArgb(124, 119, 112),
+            ThemeMode.Galaxy => _palette.HeroMutedTextColor,
             ThemeMode.AmethystLight => Color.FromArgb(105, 98, 132),
             ThemeMode.PorcelainLight => Color.FromArgb(72, 102, 98),
             _ => Color.FromArgb(75, 92, 126)
@@ -1765,11 +1785,12 @@ public partial class Form1 : Form
 
     private Color GetWorkspaceStatusTextColor()
     {
-        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appearance);
         return resolvedThemeMode switch
         {
             ThemeMode.Dark or ThemeMode.NebulaDark or ThemeMode.AmethystDark => UiDesign.Blend(_palette.HeroMutedTextColor, Color.White, 0.32F),
             ThemeMode.PureWhite => Color.FromArgb(106, 101, 94),
+            ThemeMode.Galaxy => _palette.MutedTextColor,
             ThemeMode.AmethystLight => Color.FromArgb(93, 86, 120),
             ThemeMode.PorcelainLight => Color.FromArgb(58, 86, 82),
             _ => Color.FromArgb(61, 78, 112)
@@ -1778,7 +1799,8 @@ public partial class Form1 : Form
 
     private byte GetFloatingCardOpacity(bool emphasized = false)
     {
-        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        if (IsGalaxy) return 255;
+        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appearance);
         if (resolvedThemeMode == ThemeMode.PureWhite)
         {
             return 255;
@@ -1802,7 +1824,8 @@ public partial class Form1 : Form
 
     private Color GetFloatingCardBorderColor(Color accent, bool emphasized = false)
     {
-        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        if (IsGalaxy) return emphasized ? UiDesign.Blend(_palette.BorderColor, accent, 0.42F) : _palette.BorderColor;
+        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appearance);
         if (resolvedThemeMode == ThemeMode.PureWhite)
         {
             return emphasized
@@ -1840,13 +1863,14 @@ public partial class Form1 : Form
 
     private Color GetFloatingCardShadowColor(bool emphasized = false)
     {
+        if (IsGalaxy) return Color.Transparent;
         var dark = ThemeStyler.IsDark(_palette);
         if (dark)
         {
             return Color.FromArgb(emphasized ? 104 : 78, 0, 0, 0);
         }
 
-        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appearance);
         return resolvedThemeMode switch
         {
             ThemeMode.PureWhite => Color.FromArgb(emphasized ? 18 : 10, 72, 66, 58),
@@ -1863,7 +1887,7 @@ public partial class Form1 : Form
             return;
         }
 
-        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appearance);
         switch (resolvedThemeMode)
         {
             case ThemeMode.Dark:
@@ -1882,6 +1906,14 @@ public partial class Form1 : Form
                 _headerPanel.SurfaceOpacity = 255;
                 _headerPanel.BorderColor = Color.FromArgb(232, 228, 220);
                 _headerPanel.DecorationColor = Color.Transparent;
+                _headerPanel.ShowStarfield = false;
+                break;
+
+            case ThemeMode.Galaxy:
+                _headerPanel.BackColor = _palette.FormBackColor;
+                _headerPanel.GradientColor = _headerPanel.BackColor;
+                _headerPanel.SurfaceOpacity = 0;
+                _headerPanel.BorderColor = Color.Transparent;
                 _headerPanel.ShowStarfield = false;
                 break;
 
@@ -1946,11 +1978,17 @@ public partial class Form1 : Form
 
     private void ApplyStatusBarTheme()
     {
-        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        var resolvedThemeMode = ThemeService.ResolveEffectiveThemeMode(_appearance);
         if (_statusBarPanel != null && !_statusBarPanel.IsDisposed)
         {
             switch (resolvedThemeMode)
             {
+                case ThemeMode.Galaxy:
+                    _statusBarPanel.BackColor = _palette.StatusBackColor;
+                    _statusBarPanel.GradientColor = _palette.StatusBackColor;
+                    _statusBarPanel.BorderColor = _palette.BorderColor;
+                    _statusBarPanel.SurfaceOpacity = 255;
+                    break;
                 case ThemeMode.Dark:
                     _statusBarPanel.BackColor = Color.FromArgb(6, 15, 32);
                     _statusBarPanel.GradientColor = Color.FromArgb(14, 26, 58);
@@ -2009,7 +2047,7 @@ public partial class Form1 : Form
         _statusBox.ForeColor = GetWorkspaceStatusTextColor();
     }
 
-    private void ApplyThemeRecursive(Control control)
+    private void ApplyThemeRecursive(Control control, bool skipAccountRows)
     {
         switch (control)
         {
@@ -2150,9 +2188,10 @@ public partial class Form1 : Form
 
         }
 
+        if (skipAccountRows && ReferenceEquals(control, _cardsPanel)) return;
         foreach (Control child in control.Controls)
         {
-            ApplyThemeRecursive(child);
+            ApplyThemeRecursive(child, skipAccountRows);
         }
     }
 
@@ -2241,7 +2280,7 @@ public partial class Form1 : Form
         panel.BackColor = _palette.FormBackColor;
         panel.UseBackdropSurface = true;
         panel.Name = "WorkspaceListPanel";
-        ApplyCardsHostScrollBarTheme(panel, ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode));
+        ApplyCardsHostScrollBarTheme(panel, ThemeService.ResolveEffectiveThemeMode(_appearance));
         if (_cardsViewportHost is { ClientSize: { Width: > 0, Height: > 0 } hostSize })
         {
             panel.Size = hostSize;
@@ -4263,6 +4302,7 @@ public partial class Form1 : Form
         _headerTitle.Text = GetWorkspaceTitle(_activeView);
         _headerSubtitle.Text = _activeView switch
         {
+            WorkspaceView.AccountSwitch when IsGalaxy => GalaxyAccountSummary(),
             WorkspaceView.AccountSwitch => "选择账号并用官方 Codex 或 CLI 启动。",
             WorkspaceView.UnifiedHistory => "查看、全文搜索和管理本地聊天。",
             WorkspaceView.StatusCheck => "检查登录状态并管理账号凭据。",
@@ -4312,6 +4352,7 @@ public partial class Form1 : Form
         _searchBox.PlaceholderText = _activeView == WorkspaceView.UnifiedHistory
             ? "搜索标题或对话内容"
             : "搜索账号";
+        UpdateGalaxySearchHint();
 
         if (_headerPanel != null)
         {
@@ -4356,7 +4397,7 @@ public partial class Form1 : Form
 
     private void ApplySidebarNavButton(Button button, bool selected)
     {
-        var resolvedMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        var resolvedMode = ThemeService.ResolveEffectiveThemeMode(_appearance);
         var amethystDark = resolvedMode == ThemeMode.AmethystDark;
         var amethystLight = resolvedMode == ThemeMode.AmethystLight;
         var pureWhite = resolvedMode == ThemeMode.PureWhite;
@@ -4418,16 +4459,31 @@ public partial class Form1 : Form
             modern.FocusColor = accent;
             modern.AccentColor = accent;
             modern.ShowAccent = selected;
+            modern.ShowIconTile = !IsGalaxy;
+            if (IsGalaxy)
+            {
+                modern.BorderColor = selected ? Color.FromArgb(98, 73, 160) : Color.Transparent;
+                modern.GradientBackColor = selected ? Color.FromArgb(64, _palette.PrimaryColor) : Color.Transparent;
+                modern.TextColor = selected ? _palette.SidebarTextColor : _palette.SidebarMutedTextColor;
+                modern.ShowAccent = false;
+                modern.HoverBackColor = selected ? _palette.SoftButtonHoverColor : _palette.SidebarHoverColor;
+            }
             modern.Invalidate();
         }
     }
 
     private void ChangeThemeMode()
     {
-        ClearWorkspaceViewCache();
         var selectedIndex = Math.Clamp(_themeModePicker.SelectedIndex, 0, ThemeOptions.Length - 1);
-        _appSettings.ThemeMode = ThemeOptions[selectedIndex].Mode;
+        if (_appearance == ThemeOptions[selectedIndex].Mode) return;
+        ClearWorkspaceViewCache();
+        _appearance = ThemeOptions[selectedIndex].Mode;
+        _appSettings.ThemeMode = _appearance;
         _themeService.SaveSettings(_appSettings);
+        // Batch the sidebar, viewport and theme changes under their common
+        // child window. Never suspend redraw on the top-level Form.
+        using var redraw = _contentPanel?.Parent is { } root
+            ? NativeWindowTheme.SuspendRedraw(root) : NativeWindowTheme.EmptyRedrawScope;
         ApplyTheme();
         _statusBox.Text = $"已切换外观模式：{_themeModePicker.Text}";
     }
@@ -4456,9 +4512,9 @@ public partial class Form1 : Form
 
         var compact = IsHeaderCompactMode();
         var showSearch = !compact;
-        var stacked = showSearch && headerWidth < Scale(HeaderHorizontalMinWidth);
+        var stacked = showSearch && headerWidth < Scale(IsGalaxy ? 460 : HeaderHorizontalMinWidth);
         var padX = Scale(22);
-        var textGap = 0;
+        var textGap = IsGalaxy ? Scale(3) : 0;
 
         var titleMeasured = TextRenderer.MeasureText(
             string.IsNullOrEmpty(_headerTitle.Text) ? "国Ag" : _headerTitle.Text,
@@ -4479,7 +4535,7 @@ public partial class Form1 : Form
         int targetHeroHeight;
         if (!showSearch)
         {
-            targetHeroHeight = Math.Max(Scale(CompactWorkspaceHeroHeight), textBlockHeight + Scale(14));
+            targetHeroHeight = Math.Max(Scale(IsGalaxy ? 86 : CompactWorkspaceHeroHeight), textBlockHeight + Scale(14));
             var topY = Math.Max(Scale(6), (targetHeroHeight - textBlockHeight) / 2);
             var maxTextWidth = Math.Max(Scale(160), headerWidth - (padX * 2));
             var titleWidth = Math.Min(maxTextWidth, Math.Max(Scale(120), titleMeasured.Width + Scale(14)));
@@ -4490,11 +4546,11 @@ public partial class Form1 : Form
         }
         else if (!stacked)
         {
-            targetHeroHeight = Math.Max(Scale(WorkspaceHeroHeight), Math.Max(textBlockHeight, searchHeight) + Scale(20));
+            targetHeroHeight = Math.Max(Scale(IsGalaxy ? 102 : WorkspaceHeroHeight), Math.Max(textBlockHeight, searchHeight) + Scale(20));
             var searchWidth = Math.Clamp(
-                (int)Math.Round(headerWidth * 0.34F),
-                Scale(230),
-                Scale(350));
+                (int)Math.Round(headerWidth * (IsGalaxy ? 0.28F : 0.34F)),
+                Scale(IsGalaxy ? 165 : 230),
+                Scale(IsGalaxy ? 272 : 350));
             var searchLeft = Math.Max(padX, headerWidth - padX - searchWidth);
             var searchTop = Math.Max(Scale(6), (targetHeroHeight - searchHeight) / 2);
             _searchShell.Padding = new Padding(Scale(38), Scale(6), Scale(10), Scale(6));
@@ -4502,6 +4558,7 @@ public partial class Form1 : Form
             _searchShell.Visible = true;
 
             var maxTextWidth = Math.Max(Scale(160), searchLeft - padX - Scale(16));
+            if (IsGalaxy) maxTextWidth = Math.Min(maxTextWidth, (int)(headerWidth*.385F) - padX);
             var titleWidth = Math.Min(maxTextWidth, Math.Max(Scale(120), titleMeasured.Width + Scale(14)));
             var subtitleWidth = Math.Min(maxTextWidth, Math.Max(Scale(120), subtitleMeasured.Width + Scale(14)));
             var topY = Math.Max(Scale(6), (targetHeroHeight - textBlockHeight) / 2);
@@ -5499,7 +5556,7 @@ public partial class Form1 : Form
         {
             _cardsPanel.Padding = cardsPadding;
         }
-        var statusPadding = new Padding(leftPad, (int)Math.Round(2F * dpiScale), leftPad, (int)Math.Round(2F * dpiScale));
+        var statusPadding = new Padding(IsGalaxy ? ScaleUi(30) : leftPad, (int)Math.Round(2F * dpiScale), leftPad, (int)Math.Round(2F * dpiScale));
         if (_statusBox.Padding != statusPadding)
         {
             _statusBox.Padding = statusPadding;
@@ -5639,6 +5696,7 @@ public partial class Form1 : Form
 
         var titleFont = UiFontCache.Get(Font.FontFamily, 9.4F, FontStyle.Bold);
         var countText = $"{group.Accounts.Count} 个";
+        if (IsGalaxy) countText = group.Accounts.Count.ToString(CultureInfo.InvariantCulture);
         var countFont = UiFontCache.Get(Font.FontFamily, 8.2F, FontStyle.Bold);
         var toggleFont = UiFontCache.Get(Font.FontFamily, 8.4F, FontStyle.Bold);
         var titleMeasured = TextRenderer.MeasureText(
@@ -5752,6 +5810,27 @@ public partial class Form1 : Form
             modernToggle.Padding = new Padding(Scale(10), 0, Scale(10), 0);
         }
         toggle.AccessibleName = collapsed ? "展开分组" : "收起分组";
+        if (IsGalaxy && toggle is ModernButton galaxyToggle)
+        {
+            panel.BackColor = _palette.FormBackColor;
+            panel.SurfaceOpacity = 0;
+            panel.UseGradient = false;
+            panel.BorderColor = panel.ShadowColor = Color.Transparent;
+            panel.AccentWidth = panel.Radius = panel.Elevation = 0;
+            panel.Margin = new Padding(0, 0, 0, Scale(3));
+            title.Font = UiFontCache.Get(Font.FontFamily, 10.3F, FontStyle.Bold);
+            title.Left = Scale(2);
+            title.Width = TextRenderer.MeasureText(title.Text, title.Font).Width + Scale(1);
+            // PillLabel reserves ten device pixels on either side even at 96 DPI.
+            count.Font = countFont;
+            count.SetBounds(title.Right + Scale(4), (headerHeight - Scale(21)) / 2,
+                Math.Max(Scale(25), countMeasured.Width + Math.Max(24, Scale(12))), Scale(21));
+            galaxyToggle.Left = width - toggleWidth;
+            StyleGalaxyButton(galaxyToggle, collapsed ? ModernButtonGlyph.Unfold : ModernButtonGlyph.Fold, quiet: true);
+            galaxyToggle.TextColor = _palette.HeroMutedTextColor;
+            galaxyToggle.BaseBackColor = _palette.SoftButtonColor;
+            if (showBulkQuotaAction) _bulkQuotaTestButton.Left = galaxyToggle.Left - headerGap - bulkActionWidth;
+        }
         _toolTip.SetToolTip(toggle, collapsed ? "展开" : "收起");
         panel.Controls.Add(toggle);
 
@@ -5778,6 +5857,8 @@ public partial class Form1 : Form
                     }
 
                     toggle.Text = collapseRows ? "展开" : "收起";
+                    if (IsGalaxy && toggle is ModernButton fold)
+                        fold.IconGlyph = collapseRows ? ModernButtonGlyph.Unfold : ModernButtonGlyph.Fold;
                     toggle.AccessibleName = collapseRows ? "展开分组" : "收起分组";
                     _toolTip.SetToolTip(toggle, collapseRows ? "展开" : "收起");
                 }
@@ -8804,6 +8885,7 @@ public partial class Form1 : Form
         var buttonHeight = Math.Max(Scale(34), btnMeasured.Height + Scale(12));
         var badgeHeight = Math.Max(Scale(26), badgeMeasured.Height + Scale(8));
         var badgeWidth = Math.Max(Scale(84), badgeMeasured.Width + Scale(26));
+        if (IsGalaxy) badgeWidth = 0;
         var sidePad = Scale(16);
         var rightPad = Scale(14);
         var actionGap = Scale(8);
@@ -8815,6 +8897,15 @@ public partial class Form1 : Form
         var measuredFeatureWidth = hasChatGptFeatureLaunch
             ? MeasureActionButtonWidth("语音 / 手机", Scale(104))
             : 0;
+        var compactActions = IsGalaxy && width < Scale(600);
+        if (IsGalaxy)
+        {
+            if (compactActions) actionGap = Scale(5);
+            measuredCodexWidth = Scale(compactActions ? 97 : 117);
+            measuredFeatureWidth = hasChatGptFeatureLaunch ? Scale(compactActions ? 94 : 112) : 0;
+            cliButtonWidth = Scale(compactActions ? 50 : 70);
+            detailButtonWidth = Scale(52);
+        }
         var singleRowGapCount = hasChatGptFeatureLaunch ? 3 : 2;
         var featureActionSpace = hasChatGptFeatureLaunch ? measuredFeatureWidth : 0;
         var actionTotalWidth = measuredCodexWidth +
@@ -8822,7 +8913,7 @@ public partial class Form1 : Form
                                (actionGap * singleRowGapCount);
 
         var singleLineCandidateNameWidth = width - sidePad - Scale(12) - badgeWidth - Scale(10) - actionTotalWidth - rightPad;
-        var singleLine = singleLineCandidateNameWidth >= Scale(170);
+        var singleLine = singleLineCandidateNameWidth >= Scale(IsGalaxy ? 126 : 170);
         var singleRowActionsFit = width - (sidePad * 2) >= actionTotalWidth;
         var twoActionRows = !singleLine && !singleRowActionsFit;
 
@@ -8844,6 +8935,7 @@ public partial class Form1 : Form
             : twoActionRows
                 ? stackedActionTop + (buttonHeight * 2) + Scale(8) + Scale(10)
                 : stackedActionTop + buttonHeight + Scale(10);
+        if (IsGalaxy && singleLine) rowHeight = Math.Max(rowHeight, Scale(72));
 
         var row = new RoundedPanel
         {
@@ -8874,7 +8966,7 @@ public partial class Form1 : Form
         var badgeLeft = singleLine
             ? actionLeft - badgeWidth - Scale(10)
             : width - badgeWidth - sidePad;
-        var nameWidth = Math.Max(Scale(140), badgeLeft - sidePad - Scale(12));
+        var nameWidth = Math.Max(Scale(IsGalaxy ? 64 : 140), badgeLeft - sidePad - Scale(12));
         var textTop = singleLine
             ? Math.Max(Scale(6), (rowHeight - textBlockHeight) / 2)
             : stackedTopPad;
@@ -8914,15 +9006,38 @@ public partial class Form1 : Form
         ThemeStyler.ApplyLabel(kind, _palette, true);
         row.Controls.Add(kind);
 
-        var stateBadge = MakeAccountStateBadge(
-            account,
-            badgeLeft,
-            singleLine ? (rowHeight - badgeHeight) / 2 : textTop + ((textBlockHeight - badgeHeight) / 2));
-        stateBadge.Width = badgeWidth;
-        stateBadge.Height = badgeHeight;
-        stateBadge.UseMnemonic = false;
-        stateBadge.Cursor = Cursors.Hand;
-        row.Controls.Add(stateBadge);
+        if (IsGalaxy)
+        {
+            var model = account.IsCompatibleApi ? account.ApiModel :
+                account.IsAccessToken ? account.AccessTokenModel : null;
+            if (!string.IsNullOrWhiteSpace(model))
+            {
+                var subtitle = account.AuthKindLabel + "  ·  " + model;
+                if (TextRenderer.MeasureText(subtitle, kind.Font).Width <= kind.Width)
+                    kind.Text = subtitle;
+                _toolTip.SetToolTip(kind, subtitle);
+            }
+            row.AccessibleName = account.Name + (current ? "，当前使用" : "，未启用");
+            row.UseGradient = false;
+            row.Radius = Scale(12);
+            row.AccentWidth = row.Elevation = 0;
+            row.BackColor = current ? Color.FromArgb(45, 34, 80) : _palette.CardColor;
+            row.SurfaceOpacity = 228;
+            row.BorderColor = current ? _palette.SuccessColor : Color.FromArgb(90, _palette.AccentColor);
+            row.Margin = new Padding(0, 0, 0, Scale(8));
+        }
+        else
+        {
+            var stateBadge = MakeAccountStateBadge(
+                account,
+                badgeLeft,
+                singleLine ? (rowHeight - badgeHeight) / 2 : textTop + ((textBlockHeight - badgeHeight) / 2));
+            stateBadge.Width = badgeWidth;
+            stateBadge.Height = badgeHeight;
+            stateBadge.UseMnemonic = false;
+            stateBadge.Cursor = Cursors.Hand;
+            row.Controls.Add(stateBadge);
+        }
 
         var actionTop = singleLine ? (rowHeight - buttonHeight) / 2 : stackedActionTop;
         var btnRadius = Scale(10);
@@ -8938,6 +9053,7 @@ public partial class Form1 : Form
             modernCodex.Radius = btnRadius;
             modernCodex.Padding = new Padding(Scale(10), 0, Scale(10), 0);
             modernCodex.Font = primaryBtnFont;
+            if (IsGalaxy) StyleGalaxyButton(modernCodex, compactActions ? ModernButtonGlyph.None : ModernButtonGlyph.Play, primary: true);
         }
         codex.Name = "DesktopAccountLaunchAction";
         codex.Click += async (_, _) => await LaunchAccountAsync(account, WindowsClientMode.OfficialCodex);
@@ -8963,6 +9079,7 @@ public partial class Form1 : Form
                 modernFeature.Radius = btnRadius;
                 modernFeature.Padding = new Padding(Scale(10), 0, Scale(10), 0);
                 modernFeature.Font = primaryBtnFont;
+                if (IsGalaxy) StyleGalaxyButton(modernFeature, compactActions ? ModernButtonGlyph.None : ModernButtonGlyph.Phone);
             }
             feature.Name = "DesktopAccountLaunchAction";
             feature.Click += async (_, _) => await LaunchChatGptFeatureAccountAsync(account);
@@ -8985,6 +9102,7 @@ public partial class Form1 : Form
             modernCli.Radius = btnRadius;
             modernCli.Padding = new Padding(Scale(8), 0, Scale(8), 0);
             modernCli.Font = tonalBtnFont;
+            if (IsGalaxy) StyleGalaxyButton(modernCli, compactActions ? ModernButtonGlyph.None : ModernButtonGlyph.Terminal);
         }
         cli.Click += async (_, _) => await LaunchCliAccountAsync(account);
         row.Controls.Add(cli);
@@ -9000,6 +9118,11 @@ public partial class Form1 : Form
             modernDetail.Radius = btnRadius;
             modernDetail.Padding = new Padding(Scale(8), 0, Scale(8), 0);
             modernDetail.Font = tonalBtnFont;
+            if (IsGalaxy)
+            {
+                StyleGalaxyButton(modernDetail, ModernButtonGlyph.None, quiet: true);
+                modernDetail.BaseBackColor = row.BackColor;
+            }
         }
         detail.Click += (_, _) => SelectAccount(account.Name);
         row.Controls.Add(detail);
@@ -13195,7 +13318,7 @@ public partial class Form1 : Form
         out UsageMetricBinding binding)
     {
         var accent = GetUsageMetricAccent(caption);
-        var resolvedMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        var resolvedMode = ThemeService.ResolveEffectiveThemeMode(_appearance);
         var amethystLight = resolvedMode == ThemeMode.AmethystLight;
         var amethystDark = resolvedMode == ThemeMode.AmethystDark;
         var pureWhite = resolvedMode == ThemeMode.PureWhite;
@@ -15029,7 +15152,7 @@ public partial class Form1 : Form
     private void ApplyLaunchTonalButtonStyle(Button button)
     {
         var dark = ThemeStyler.IsDark(_palette);
-        var resolvedMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        var resolvedMode = ThemeService.ResolveEffectiveThemeMode(_appearance);
         var amethystDark = resolvedMode == ThemeMode.AmethystDark;
         var amethystLight = resolvedMode == ThemeMode.AmethystLight;
         var pureWhite = resolvedMode == ThemeMode.PureWhite;
@@ -15121,7 +15244,7 @@ public partial class Form1 : Form
     private void ApplyTokenUpdateButtonStyle(Button button)
     {
         var dark = ThemeStyler.IsDark(_palette);
-        var pureWhite = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode) == ThemeMode.PureWhite;
+        var pureWhite = ThemeService.ResolveEffectiveThemeMode(_appearance) == ThemeMode.PureWhite;
         var baseColor = pureWhite
             ? Color.FromArgb(250, 249, 246)
             : UiDesign.Blend(
@@ -15249,7 +15372,7 @@ public partial class Form1 : Form
     private void ApplyAccountGroupToggleButtonStyle(Button button)
     {
         var dark = ThemeStyler.IsDark(_palette);
-        var resolvedMode = ThemeService.ResolveEffectiveThemeMode(_appSettings.ThemeMode);
+        var resolvedMode = ThemeService.ResolveEffectiveThemeMode(_appearance);
         var amethyst = resolvedMode == ThemeMode.AmethystDark;
         var pureWhite = resolvedMode == ThemeMode.PureWhite;
         var baseColor = pureWhite

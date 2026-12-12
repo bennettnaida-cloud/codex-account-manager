@@ -139,8 +139,8 @@ public sealed partial class CodexCliService
                 trace.ModelCatalogWarning += " 当前默认模型或推理档位不在此账号目录中；目录已保留，请在 Codex 中选择该账号支持的模型与档位。";
         }
         var usable = cached != null && (!requireConfiguredModel || SupportsDefaults(cached));
-        if (!forceRemoteRefresh && usable &&
-            (expectedClientVersion == null || expectedClientVersion == cachedVersion) &&
+        var versionMatches = expectedClientVersion == null || expectedClientVersion == cachedVersion;
+        if (!forceRemoteRefresh && usable && versionMatches &&
             DateTimeOffset.UtcNow - fetchedAt < TimeSpan.FromMinutes(15) && isCurrent())
         {
             WriteWindowsClientLaunchDiagnostic(
@@ -149,7 +149,9 @@ public sealed partial class CodexCliService
             ReportDefaultMismatch(cached!);
             return false;
         }
-        if (allowStaleBackgroundRefresh && !forceRemoteRefresh && isCurrent())
+        // The server filters model IDs by client version. A verified catalog
+        // from a different client is only valid as the offline fallback below.
+        if (allowStaleBackgroundRefresh && !forceRemoteRefresh && (!usable || versionMatches) && isCurrent())
         {
             if (usable)
             {
@@ -297,9 +299,24 @@ public sealed partial class CodexCliService
         return Encoding.UTF8.GetString(bytes);
     }
 
+    private static string? ResolveModelDiscoveryCliCommand()
+    {
+        // A desktop release may ship a newer CLI than the extracted bin cache.
+        var explicitCommand = Environment.GetEnvironmentVariable("CODEX_SWITCHER_CODEX_COMMAND");
+        if (!string.IsNullOrWhiteSpace(explicitCommand) && File.Exists(explicitCommand))
+            return explicitCommand;
+        var desktop = GetCodexWindowsClientAppDirectory();
+        if (desktop != null)
+        {
+            var embedded = Path.Combine(desktop, "resources", "codex.exe");
+            if (File.Exists(embedded)) return embedded;
+        }
+        return ResolveCodexCliCommand();
+    }
+
     private static async Task<string> GetModelDiscoveryCliVersionAsync(CancellationToken cancellationToken)
     {
-        var command = ResolveCodexCliCommand();
+        var command = ResolveModelDiscoveryCliCommand();
         if (string.IsNullOrWhiteSpace(command)) throw new InvalidOperationException("找不到 Codex CLI，无法确定在线模型查询的客户端版本。");
         var fileInfo = new FileInfo(command);
         var key = command + "|" + fileInfo.LastWriteTimeUtc.Ticks + "|" + fileInfo.Length;
