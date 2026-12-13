@@ -155,7 +155,7 @@ internal sealed class SpeedHistory(string root, string home) : IDisposable
             !Guid.TryParseExact(name.AsSpan()[^36..], "D", out var thread)) return;
         var created = file.CreationTimeUtc.Ticks;
         var modified = file.LastWriteTimeUtc.Ticks;
-        long? ToolStart(long ms) => _timing.FindToolStart(thread, ms);
+        using var requests = new ComposerStatisticsReader.RequestTimings(_timing, thread);
 
         if (!_active.TryGetValue(file.FullName, out var cursor) || cursor.Created != created ||
             file.Length < cursor.Length || (file.Length == cursor.Length && modified != cursor.Modified))
@@ -187,7 +187,7 @@ internal sealed class SpeedHistory(string root, string home) : IDisposable
             }
             _active[file.FullName] = cursor;
         }
-        cursor.Parser.RetryTiming(now, cutoff, ToolStart);
+        cursor.Parser.RetryTiming(now, cutoff, requests.Start);
         if (file.Length == cursor.Length && modified == cursor.Modified && cursor.Batch.Count == 0) return;
         cursor.Touched = now;
         cursor.Length = file.Length;
@@ -210,7 +210,7 @@ internal sealed class SpeedHistory(string root, string home) : IDisposable
                     cursor.Offset += count; // Skip an oversized payload, never buffer chat attachments.
                     continue;
                 }
-                cursor.Parser.Feed(data[..complete], cutoff, now, ToolStart);
+                cursor.Parser.Feed(data[..complete], cutoff, now, requests.Start);
                 cursor.Offset += complete;
             }
         }
@@ -246,7 +246,9 @@ internal sealed class SpeedHistory(string root, string home) : IDisposable
         cursor.Batch.Clear();
     }
 
-    private static string Database(string directory) => Path.Combine(directory, "output-speed.sqlite");
+    // Pre-2.4.39 previews timed individual output items. Keep their rows and
+    // checkpoints isolated so the new clock can replay the original logs.
+    private static string Database(string directory) => Path.Combine(directory, "request-speed.sqlite");
 
     private static SqliteConnection Open(string directory, bool write)
     {

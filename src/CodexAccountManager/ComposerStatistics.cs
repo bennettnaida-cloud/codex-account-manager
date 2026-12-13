@@ -67,8 +67,8 @@ internal sealed class ComposerStatisticsReader(string home)
             return default;
         }
         var now = DateTimeOffset.UtcNow;
-        long? ToolStart(long ms) => FindToolStart(selected.Value, ms);
-        _samples.RetryTiming(now, cutoff, ToolStart);
+        using var requests = new RequestTimings(this, selected.Value);
+        _samples.RetryTiming(now, cutoff, requests.Start);
         if (file.Length == _length && file.LastWriteTimeUtc.Ticks == _modified &&
             file.CreationTimeUtc.Ticks == _created) return _samples.Stats;
         using var stream = new FileStream(_path, FileMode.Open, FileAccess.Read,
@@ -94,7 +94,7 @@ internal sealed class ComposerStatisticsReader(string home)
                 data = boundary < 0 ? [] : data[(boundary + 1)..];
             }
             if (reset) _samples = new();
-            _samples.Feed(data, cutoff, now, ToolStart);
+            _samples.Feed(data, cutoff, now, requests.Start);
             _created = file.CreationTimeUtc.Ticks;
             _offset = from + complete;
             _modified = file.LastWriteTimeUtc.Ticks;
@@ -162,44 +162,51 @@ internal sealed class ComposerStatisticsReader(string home)
             path.EndsWith($"-{id:D}.jsonl", StringComparison.OrdinalIgnoreCase) ? path : null;
     }
 
-    // Tool-only responses have no item_completed for the assistant. The paired
-    // stream events in the thread index can time the tool *generation*, not execution.
-    internal long? FindToolStart(Guid id, long endMs)
+    // Item timestamps begin after the model has already been running. Pair each
+    // usage record with the model request on this thread, including first-token
+    // latency. A post-sampling boundary prevents reusing the previous request.
+    internal sealed class RequestTimings(ComposerStatisticsReader owner, Guid thread) : IDisposable
     {
-        try
+        private SqliteConnection? _logs;
+        private bool _unavailable;
+
+        internal long? Start(long endMs)
         {
-            using var db = OpenReadOnly("logs_2.sqlite");
-            return FindToolStart(db, id, endMs);
+            if (_unavailable) return null;
+            try
+            {
+                _logs ??= owner.OpenReadOnly("logs_2.sqlite");
+                return FindRequestStart(_logs, thread, endMs);
+            }
+            catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+            {
+                _unavailable = true;
+                return null;
+            }
         }
-        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
-        { return null; }
+
+        public void Dispose() => _logs?.Dispose();
     }
 
-    internal static long? FindToolStart(SqliteConnection db, Guid id, long endMs)
+    internal static long? FindRequestStart(SqliteConnection db, Guid id, long endMs)
     {
         using var command = db.CreateCommand();
         command.CommandText = """
-            SELECT ts * 1000 + ts_nanos / 1000000,
-                   instr(feedback_log_body, ':handle_output_item_done:') > 0,
-                   instr(feedback_log_body, '}: Output item item_type="custom_tool_call"') > 0 OR
-                   instr(feedback_log_body, '}: Output item item_type="function_call"') > 0
+            SELECT ts * 1000 + ts_nanos / 1000000, target='feedback_tags'
               FROM logs WHERE thread_id=$thread AND ts BETWEEN $start AND $end
-                AND target='codex_core::stream_events_utils'
-              ORDER BY ts DESC, ts_nanos DESC, id DESC LIMIT 12
+                AND ts * 1000 + ts_nanos / 1000000 < $ms
+                AND ((target='feedback_tags' AND instr(feedback_log_body, '}: model=')>0
+                      AND instr(feedback_log_body, ' approval_policy=')>0)
+                  OR (target='codex_core::session::turn'
+                      AND instr(feedback_log_body, 'post sampling token usage')>0))
+              ORDER BY ts DESC, ts_nanos DESC, id DESC LIMIT 1
             """;
         command.Parameters.AddWithValue("$thread", id.ToString("D"));
-        command.Parameters.AddWithValue("$start", endMs / 1000 - 300);
-        command.Parameters.AddWithValue("$end", (endMs + 120) / 1000);
+        command.Parameters.AddWithValue("$start", endMs / 1000 - 3600);
+        command.Parameters.AddWithValue("$end", endMs / 1000);
+        command.Parameters.AddWithValue("$ms", endMs);
         using var rows = command.ExecuteReader();
-        while (rows.Read())
-        {
-            var time = rows.GetInt64(0);
-            if (time > endMs + 120) continue;
-            if (!rows.GetBoolean(1) || Math.Abs(time - endMs) > 120 || !rows.Read() ||
-                rows.GetBoolean(1) || !rows.GetBoolean(2)) return null;
-            return rows.GetInt64(0);
-        }
-        return null;
+        return rows.Read() && rows.GetBoolean(1) ? rows.GetInt64(0) : null;
     }
 
     internal static ComposerStatistics Parse(ReadOnlySpan<byte> data, DateTimeOffset cutoff)
@@ -213,9 +220,9 @@ internal sealed class ComposerStatisticsReader(string home)
     {
         private readonly List<ComposerSpeedSample> _history = [];
         private ComposerStatistics stats;
-        private long? started, finished, previousTotal, window, lastOutput;
+        private long? taskStart, firstItem, toolEnd, previousEnd, previousTotal, window, lastOutput;
         private string? responseId;
-        private (DateTimeOffset At, long End)? pendingTool;
+        private (DateTimeOffset At, long End, long Floor, long First)? pendingRequest;
         private int modelCalls;
         private bool toolCall, callInSample, observedLimits, timed, awaitingCount;
         private double? fiveHour;
@@ -226,13 +233,15 @@ internal sealed class ComposerStatisticsReader(string home)
         internal ComposerSpeedSample[] Recent(DateTimeOffset now) =>
             _history.Where(s => s.At <= now && now - s.At <= ComposerSpeedSample.Period).ToArray();
 
-        internal void RetryTiming(DateTimeOffset now, DateTimeOffset cutoff, Func<long, long?> toolStart)
+        internal void RetryTiming(DateTimeOffset now, DateTimeOffset cutoff, Func<long, long?> requestStart)
         {
-            if (pendingTool is not { } pending || now - pending.At < TimeSpan.FromMilliseconds(450)) return;
-            pendingTool = null;
-            if (now - pending.At > TimeSpan.FromSeconds(4)) return;
-            var start = toolStart(pending.End);
-            if (start >= cutoff.ToUnixTimeMilliseconds()) Record(pending.At, pending.End - start);
+            if (pendingRequest is not { } pending || now - pending.At < TimeSpan.FromMilliseconds(450)) return;
+            pendingRequest = null;
+            if (now - pending.At > TimeSpan.FromSeconds(5)) return;
+            var start = requestStart(pending.End);
+            if (start >= Math.Max(cutoff.ToUnixTimeMilliseconds(), pending.Floor) && start <= pending.First)
+                Record(pending.At, pending.End - start);
+            else pendingRequest = pending;
         }
 
         private void Record(DateTimeOffset at, long? duration)
@@ -252,7 +261,7 @@ internal sealed class ComposerStatisticsReader(string home)
         }
 
         internal void Feed(ReadOnlySpan<byte> data, DateTimeOffset cutoff, DateTimeOffset now,
-            Func<long, long?>? toolStart)
+            Func<long, long?>? requestStart)
         {
             _history.RemoveAll(s => now - s.At > ComposerSpeedSample.Period);
             while (data.IndexOf((byte)'\n') is var n && n >= 0)
@@ -276,9 +285,9 @@ internal sealed class ComposerStatisticsReader(string home)
                     var kind = Text(root, "type");
                     if (kind == "compacted")
                     {
-                        pendingTool = null;
+                        pendingRequest = null;
                         stats = default;
-                        started = finished = previousTotal = lastOutput = null;
+                        taskStart = firstItem = toolEnd = previousEnd = previousTotal = lastOutput = null;
                         awaitingCount = callInSample = toolCall = false;
                         modelCalls = 0;
                         continue;
@@ -288,17 +297,8 @@ internal sealed class ComposerStatisticsReader(string home)
                     {
                         if (type is "function_call" or "custom_tool_call" or "local_shell_call")
                         {
-                            // The usage record can arrive AFTER a slow tool has returned.
-                            // Stop the model clock at its call, not at the token_count line.
-                            if (!callInSample)
-                            {
-                                finished = at.ToUnixTimeMilliseconds();
-                                if (!started.HasValue && now - at <= ComposerSpeedSample.Period)
-                                {
-                                    var candidate = toolStart?.Invoke(finished.Value);
-                                    if (candidate >= cutoff.ToUnixTimeMilliseconds()) started = candidate;
-                                }
-                            }
+                            firstItem ??= at.ToUnixTimeMilliseconds();
+                            toolEnd = at.ToUnixTimeMilliseconds();
                             toolCall = callInSample = true;
                         }
                         continue;
@@ -309,7 +309,7 @@ internal sealed class ComposerStatisticsReader(string home)
                         var runningTotal = p.TryGetProperty("thread_token_usage", out var running)
                             ? Number(running, "total_tokens") : null;
                         if (runningTotal.HasValue && runningTotal == previousTotal) continue;
-                        Consume(early, at, runningTotal, Text(p, "response_id"));
+                        Consume(early, at, runningTotal, cutoff, now, requestStart, false, Text(p, "response_id"));
                         awaitingCount = true;
                         continue;
                     }
@@ -332,10 +332,11 @@ internal sealed class ComposerStatisticsReader(string home)
                     switch (type)
                     {
                         case "task_started":
-                            pendingTool = null;
+                            pendingRequest = null;
                             window = Number(p, "model_context_window");
                             modelCalls = 0;
-                            started = finished = lastOutput = null;
+                            taskStart = at.ToUnixTimeMilliseconds();
+                            firstItem = toolEnd = lastOutput = null;
                             awaitingCount = toolCall = callInSample = false;
                             break;
                         case "item_completed" when p.TryGetProperty("item", out var item) &&
@@ -344,8 +345,7 @@ internal sealed class ComposerStatisticsReader(string home)
                                 Number(p, "completed_at_ms") is { } last && last >= first &&
                                 first >= cutoff.ToUnixTimeMilliseconds())
                             {
-                                started ??= first;
-                                finished = last;
+                                firstItem ??= first;
                             }
                             break;
                         case "token_count" when p.TryGetProperty("info", out var info) &&
@@ -354,7 +354,7 @@ internal sealed class ComposerStatisticsReader(string home)
                             var total = info.TryGetProperty("total_token_usage", out var cumulative)
                                 ? Number(cumulative, "total_tokens") : null;
                             window = Number(info, "model_context_window") ?? window;
-                            if ((awaitingCount && started == null && !callInSample) ||
+                            if ((awaitingCount && firstItem == null && !callInSample) ||
                                 (total.HasValue && total == previousTotal))
                             {
                                 // The later token_count adds context/limits to the same response.
@@ -365,11 +365,18 @@ internal sealed class ComposerStatisticsReader(string home)
                                 break;
                             }
                             awaitingCount = false;
-                            Consume(usage, at, total);
+                            Consume(usage, at, total, cutoff, now, requestStart, true);
                             break;
-                        case "task_complete" when modelCalls == 1 && !toolCall && !timed:
-                            var duration = Number(p, "duration_ms") - Number(p, "time_to_first_token_ms");
-                            Record(at, duration);
+                        case "task_complete":
+                            // A complete single-call turn is the only safe fallback
+                            // when the desktop has already rotated the request log.
+                            if (taskStart.HasValue && modelCalls == 1 && !toolCall && !timed &&
+                                Number(p, "duration_ms") is { } duration && duration > 0)
+                            {
+                                pendingRequest = null;
+                                Record(at, duration);
+                            }
+                            taskStart = null;
                             modelCalls = 0;
                             break;
                     }
@@ -379,18 +386,29 @@ internal sealed class ComposerStatisticsReader(string home)
             }
         }
 
-        private void Consume(JsonElement usage, DateTimeOffset at, long? total, string? id = null)
+        private void Consume(JsonElement usage, DateTimeOffset at, long? total,
+            DateTimeOffset cutoff, DateTimeOffset now, Func<long, long?>? requestStart, bool lateCount,
+            string? id = null)
         {
             responseId = id;
             previousTotal = total;
             lastOutput = Number(usage, "output_tokens");
-            pendingTool = callInSample && started == null && finished is { } end && lastOutput > 0
-                ? (at, end) : null;
             UpdateUsage(usage);
-            Record(at, finished - started);
+            // Older clients may report token_count after a tool has executed.
+            // Only the early usage record reliably marks the end of the stream.
+            var end = lateCount && toolEnd is { } tool ? tool : at.ToUnixTimeMilliseconds();
+            var first = firstItem ?? end;
+            var floor = Math.Max(cutoff.ToUnixTimeMilliseconds(), Math.Max(
+                taskStart ?? long.MinValue, previousEnd ?? long.MinValue));
+            var start = lastOutput > 0 && end > floor ? requestStart?.Invoke(end) : null;
+            var valid = start >= floor && start <= first && end > start;
+            Record(at, valid ? end - start : null);
+            pendingRequest = !timed && lastOutput > 0 && now - at <= TimeSpan.FromSeconds(5)
+                ? (at, end, floor, first) : null;
+            previousEnd = end;
             modelCalls++;
             callInSample = false;
-            started = finished = null;
+            firstItem = toolEnd = null;
         }
 
         private void UpdateUsage(JsonElement usage)

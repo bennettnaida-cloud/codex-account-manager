@@ -44,8 +44,8 @@ internal static class ComposerSpeedChart
             format.Alignment = alignRight ? StringAlignment.Far : StringAlignment.Near;
             g.DrawString(value, font, brush, new PointF(x, y), format);
         }
-        Label("输出速度", 23, 25, title, ink);
-        Label("tok/s", 84, 26, caption, muted);
+        Label("tok/s", 23, 25, title, ink);
+        Label("含首字等待", 68, 26, caption, muted);
         Label($"近 15 分钟  ·  {data.Length} 次响应", Width - 23, 25, caption, muted, true);
         g.DrawLine(border, 23, 43, Width - 23, 43);
         if (data.Length == 0)

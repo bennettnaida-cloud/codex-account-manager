@@ -52,12 +52,20 @@ internal static class ComposerStatisticsTests
             Record(24000, count) + Record(24010, count) + Record(24015, """{"type":"token_count","info":null}""");
         static ComposerStatistics Read(string data, DateTimeOffset since = default) =>
             ComposerStatisticsReader.Parse(Encoding.UTF8.GetBytes(data), since);
-        Check(Read(sample) == new ComposerStatistics(40, 75, 44), "slow tool, duplicate, cached input or context");
+        Check(Read(sample) == new ComposerStatistics(null, 75, 44), "partial output timing cannot stand in for the request");
+        var legacy = new ComposerStatisticsReader.SampleAccumulator();
+        legacy.Feed(Encoding.UTF8.GetBytes(sample), zero, zero.AddMinutes(1), _ => zero.AddMilliseconds(300).ToUnixTimeMilliseconds());
+        Check(legacy.Stats.TokensPerSecond == 25 && legacy.Recent(zero.AddMinutes(1)).Length == 1,
+            "late counts must not add tool execution time");
         Check(Read(sample, zero.AddSeconds(30)) == default, "prior account sample");
         Check(Read(sample + Record(25000, "{}", "compacted")) == default, "compaction must reset");
         Check(Read(start + Record(24000, count) + Record(25000,
-            """{"type":"task_complete","duration_ms":3500,"time_to_first_token_ms":1500}""")).TokensPerSecond == 40,
-            "time to first output must be excluded");
+            """{"type":"task_complete","duration_ms":3500,"time_to_first_token_ms":1500}""")).TokensPerSecond == 80000d / 3500,
+            "single-call fallback must include first-token latency");
+        Check(Read(start + Output(1500) + Record(2000, count) + Output(3000) +
+            Record(3100, count.Replace("30000", "30440")) + Record(4000,
+            """{"type":"task_complete","duration_ms":4000}""")).TokensPerSecond == null,
+            "the last output count cannot be divided by the duration of several requests");
         Check(Read(Record(24000, count)).TokensPerSecond == null, "missing timing cannot give a speed");
         const string early = """{"usage":{"input_tokens":360,"cached_input_tokens":270,"output_tokens":80,"total_tokens":440},"thread_token_usage":{"total_tokens":30000}}""";
         var accumulator = new ComposerStatisticsReader.SampleAccumulator();
@@ -82,9 +90,9 @@ internal static class ComposerStatisticsTests
         Check(accumulator.Recent(now).Length == 1 && accumulator.Stats.TokensPerSecond == 40,
             "a missing start must not blank the last valid measurement");
         accumulator.Feed(Encoding.UTF8.GetBytes(Output(27000) + Record(27100, count.Replace("30000", "30880"))),
-            zero, now, null);
-        Check(accumulator.Recent(now).Length == 2 && accumulator.Stats.TokensPerSecond == 80 &&
-              Math.Abs(ComposerSpeedSample.Average(accumulator.Recent(now)) - 160d / 3) < .001 &&
+            zero, now, end => end - 2000);
+        Check(accumulator.Recent(now).Length == 2 && accumulator.Stats.TokensPerSecond == 40 &&
+              Math.Abs(ComposerSpeedSample.Average(accumulator.Recent(now)) - 40d) < .001 &&
               accumulator.Recent(zero.AddMinutes(16)).Length == 0, "weighted rate, latest and history expiry");
         using (var logs = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:"))
         {
@@ -93,15 +101,18 @@ internal static class ComposerStatisticsTests
             command.CommandText = """
                 CREATE TABLE logs(id INTEGER PRIMARY KEY, thread_id TEXT, ts INTEGER, ts_nanos INTEGER,
                     target TEXT, feedback_log_body TEXT);
-                INSERT INTO logs VALUES (1,$id,101,200000000,'codex_core::stream_events_utils','}: Output item item_type="custom_tool_call"'),
-                    (2,'foreign',102,50000000,'codex_core::stream_events_utils','}: Output item item_type="custom_tool_call"'),
-                    (3,$id,103,200000000,'codex_core::stream_events_utils','}:handle_output_item_done: ToolCall');
+                INSERT INTO logs VALUES (1,$id,101,200000000,'feedback_tags','}: model="model" approval_policy=default'),
+                    (2,'foreign',102,50000000,'feedback_tags','}: model="other" approval_policy=default'),
+                    (3,$id,103,0,'codex_core::stream_events_utils','}: Output item item_type="custom_tool_call"'),
+                    (4,$id,103,300000000,'codex_core::session::turn','}: post sampling token usage turn_id=test'),
+                    (5,$id,104,100000000,'feedback_tags','}: model="model" approval_policy=default');
                 """;
             command.Parameters.AddWithValue("$id", Guid.Empty.ToString("D"));
             command.ExecuteNonQuery();
-            Check(ComposerStatisticsReader.FindToolStart(logs, Guid.Empty, 103200) == 101200 &&
-                ComposerStatisticsReader.FindToolStart(logs, Guid.Empty, 104000) == null &&
-                ComposerStatisticsReader.FindToolStart(logs, Guid.NewGuid(), 103200) == null,
+            Check(ComposerStatisticsReader.FindRequestStart(logs, Guid.Empty, 103200) == 101200 &&
+                ComposerStatisticsReader.FindRequestStart(logs, Guid.Empty, 104000) == null &&
+                ComposerStatisticsReader.FindRequestStart(logs, Guid.Empty, 105000) == 104100 &&
+                ComposerStatisticsReader.FindRequestStart(logs, Guid.NewGuid(), 103200) == null,
                 "local timing lookup must require the same thread and matching end time");
         }
         Check(Read(Record(24000, count).TrimEnd()) == default, "unterminated data");
@@ -175,6 +186,24 @@ internal static class ComposerStatisticsTests
         image.Save(preview, ImageFormat.Png);
     }
 
+    private static void SeedRequest(string root, Guid thread, DateTimeOffset start)
+    {
+        using var db = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            { DataSource = Path.Combine(root, "logs_2.sqlite"), Pooling = false }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = """
+            CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY, thread_id TEXT, ts INTEGER, ts_nanos INTEGER,
+                target TEXT, feedback_log_body TEXT);
+            INSERT INTO logs(thread_id,ts,ts_nanos,target,feedback_log_body)
+            VALUES ($thread,$ts,$nanos,'feedback_tags','}: model="test" approval_policy=default');
+            """;
+        command.Parameters.AddWithValue("$thread", thread.ToString("D"));
+        command.Parameters.AddWithValue("$ts", start.ToUnixTimeSeconds());
+        command.Parameters.AddWithValue("$nanos", start.Millisecond * 1000000);
+        command.ExecuteNonQuery();
+    }
+
     private static void ValidateSpeedHistory(DateTimeOffset since, string first, string early, string later,
         string background, Action<bool, string> check)
     {
@@ -186,6 +215,8 @@ internal static class ComposerStatisticsTests
             string NewFile() => Path.Combine(sessions.FullName, $"rollout-test-{Guid.NewGuid():D}.jsonl");
             var a = NewFile();
             var b = NewFile();
+            SeedRequest(root, Guid.Parse(Path.GetFileNameWithoutExtension(a)[^36..]), since.AddMilliseconds(600));
+            SeedRequest(root, Guid.Parse(Path.GetFileNameWithoutExtension(b)[^36..]), since.AddMilliseconds(500));
             var at = since.AddMinutes(2);
             ComposerSpeedSample[] Read() => SpeedHistory.Read(root, since, at);
             File.WriteAllText(a, first + early[..^1]);
@@ -195,12 +226,12 @@ internal static class ComposerStatisticsTests
             using (var log = new SpeedHistory(root, root))
             {
                 log.Scan(at);
-                check(Read().Single().Speed == 40, "background measurement with split foreground event");
+                check(Read().Single().Milliseconds == 3000, "background measurement with split foreground event");
                 File.AppendAllText(a, "\n" + later);
                 File.SetLastWriteTimeUtc(a, at.UtcDateTime);
                 log.Scan(at);
                 log.Scan(at);
-                check(Read().Length == 2 && Read()[0].Speed == 80, "two threads, no duplicate usage");
+                check(Read().Length == 2 && Read()[0].Speed == 40, "two threads, no duplicate usage");
             }
             using var resumed = new SpeedHistory(root, root);
             resumed.Scan(at);
@@ -211,11 +242,11 @@ internal static class ComposerStatisticsTests
             check(records.Length == 2 && SpeedHistory.Read(root, since.AddSeconds(5), at).Length == 1,
                 "restart, replay and selected window");
             var group = SpeedTrendChart.Group(records, TimeSpan.FromMinutes(1)).Single();
-            check(group.Count == 2 && Math.Abs(group.Speed - 160d / 3) < .001 &&
+            check(group.Count == 2 && Math.Abs(group.Speed - 160d / 5) < .001 &&
                 SpeedTrendChart.Group(records, TimeSpan.FromSeconds(5)).Length == 2,
                 "time-weighted overall rate and missing bins");
             var csv = SpeedTrendChart.Csv(records).ToArray();
-            check(csv.Length == 3 && csv[1].EndsWith(",80,1000,80.000") && !csv.Any(s => s.Contains(root)),
+            check(csv.Length == 3 && csv[1].EndsWith(",80,2000,40.000") && !csv.Any(s => s.Contains(root)),
                 "speed-only CSV");
             check(SpeedTrendChart.Ranges.Length == 5 &&
                 SpeedTrendChart.Ranges.Take(4).All(o => at - Form1.GetQuotaTrendStartUtc(o.Range, at) == o.Range),
@@ -260,13 +291,14 @@ internal static class ComposerStatisticsTests
                 CREATE TABLE threads(id TEXT PRIMARY KEY, archived INTEGER, rollout_path TEXT);
                 INSERT INTO threads VALUES ('{id:D}',0,$value);
                 """, file);
+            SeedRequest(home.FullName, id, since.AddMilliseconds(600));
             var reader = new ComposerStatisticsReader(home.FullName);
             File.WriteAllText(file, first + early[..^1]);
             check(reader.Read(since).TokensPerSecond == null, "partial append must wait for LF");
             File.AppendAllText(file, "\n");
-            check(reader.Read(since).TokensPerSecond == 80, "response usage must be visible immediately");
+            check(reader.Read(since).TokensPerSecond == 40, "response usage must be visible immediately");
             File.AppendAllText(file, later);
-            check(reader.Read(since) == new ComposerStatistics(80, 75, 44), "append must enrich metrics");
+            check(reader.Read(since) == new ComposerStatistics(40, 75, 44), "append must enrich metrics");
             check(reader.Read(since.AddSeconds(4)) == default, "stale usage on account switch");
             File.WriteAllText(file, first);
             check(reader.Read(since) == default, "truncate must reset metrics");

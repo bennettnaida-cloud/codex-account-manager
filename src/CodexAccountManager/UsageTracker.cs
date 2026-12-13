@@ -1073,7 +1073,8 @@ public sealed partial class UsageTracker
     }
 
     private string SwitchHistoryPath => Path.Combine(_rootPath, "usage-account-switches.json");
-    private string StableSwitchHistoryPath => Path.Combine(CodexCliService.GetDefaultCodexHome(), "codex-account-manager-usage-switches.json");
+    private string? _testSwitchHome;
+    private string StableSwitchHistoryPath => Path.Combine(_testSwitchHome ?? CodexCliService.GetDefaultCodexHome(), "codex-account-manager-usage-switches.json");
 
     private IEnumerable<string> GetSwitchHistoryPaths()
     {
@@ -1789,10 +1790,11 @@ public sealed partial class UsageTracker
             var stalePath = Path.Combine(oldDirectory, "inactive.jsonl");
             File.WriteAllText(stalePath, MakeTokenCountFixture(oldDate, 800, 1));
             File.SetLastWriteTime(stalePath, oldDate.LocalDateTime);
-            var tracker = new UsageTracker(root);
+            // Real switches in the shared profile must not supersede the fixture.
+            var tracker = new UsageTracker(root) { _testSwitchHome = root };
             AssertReport(tracker, 100);
             AssertReport(tracker, 100); // Warm cache must not duplicate the recovered event.
-            tracker = new UsageTracker(root);
+            tracker = new UsageTracker(root) { _testSwitchHome = root };
             AssertReport(tracker, 100); // A restart must preserve discovery and attribution.
             File.AppendAllLines(oldPath, [MakeTokenCountFixture(now.AddMinutes(-1), 50, 4, 1050)]);
             AssertReport(tracker, 150); // New writes in the old directory remain incremental.
@@ -1808,7 +1810,9 @@ public sealed partial class UsageTracker
                     current._usageFileCache.ContainsKey(stalePath))
                 {
                     throw new InvalidOperationException(
-                        "Resumed old sessions must count recent Sol usage under the new account alongside current directories, without replay or stale usage.");
+                        "Resumed old sessions must count recent Sol usage under the new account alongside current directories, without replay or stale usage. " +
+                        $"Expected Sol={expectedSol}, month={usage.Month.TotalTokens}, unassigned={report.UnassignedMonth.TotalTokens}, " +
+                        $"staleCached={current._usageFileCache.ContainsKey(stalePath)}, timeline={string.Join(",", usage.Timeline.Select(e => $"{e.Model}/{e.TotalTokens}"))}.");
                 }
             }
         }

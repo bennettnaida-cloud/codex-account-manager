@@ -12440,7 +12440,7 @@ public partial class Form1 : Form
             _quotaTrendScopes[accountKey] = QuotaTrendScope.Speed;
             RenderCards();
         };
-        _toolTip.SetToolTip(speed, "汇总本机全部账号和对话的输出速度。平均速度按输出 Token 总数除以有效生成总时长计算。");
+        _toolTip.SetToolTip(speed, "全部账号和对话的输出 Token 总数除以请求总秒数，含首字等待。仅统计本机可计时的请求。");
         toolbar.Controls.Add(speed);
 
         var buttonTop = compact ? 50 : 8;

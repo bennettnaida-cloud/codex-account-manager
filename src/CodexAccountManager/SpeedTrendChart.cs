@@ -104,7 +104,7 @@ internal sealed class SpeedTrendChart : Control
 
     internal static IEnumerable<string> Csv(IEnumerable<ComposerSpeedSample> samples)
     {
-        yield return "本机时间,输出 Token,生成时长 (ms),tok/s";
+        yield return "本机时间,输出 Token,请求总时长 (ms),tok/s";
         foreach (var s in samples)
             yield return FormattableString.Invariant($"{s.At.ToLocalTime():yyyy-MM-dd HH:mm:ss.fff zzz},{s.OutputTokens},{s.Milliseconds},{s.Speed:0.000}");
     }
@@ -164,7 +164,7 @@ internal sealed class SpeedTrendChart : Control
         var shortStep = _step.TotalSeconds < 60 ? $"{_step.TotalSeconds:0} 秒" : $"{_step.TotalMinutes:0} 分钟";
         var narrow = w < 510;
         var empty = Records.Length == 0;
-        var title = narrow ? "全部账号 · 全部对话" : "整体输出速度   ·   全部账号 · 全部对话";
+        var title = narrow ? "整体速度 · 含首字等待" : "全部账号 · 全部对话 · 含首字等待";
         Label(title, 16, 9, w - (narrow ? 110 : 215), 22, 12, secondary);
         Label(narrow ? $"{Records.Length:N0} 条" : $"{Records.Length:N0} 条记录   ·   每 {shortStep} 汇总",
             w - (narrow ? 100 : 208), 9, narrow ? 84 : 192, 22, 11, secondary, false, TextFormatFlags.Right);
