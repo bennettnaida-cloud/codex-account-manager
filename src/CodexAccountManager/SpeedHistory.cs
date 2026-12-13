@@ -15,6 +15,8 @@ internal sealed class SpeedHistory(string root, string home) : IDisposable
     private readonly ComposerStatisticsReader _timing = new(home);
     private readonly ConcurrentDictionary<string, byte> _dirty = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Cursor> _active = new(StringComparer.OrdinalIgnoreCase);
+    // Share only recent measurements. The aggregate database has no thread IDs.
+    private readonly ConcurrentDictionary<Guid, ComposerSpeedSample[]> _recent = new();
     private string Sessions => Path.Combine(home, "sessions");
     private DateTimeOffset _nextScan, _nextPrune;
     private Task? _worker;
@@ -30,6 +32,46 @@ internal sealed class SpeedHistory(string root, string home) : IDisposable
     }
 
     private static byte[] Digest(string key) => SHA256.HashData(Encoding.UTF8.GetBytes(key))[..16];
+
+    private static byte[] SampleKey(Guid thread, DateTimeOffset at, long output, string? id) =>
+        Digest(string.IsNullOrEmpty(id)
+            ? FormattableString.Invariant($"{thread:D}/{at.UtcTicks}/{output}")
+            : "response/" + id);
+
+    internal ComposerSpeedSample[] Recent(Guid thread) =>
+        _recent.TryGetValue(thread, out var samples) ? samples : [];
+
+    // On a cold switch the desktop may have evicted the short-lived request
+    // trace. Recover a duration only for an exact response in this rollout,
+    // never for another conversation merely because its timestamp is close.
+    internal Func<DateTimeOffset, long, string?, long?> RestoreDurations(Guid thread, DateTimeOffset now)
+    {
+        Dictionary<(long, long, string), long>? index = null;
+        return (at, tokens, id) =>
+        {
+            if (at > now || now - at > ComposerSpeedSample.Period) return null;
+            if (index == null)
+            {
+                index = [];
+                try
+                {
+                    if (!File.Exists(Database(root))) return null;
+                    using var db = Open(root, write: false);
+                    using var query = db.CreateCommand();
+                    query.CommandText = "SELECT at_ms,tokens,hex(k),duration_ms FROM samples WHERE at_ms BETWEEN $start AND $end";
+                    query.Parameters.AddWithValue("$start", (now - ComposerSpeedSample.Period).ToUnixTimeMilliseconds());
+                    query.Parameters.AddWithValue("$end", now.ToUnixTimeMilliseconds());
+                    using var rows = query.ExecuteReader();
+                    while (rows.Read())
+                        index[(rows.GetInt64(0), rows.GetInt64(1), rows.GetString(2))] = rows.GetInt64(3);
+                }
+                catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+                { return null; }
+            }
+            var key = (at.ToUnixTimeMilliseconds(), tokens, Convert.ToHexString(SampleKey(thread, at, tokens, id)));
+            return index.TryGetValue(key, out var ms) ? ms : null;
+        };
+    }
 
     internal static SpeedHistory Start(string root)
     {
@@ -74,7 +116,9 @@ internal sealed class SpeedHistory(string root, string home) : IDisposable
                             watcher = null;
                         }
                     }
-                    Scan(DateTimeOffset.UtcNow, watcher == null);
+                    var now = DateTimeOffset.UtcNow;
+                    Scan(now, force: false);
+                    if (watcher == null && _nextScan > now.AddSeconds(2)) _nextScan = now.AddSeconds(2);
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
@@ -83,7 +127,7 @@ internal sealed class SpeedHistory(string root, string home) : IDisposable
                     _nextScan = default;
                     await Task.Delay(5000, _stop.Token).ConfigureAwait(false);
                 }
-                await Task.Delay(1500, _stop.Token).ConfigureAwait(false);
+                await Task.Delay(500, _stop.Token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
@@ -111,11 +155,15 @@ internal sealed class SpeedHistory(string root, string home) : IDisposable
                 }
             }
             _nextScan = now.AddSeconds(60);
+            foreach (var pair in _recent)
+                if (pair.Value.Length == 0 || now - pair.Value[^1].At > ComposerSpeedSample.Period)
+                    _recent.TryRemove(pair.Key, out _);
         }
         foreach (var (path, cursor) in _active.ToArray())
         {
             if (now - cursor.Touched > TimeSpan.FromMinutes(3)) _active.Remove(path);
-            else if (now - cursor.Touched < TimeSpan.FromSeconds(5)) _dirty[path] = 0;
+            else if (cursor.Parser.AwaitingTiming || now - cursor.Touched < TimeSpan.FromSeconds(2))
+                _dirty[path] = 0;
         }
         if (_dirty.IsEmpty && now < _nextPrune) return;
         using var db = Open(root, write: true);
@@ -160,13 +208,11 @@ internal sealed class SpeedHistory(string root, string home) : IDisposable
         if (!_active.TryGetValue(file.FullName, out var cursor) || cursor.Created != created ||
             file.Length < cursor.Length || (file.Length == cursor.Length && modified != cursor.Modified))
         {
+            if (cursor != null) _recent.TryRemove(thread, out _);
             cursor = new Cursor(thread, created);
             cursor.Parser = new((sample, id) =>
             {
-                var identity = string.IsNullOrEmpty(id)
-                    ? FormattableString.Invariant($"{thread:D}/{sample.At.UtcTicks}/{sample.OutputTokens}")
-                    : "response/" + id;
-                cursor.Batch.Add((Digest(identity), sample));
+                cursor.Batch.Add((SampleKey(thread, sample.At, sample.OutputTokens, id), sample));
             });
             using var find = db.CreateCommand();
             find.CommandText = "SELECT pos,modified FROM positions WHERE k=$k AND created=$created";
@@ -242,6 +288,13 @@ internal sealed class SpeedHistory(string root, string home) : IDisposable
         save.Parameters.AddWithValue("$modified", modified);
         save.ExecuteNonQuery();
         tx.Commit();
+        if (cursor.Batch.Count != 0)
+        {
+            var recent = Recent(thread).Concat(cursor.Batch.Select(s => s.Sample))
+                .Where(s => s.At <= now.AddSeconds(1) && now - s.At <= ComposerSpeedSample.Period)
+                .DistinctBy(s => (s.At, s.OutputTokens)).OrderBy(s => s.At).TakeLast(4096).ToArray();
+            if (recent.Length > 0) _recent[thread] = recent;
+        }
         cursor.Saved = cursor.Offset;
         cursor.Batch.Clear();
     }

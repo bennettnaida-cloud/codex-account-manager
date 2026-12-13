@@ -9,7 +9,7 @@ internal sealed class ComposerStatisticsWindow : NativeWindow, IDisposable
 {
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 125 };
     private readonly Func<ComposerAccount?> _account;
-    private readonly ComposerStatisticsReader _reader = new(CodexCliService.GetDefaultCodexHome());
+    private readonly ComposerStatisticsReader _reader;
     private readonly Mutex _instance = new(false, @"Local\CodexAccountManager.ComposerStatistics");
     private bool _owned, _busy, _disposed, _visible;
     private long _next, _nextLocate, _lastOk, _chartUpdated;
@@ -23,9 +23,10 @@ internal sealed class ComposerStatisticsWindow : NativeWindow, IDisposable
     internal int Samples { get; private set; }
     internal string? LastFailure { get; private set; }
 
-    internal ComposerStatisticsWindow(Func<ComposerAccount?> account)
+    internal ComposerStatisticsWindow(Func<ComposerAccount?> account, SpeedHistory? history = null)
     {
         _account = account;
+        _reader = new ComposerStatisticsReader(CodexCliService.GetDefaultCodexHome(), history);
         _speed = new ComposerClickWindow(ToggleChart);
         _chart = new ComposerClickWindow(CloseChart);
         _timer.Tick += Tick;
@@ -66,12 +67,12 @@ internal sealed class ComposerStatisticsWindow : NativeWindow, IDisposable
                     var anchor = locate || previousAnchor == null
                         ? ComposerAnchor.Locate(window, previous: previousAnchor) : previousAnchor;
                     if (anchor == null) return default;
-                    try { return (Anchor: anchor, Stats: _reader.Read(account.Value.Since)); }
+                    try { return (Anchor: anchor, Stats: (ComposerStatistics?)_reader.Read(account.Value.Since)); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
                         Microsoft.Data.Sqlite.SqliteException or System.Text.Json.JsonException or InvalidOperationException)
                     {
-                        // First-run and migrating profiles can display a placeholder until the next sample.
-                        return (Anchor: anchor, Stats: default(ComposerStatistics));
+                        // A locked snapshot is not a new empty thread. Wait for a verified frame.
+                        return (Anchor: anchor, Stats: (ComposerStatistics?)null);
                     }
                 });
                 if (_disposed || result.Anchor is not { } anchor || !anchor.IsCurrent ||
@@ -80,11 +81,18 @@ internal sealed class ComposerStatisticsWindow : NativeWindow, IDisposable
                     Hide();
                     return;
                 }
-                var stats = result.Stats.ForAccount(live, DateTimeOffset.UtcNow);
+                if (result.Stats is not { } snapshot)
+                {
+                    if (_thread != _reader.ThreadId || _previous?.Anchor.Window != window ||
+                        Environment.TickCount64 - _lastOk > 850) Hide();
+                    _next = Environment.TickCount64 + 100;
+                    return;
+                }
+                var stats = snapshot.ForAccount(live, DateTimeOffset.UtcNow);
                 if (_thread != _reader.ThreadId) CloseChart();
                 _thread = _reader.ThreadId;
                 var dark = !locate && _previous is { } cached ? cached.Dark : DarkSurface(anchor.Gap);
-                var history = _reader.Recent(DateTimeOffset.UtcNow);
+                var history = _reader.FrameHistory;
                 var newSample = history.Length != _history.Length ||
                     (history.Length != 0 && history[^1] != _history[^1]);
                 _history = history;
@@ -117,6 +125,7 @@ internal sealed class ComposerStatisticsWindow : NativeWindow, IDisposable
     private void ToggleChart()
     {
         if (!_chart.Area.IsEmpty) { CloseChart(); return; }
+        _next = 0;
         try { ShowChart(); }
         catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
         {

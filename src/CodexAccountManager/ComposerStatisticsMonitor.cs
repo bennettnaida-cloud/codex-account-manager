@@ -73,8 +73,8 @@ internal static class ComposerStatisticsMonitor
             }
             else
             {
-                display ??= new ComposerStatisticsWindow(Current);
                 history ??= SpeedHistory.Start(store.RootPath);
+                display ??= new ComposerStatisticsWindow(Current, history);
             }
         };
         timer.Start();

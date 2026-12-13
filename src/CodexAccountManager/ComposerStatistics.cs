@@ -30,7 +30,7 @@ internal readonly record struct ComposerStatistics(double? TokensPerSecond, doub
 
 // Only read the selected local thread. An unknown route must never fall back to
 // the newest file: another pane, the CLI or a background task may be writing it.
-internal sealed class ComposerStatisticsReader(string home)
+internal sealed class ComposerStatisticsReader(string home, SpeedHistory? shared = null)
 {
     private const int MaxBytes = 8 * 1024 * 1024;
     private Guid? _thread;
@@ -42,11 +42,36 @@ internal sealed class ComposerStatisticsReader(string home)
     private long _created;
     private SampleAccumulator _samples = new();
     internal Guid? ThreadId => _thread;
-    internal ComposerSpeedSample[] Recent(DateTimeOffset now) => _samples.Recent(now);
+    internal ComposerSpeedSample[] FrameHistory { get; private set; } = [];
+    internal ComposerSpeedSample[] Recent(DateTimeOffset now)
+    {
+        var local = _samples.Recent(now);
+        if (_thread is not { } id || shared?.Recent(id) is not { Length: > 0 } saved) return local;
+        var since = _cutoff.ToUnixTimeMilliseconds();
+        return local.Concat(saved.Where(s => s.At <= now && now - s.At <= ComposerSpeedSample.Period &&
+                                             s.At.ToUnixTimeMilliseconds() - s.Milliseconds >= since))
+            .DistinctBy(s => (s.At, s.OutputTokens)).OrderBy(s => s.At).ToArray();
+    }
 
     internal ComposerStatistics Read(DateTimeOffset cutoff)
     {
+        var started = Environment.TickCount64;
         var selected = SelectedThread();
+        var switching = selected != _thread || cutoff != _cutoff;
+        var stats = ReadSelected(selected, cutoff);
+        // Recheck the owner after a cold read. SQLite and a large rollout can
+        // finish after the user has moved on to a different conversation.
+        if (switching || Environment.TickCount64 - started > 150)
+        {
+            var current = SelectedThread();
+            if (selected != current) stats = ReadSelected(current, cutoff);
+        }
+        FrameHistory = Recent(DateTimeOffset.UtcNow);
+        return FrameHistory.Length == 0 ? stats : stats with { TokensPerSecond = FrameHistory[^1].Speed };
+    }
+
+    private ComposerStatistics ReadSelected(Guid? selected, DateTimeOffset cutoff)
+    {
         if (selected != _thread || _cutoff != cutoff)
         {
             _thread = selected;
@@ -94,7 +119,8 @@ internal sealed class ComposerStatisticsReader(string home)
                 data = boundary < 0 ? [] : data[(boundary + 1)..];
             }
             if (reset) _samples = new();
-            _samples.Feed(data, cutoff, now, requests.Start);
+            _samples.Feed(data, cutoff, now, requests.Start,
+                reset ? shared?.RestoreDurations(selected.Value, now) : null);
             _created = file.CreationTimeUtc.Ticks;
             _offset = from + complete;
             _modified = file.LastWriteTimeUtc.Ticks;
@@ -140,8 +166,11 @@ internal sealed class ComposerStatisticsReader(string home)
         using var json = JsonDocument.Parse(text);
         var route = json.RootElement.TryGetProperty("route", out var r) ? r.GetString() : null;
         const string prefix = "/local/";
-        return route?.StartsWith(prefix, StringComparison.Ordinal) == true &&
-            Guid.TryParseExact(route.AsSpan(prefix.Length), "D", out var id) ? id : null;
+        if (route?.StartsWith(prefix, StringComparison.Ordinal) != true) return null;
+        var part = route.AsSpan(prefix.Length);
+        var suffix = part.IndexOfAny('?', '#');
+        if (suffix >= 0) part = part[..suffix];
+        return Guid.TryParseExact(part.TrimEnd('/'), "D", out var id) ? id : null;
     }
 
     private string? RolloutPath(Guid id)
@@ -223,6 +252,7 @@ internal sealed class ComposerStatisticsReader(string home)
         private long? taskStart, firstItem, toolEnd, previousEnd, previousTotal, window, lastOutput;
         private string? responseId;
         private (DateTimeOffset At, long End, long Floor, long First)? pendingRequest;
+        internal bool AwaitingTiming => pendingRequest != null;
         private int modelCalls;
         private bool toolCall, callInSample, observedLimits, timed, awaitingCount;
         private double? fiveHour;
@@ -237,7 +267,7 @@ internal sealed class ComposerStatisticsReader(string home)
         {
             if (pendingRequest is not { } pending || now - pending.At < TimeSpan.FromMilliseconds(450)) return;
             pendingRequest = null;
-            if (now - pending.At > TimeSpan.FromSeconds(5)) return;
+            if (now - pending.At > TimeSpan.FromSeconds(15)) return;
             var start = requestStart(pending.End);
             if (start >= Math.Max(cutoff.ToUnixTimeMilliseconds(), pending.Floor) && start <= pending.First)
                 Record(pending.At, pending.End - start);
@@ -261,7 +291,7 @@ internal sealed class ComposerStatisticsReader(string home)
         }
 
         internal void Feed(ReadOnlySpan<byte> data, DateTimeOffset cutoff, DateTimeOffset now,
-            Func<long, long?>? requestStart)
+            Func<long, long?>? requestStart, Func<DateTimeOffset, long, string?, long?>? savedDuration = null)
         {
             _history.RemoveAll(s => now - s.At > ComposerSpeedSample.Period);
             while (data.IndexOf((byte)'\n') is var n && n >= 0)
@@ -309,7 +339,7 @@ internal sealed class ComposerStatisticsReader(string home)
                         var runningTotal = p.TryGetProperty("thread_token_usage", out var running)
                             ? Number(running, "total_tokens") : null;
                         if (runningTotal.HasValue && runningTotal == previousTotal) continue;
-                        Consume(early, at, runningTotal, cutoff, now, requestStart, false, Text(p, "response_id"));
+                        Consume(early, at, runningTotal, cutoff, now, requestStart, false, savedDuration, Text(p, "response_id"));
                         awaitingCount = true;
                         continue;
                     }
@@ -365,7 +395,7 @@ internal sealed class ComposerStatisticsReader(string home)
                                 break;
                             }
                             awaitingCount = false;
-                            Consume(usage, at, total, cutoff, now, requestStart, true);
+                            Consume(usage, at, total, cutoff, now, requestStart, true, savedDuration);
                             break;
                         case "task_complete":
                             // A complete single-call turn is the only safe fallback
@@ -388,7 +418,7 @@ internal sealed class ComposerStatisticsReader(string home)
 
         private void Consume(JsonElement usage, DateTimeOffset at, long? total,
             DateTimeOffset cutoff, DateTimeOffset now, Func<long, long?>? requestStart, bool lateCount,
-            string? id = null)
+            Func<DateTimeOffset, long, string?, long?>? savedDuration, string? id = null)
         {
             responseId = id;
             previousTotal = total;
@@ -400,10 +430,12 @@ internal sealed class ComposerStatisticsReader(string home)
             var first = firstItem ?? end;
             var floor = Math.Max(cutoff.ToUnixTimeMilliseconds(), Math.Max(
                 taskStart ?? long.MinValue, previousEnd ?? long.MinValue));
-            var start = lastOutput > 0 && end > floor ? requestStart?.Invoke(end) : null;
+            var saved = lastOutput is > 0 ? savedDuration?.Invoke(at, lastOutput.Value, id) : null;
+            var start = saved is >= 250 and <= 3_600_000 ? end - saved :
+                lastOutput > 0 && end > floor ? requestStart?.Invoke(end) : null;
             var valid = start >= floor && start <= first && end > start;
             Record(at, valid ? end - start : null);
-            pendingRequest = !timed && lastOutput > 0 && now - at <= TimeSpan.FromSeconds(5)
+            pendingRequest = !timed && lastOutput > 0 && now - at <= TimeSpan.FromSeconds(15)
                 ? (at, end, floor, first) : null;
             previousEnd = end;
             modelCalls++;

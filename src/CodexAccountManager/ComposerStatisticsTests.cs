@@ -78,8 +78,9 @@ internal static class ComposerStatisticsTests
         var late = new ComposerStatisticsReader.SampleAccumulator();
         late.Feed(Encoding.UTF8.GetBytes(toolOnly), zero, zero.AddSeconds(4), _ => null);
         Check(late.Stats.TokensPerSecond == null, "missing event timestamp must not create a sample");
-        late.RetryTiming(zero.AddSeconds(5), zero, end => end - 2000);
-        late.RetryTiming(zero.AddSeconds(6), zero, _ => throw new InvalidOperationException("retried twice"));
+        late.RetryTiming(zero.AddSeconds(5), zero, _ => null);
+        late.RetryTiming(zero.AddSeconds(14), zero, end => end - 2000);
+        late.RetryTiming(zero.AddSeconds(15), zero, _ => throw new InvalidOperationException("retried twice"));
         Check(late.Stats.TokensPerSecond == 40 && late.Recent(now).Length == 1,
             "timing from a delayed SQLite write was lost");
         accumulator.Feed(Encoding.UTF8.GetBytes(Record(3650, early, "token_usage_record") +
@@ -302,6 +303,48 @@ internal static class ComposerStatisticsTests
             check(reader.Read(since.AddSeconds(4)) == default, "stale usage on account switch");
             File.WriteAllText(file, first);
             check(reader.Read(since) == default, "truncate must reset metrics");
+
+            // Two conversations finish at the same instant. Neither the aggregate
+            // chart nor a different active account may supply a guessed speed.
+            var now = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            var end = now.AddSeconds(-4);
+            var cutoff = now.AddMinutes(-1);
+            var other = Guid.NewGuid();
+            var otherFile = Path.Combine(folder.FullName, $"rollout-test-{other:D}.jsonl");
+            Seed("state_5.sqlite", $"INSERT INTO threads VALUES ('{other:D}',0,$value)", otherFile);
+            string Usage(string key) => System.Text.Json.JsonSerializer.Serialize(new
+            {
+                timestamp = end, type = "token_usage_record",
+                payload = new { response_id = key, usage = new { output_tokens = 80 } }
+            }) + "\n";
+            void Route(string route) => Seed(".codex-global-state.sqlite", "UPDATE settings SET value=$value",
+                System.Text.Json.JsonSerializer.Serialize(new { route }));
+            File.WriteAllText(file, Usage("first"));
+            File.WriteAllText(otherFile, Usage("other"));
+            SeedRequest(home.FullName, id, end.AddSeconds(-2));
+            SeedRequest(home.FullName, other, end.AddSeconds(-4));
+            using var collector = new SpeedHistory(home.FullName, home.FullName);
+            collector.Scan(now);
+            Seed("logs_2.sqlite", "DELETE FROM logs WHERE $value='rotated'", "rotated");
+            var live = new ComposerStatisticsReader(home.FullName, collector);
+            check(live.Read(cutoff).TokensPerSecond == 40 && live.Recent(now).Length == 1,
+                "merged observations must not double-count");
+            Route($"/local/{other:D}/?x=1#focus");
+            check(live.Read(cutoff).TokensPerSecond == 20 && live.Recent(now).Length == 1,
+                "wrong response after thread switch");
+            Route($"/local/{id:D}");
+            check(live.Read(cutoff).TokensPerSecond == 40, "return to previous conversation");
+            check(live.Read(end.AddSeconds(-1)).TokensPerSecond == null && live.Recent(now).Length == 0,
+                "request began before account switch");
+            using var restarted = new SpeedHistory(home.FullName, home.FullName);
+            var cold = new ComposerStatisticsReader(home.FullName, restarted);
+            check(cold.Read(cutoff).TokensPerSecond == 40 && cold.Recent(now).Length == 1,
+                "cold restore after log rotation");
+            File.WriteAllText(file, Usage("unrelated"));
+            check(new ComposerStatisticsReader(home.FullName, restarted).Read(cutoff).TokensPerSecond == null,
+                "a timestamp and token count alone cannot identify a request");
+            Route("/new");
+            check(live.Read(cutoff) == default && live.Recent(now).Length == 0, "new chat leaked a sample");
         }
         finally { home.Delete(recursive: true); }
     }

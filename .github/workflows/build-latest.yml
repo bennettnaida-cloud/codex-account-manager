@@ -71,6 +71,9 @@ jobs:
           $startupTest = Start-Process -FilePath $startupExe -ArgumentList '--startup-self-test' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput 'startup-self-test.out' -RedirectStandardError 'startup-self-test.err'
           Get-Content 'startup-self-test.out','startup-self-test.err'
           if ($startupTest.ExitCode -ne 0) { throw 'Windows startup regression test failed.' }
+          $composerTest = Start-Process -FilePath $startupExe -ArgumentList '--composer-self-test' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput 'composer-self-test.out' -RedirectStandardError 'composer-self-test.err'
+          Get-Content 'composer-self-test.out','composer-self-test.err'
+          if ($composerTest.ExitCode -ne 0) { throw 'Composer timing and conversation switch regression test failed.' }
           $chatSectionTest = Start-Process -FilePath $startupExe -ArgumentList '--chat-section-self-test' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput 'chat-section-self-test.out' -RedirectStandardError 'chat-section-self-test.err'
           Get-Content 'chat-section-self-test.out','chat-section-self-test.err'
           if ($chatSectionTest.ExitCode -ne 0) { throw 'Chat section synchronization regression test failed.' }
@@ -264,12 +267,11 @@ jobs:
             自动构建版本 `${{ env.CAM_VERSION }}`。
 
             Windows
-            - 在支持的 Codex 输入框旁显示当前对话速度、缓存和上下文使用情况。有可用 5 小时额度的非 API 账号还会显示剩余比例。点击 tok/s 可看最近 15 分钟的速度。
-            - 在“额度显示”的账号详情中，点击“本轮监测”右侧的 tok/s 查看本机全部账号和对话的速度。支持 5 分钟、15 分钟、1 小时、5 小时和今天五档，支持导出 CSV。
-            - 速度统计包含首个 Token 前的等待，按有效请求的输出 Token 总数除以请求总秒数计算。预览版的片段测速记录单独保留，不混入新图表。
-            - 减少切换账号时的重复进程检查，改进启动就绪判断和状态提示。
+            - 打开账号时优先使用经过校验的 Windows 应用执行别名，入口不可用时保留原启动方式。系统响应慢时显示等待时长，避免重复打开 Codex。
+            - 修复切回对话后输入框 tok/s 暂时空白的问题。统计条和曲线共用当前登录期间该对话最近 15 分钟的有效记录，延迟写入的计时会自动重试。
+            - 速度仍包含首个 Token 前的等待。缺少可靠计时时保留空值，不借用其他对话的数据。
 
-            macOS 同步更新包版本，暂未提供上述 Windows 统计功能。
+            macOS 同步更新包版本。本次启动和统计条修复仅适用于 Windows。
 
             Windows 和 macOS 均内置 Codex CLI 0.177.3。Windows 自动更新会优先复用已通过校验的同版本 CLI。
           prerelease: true

@@ -16506,7 +16506,7 @@ public partial class Form1 : Form
         launchProgress.Tick += (_, _) =>
         {
             if (!_formClosed && !IsDisposed)
-                _statusBox.Text = _pendingDesktopLaunchStatus ?? $"{launchTrace.ProgressText}（{launchTrace.ElapsedSeconds}s）";
+                _statusBox.Text = _pendingDesktopLaunchStatus ?? launchTrace.DisplayProgress();
         };
         var buttonsLocked = false;
         Cursor = Cursors.WaitCursor;

@@ -24,7 +24,21 @@ public sealed partial class CodexCliService
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private readonly LaunchDiagnostics? _previous;
         internal string Id { get; } = Guid.NewGuid().ToString("N");
-        internal string ProgressText = "正在检查配置与网关…";
+        internal volatile string ProgressText = "正在检查配置与网关…";
+        private long _activationStarted = -1;
+        internal void BeginActivation() => Interlocked.Exchange(ref _activationStarted, ElapsedMilliseconds);
+        internal void EndActivation() => Interlocked.Exchange(ref _activationStarted, -1);
+        internal string DisplayProgress()
+        {
+            var started = Interlocked.Read(ref _activationStarted);
+            var seconds = started < 0 ? 0 : (ElapsedMilliseconds - started) / 1000;
+            return seconds switch
+            {
+                >= 12 => $"Windows 启动服务仍在等待（{seconds} 秒），系统可能正在更新或修复 Codex。请勿重复启动。",
+                >= 4 => $"已提交给 Windows，正在等待 Codex 进程（{seconds} 秒）…",
+                _ => $"{ProgressText}（{ElapsedSeconds}s）"
+            };
+        }
         internal string ModelCatalogWarning = "";
         internal long ElapsedSeconds => _clock.ElapsedMilliseconds / 1000;
         internal long ElapsedMilliseconds => _clock.ElapsedMilliseconds;
@@ -304,10 +318,30 @@ public sealed partial class CodexCliService
             }
         }
         if (!IsCurrentWindowsClientLaunchGeneration(launchGeneration)) return false;
+        var desktopAlias = ResolveVerifiedDesktopAlias(clientPath);
+        if (!IsCurrentWindowsClientLaunchGeneration(launchGeneration)) return false;
         LaunchPhase("official-system-activation-start", "正在请求 Windows 打开 Codex…",
             "navigation=initial-argv; reload_permitted=false; retry=false");
-        // One COM activation. A timeout/metadata error is not permission to activate again.
-        var identity = ActivateOfficialCodexPackage(port, cleanupUnverifiableIdentity: false, projectPath, desktopProxy);
+        var trace = CurrentLaunch.Value;
+        var activationClock = Stopwatch.StartNew();
+        trace?.BeginActivation();
+        WindowsClientActivationIdentity identity;
+        try
+        {
+            identity = ActivateNewDesktop(desktopAlias,
+                BuildOfficialStartupArguments(port, projectPath, desktopProxy), Process.Start,
+                () =>
+                {
+                    LaunchPhase("official-package-com-start", "正在通过 Windows 应用服务启动 Codex…");
+                    return ActivateOfficialCodexPackage(port, cleanupUnverifiableIdentity: false, projectPath, desktopProxy);
+                });
+        }
+        finally
+        {
+            trace?.EndActivation();
+            WriteWindowsClientLaunchDiagnostic("official-package-call-ended",
+                $"duration_ms={activationClock.ElapsedMilliseconds}");
+        }
         Interlocked.Exchange(ref _navigationIssuedGeneration, launchGeneration);
         Volatile.Write(ref _pendingOfficialStartup, identity);
         LaunchPhase("official-system-activation-accepted", "Windows 已接受启动，Codex 正在初始化…",
@@ -588,6 +622,7 @@ public sealed partial class CodexCliService
 
     private static void ValidateOfficialCodexStartupObservation()
     {
+        ValidateDesktopAliasLaunch();
         ValidateSwitchReadiness();
         LocalPatGateway.ValidateDesktopStartupPreparation();
         ValidateNonDestructiveStartupPolicy();

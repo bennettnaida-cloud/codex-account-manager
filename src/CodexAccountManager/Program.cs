@@ -574,7 +574,7 @@ static class Program
                 var mainForm = new Form1(preserveExistingPatGateway, refreshNativeFastBridge);
                 using var composerOwner = ComposerStatisticsMonitor.RegisterManager();
                 using var speedHistory = SpeedHistory.Start(managerRoot);
-                using var composerStatistics = new ComposerStatisticsWindow(mainForm.GetComposerAccount);
+                using var composerStatistics = new ComposerStatisticsWindow(mainForm.GetComposerAccount, speedHistory);
                 try
                 {
                     activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, activateEventName);

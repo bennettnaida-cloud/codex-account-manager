@@ -17,7 +17,12 @@ Codex Account Manager 是一个在本机运行的 Codex 多账号管理器。它
 
 也可以打开 [Latest Release](https://github.com/bennettnaida-cloud/codex-account-manager/releases/tag/latest) 查看版本、发布时间和全部文件。
 
-当前发布版本为 **2.4.39**，Windows 和 macOS 均内置 Codex CLI `0.177.3`。Windows 自动更新会优先复用已通过校验的同版本 CLI。首次安装请使用上方完整安装包。
+当前发布版本为 **2.4.40**，Windows 和 macOS 均内置 Codex CLI `0.177.3`。Windows 自动更新会优先复用已通过校验的同版本 CLI。首次安装请使用上方完整安装包。
+
+### 2.4.40 的 Windows 更新
+
+- 启动新窗口时优先使用经过校验的 Windows 应用执行别名。入口不可用时保留原有启动方式。系统响应慢时单独显示等待时长，避免重复打开。
+- 输入框统计条可恢复当前登录期间同一对话最近 15 分钟内的有效计时，切换对话后无需等待下一次回复。延迟写入的计时会自动重试。缺少可靠记录时仍显示空值。
 
 ### 2.4.39 的 Windows 更新
 
