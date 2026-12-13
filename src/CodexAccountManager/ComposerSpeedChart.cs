@@ -102,7 +102,7 @@ internal static class ComposerSpeedChart
             Label("15 分钟前", 23, 180, caption, muted);
             Label("现在", Width - 23, 180, caption, muted, true);
         }
-        Label("仅当前对话 · 按实际生成时间估算", 23, 201, caption, muted);
+        Label("仅当前对话 · 按本机请求耗时估算", 23, 201, caption, muted);
         Label("点击收起", Width - 23, 201, caption, violet, true);
         return image;
     }
