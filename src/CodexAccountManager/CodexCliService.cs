@@ -2425,14 +2425,8 @@ public sealed partial class CodexCliService
                 var shutdownTargets = CaptureWindowsClientProcessSnapshots();
                 var shutdownNativeFastPorts = CaptureOfficialNativeFastPortsOwnedBy(shutdownTargets);
                 StopWindowsClientProcesses(shutdownTargets);
-                if (!WaitForWindowsClientProcessAndPortRelease(
-                        shutdownTargets,
-                        shutdownNativeFastPorts,
-                        launchGeneration,
-                        OfficialCodexRecoveryReleaseTimeout, out var blocker) ||
-                    !WaitForOfficialCodexSwitchQuiescence(
-                        launchGeneration,
-                        OfficialCodexRecoveryReleaseTimeout, out blocker))
+                if (!WaitForOfficialCodexSwitchQuiescence(launchGeneration,
+                        OfficialCodexRecoveryReleaseTimeout, out var blocker, shutdownTargets, shutdownNativeFastPorts))
                 {
                     throw new TimeoutException(DescribeShutdownBlocker(blocker));
                 }
@@ -2663,14 +2657,8 @@ public sealed partial class CodexCliService
                 // Work only from the operation-start snapshot so a delayed shutdown can never
                 // terminate a newer Codex process started by the user during this switch.
                 StopWindowsClientProcesses(shutdownTargets);
-                if (!WaitForWindowsClientProcessAndPortRelease(
-                        shutdownTargets,
-                        shutdownNativeFastPorts,
-                        launchGeneration,
-                        OfficialCodexRecoveryReleaseTimeout, out var blocker) ||
-                    !WaitForOfficialCodexSwitchQuiescence(
-                        launchGeneration,
-                        OfficialCodexRecoveryReleaseTimeout, out blocker))
+                if (!WaitForOfficialCodexSwitchQuiescence(launchGeneration,
+                        OfficialCodexRecoveryReleaseTimeout, out var blocker, shutdownTargets, shutdownNativeFastPorts))
                 {
                     throw new TimeoutException(DescribeShutdownBlocker(blocker));
                 }
@@ -2737,9 +2725,12 @@ public sealed partial class CodexCliService
                         accessTokenMode,
                         chatGptFeatureAccount,
                         routeOfficialOAuthThroughGateway);
+                    LaunchPhase("launch-profile-projected", "账号配置已写入，正在整理侧边栏…");
                     NormalizeDesktopSidebarState(pendingProjection);
                     AlignDesktopProfileModelState(account, pendingProjection);
+                    LaunchPhase("launch-sidebar-ready", "正在同步聊天分组…");
                     SynchronizeDesktopChatSectionsBestEffort(account, pendingProjection.DefaultCodexHome);
+                    LaunchPhase("launch-section-check-complete", "正在核对项目配置…");
                     SanitizeProjectModelOverrides(projectPath, pendingProjection);
                     pendingProjection.ProfileChanged = true;
                     projection = pendingProjection;
@@ -5264,14 +5255,19 @@ public sealed partial class CodexCliService
     private static bool WaitForOfficialCodexSwitchQuiescence(
         long launchGeneration,
         TimeSpan timeout,
-        out string blocker)
+        out string blocker,
+        IReadOnlyList<WindowsClientProcessSnapshot>? shutdownTargets = null,
+        IReadOnlyCollection<int>? shutdownPorts = null)
     {
         var candidates = OfficialNativeFastCdpPortCandidates();
         return WaitForStableShutdown(launchGeneration, timeout, () =>
         {
+            // Both consecutive samples must satisfy the exact and global release checks.
+            if (shutdownTargets is { Count: > 0 } && !AreWindowsClientProcessSnapshotsReleased(shutdownTargets))
+                return "old-process";
             if (!TryAreOfficialCodexProcessesAbsent(out var absent)) return "process-scan";
             if (!absent) return "official-process";
-            return FindBridgeBlocker(candidates, requireOfficialOwner: true);
+            return FindBridgeBlocker(candidates, requireOfficialOwner: true, shutdownPorts);
         }, out blocker);
     }
 
@@ -6963,37 +6959,33 @@ public sealed partial class CodexCliService
             ObserveStartupIdentity(identity) != StartupProcessState.Alive)
             return false;
         var packageRoot = Path.GetDirectoryName(ResolveCodexWindowsClientPath());
-        var parents = CaptureProcessParentIds();
         using var main = Process.GetProcessById(identity.ProcessId);
         if (main.MainWindowHandle == IntPtr.Zero || !IsWindowVisible(main.MainWindowHandle))
             return false;
+        var parents = CaptureProcessParentIds();
         var appServer = false;
         var helpers = 0;
-        foreach (var process in Process.GetProcesses())
+        foreach (var (pid, parentPid) in parents)
         {
-            using (process)
+            if (parentPid != identity.ProcessId) continue;
+            try
             {
-                try
-                {
-                    if (process.HasExited ||
-                        parents.GetValueOrDefault(process.Id) != identity.ProcessId ||
-                        process.StartTime.ToUniversalTime().Ticks < identity.StartTimeUtcTicks.Value)
-                        continue;
-                    if (process.ProcessName.Equals("ChatGPT", StringComparison.OrdinalIgnoreCase) &&
-                        IsCodexWindowsClientProcess(process, packageRoot))
-                        helpers++;
-                    else if (process.ProcessName.Equals("codex", StringComparison.OrdinalIgnoreCase) &&
-                             (IsCodexWindowsClientProcess(process, packageRoot) ||
-                              IsTrustedExternalAppServer(process, identity, parents)))
-                        appServer = true;
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
-                { /* Metadata races are unknown, not proof that the client crashed. */ }
+                using var process = Process.GetProcessById(pid);
+                if (process.HasExited || process.StartTime.ToUniversalTime().Ticks < identity.StartTimeUtcTicks.Value)
+                    continue;
+                if (process.ProcessName.Equals("ChatGPT", StringComparison.OrdinalIgnoreCase) &&
+                    IsCodexWindowsClientProcess(process, packageRoot))
+                    helpers++;
+                else if (process.ProcessName.Equals("codex", StringComparison.OrdinalIgnoreCase) &&
+                         (IsCodexWindowsClientProcess(process, packageRoot) ||
+                          IsTrustedExternalAppServer(process, identity, parents)))
+                    appServer = true;
+                if (appServer && helpers >= 2) return true;
             }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception or NotSupportedException)
+            { /* A child can exit between the process snapshot and this metadata read. */ }
         }
-        // Runtime evidence only. Interactivity is established by the scoped routes + ready log.
-        // Never synchronously send PrintWindow/WM_PRINT to another process here.
-        return appServer && helpers >= 2;
+        return false;
     }
 
     private static bool MatchesWindowsClientActivationIdentity(

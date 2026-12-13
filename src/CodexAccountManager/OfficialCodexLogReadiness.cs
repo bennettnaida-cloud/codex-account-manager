@@ -285,12 +285,20 @@ internal sealed class OfficialCodexLogProbe
         "remote_connections\\.(?<event>connection_state_changed|manager_state_set) ");
     private static readonly Regex RendererWebContentsIdPattern = CreatePattern(
         " rendererWebContentsId=(?<webContentsId>[1-9][0-9]*)(?: |$)");
+    private static readonly Regex PrimaryRendererPattern = CreatePattern(
+        " rendererWebContentsId=(?<webContentsId>[1-9][0-9]*) rendererWindowAppearance=primary " +
+        "rendererWindowFocused=(?:true|false) rendererWindowId=(?<windowId>[1-9][0-9]*) " +
+        "rendererWindowVisible=(?:true|false) (?:state|source)=[A-Za-z0-9_-]+$");
+    private static readonly Regex MainFrameLoadedPattern = CreatePattern(
+        "^" + LogTimestampCapture + " info \\[window-manager\\] window main frame finished load " +
+        "appearance=primary hostId=local startupElapsedMs=[0-9]+ " +
+        "webContentsId=(?<webContentsId>[1-9][0-9]*) windowId=(?<windowId>[1-9][0-9]*)$");
     private static readonly Regex RoutesMountedPattern = CreatePattern(
         "^" + LogTimestampCapture + " info " +
         "\\[electron-message-handler\\] \\[startup\\]\\[renderer\\] app routes mounted after [0-9]+ms " +
-        "rendererWebContentsId=[1-9][0-9]* " +
+        "rendererWebContentsId=(?<webContentsId>[1-9][0-9]*) " +
         "rendererWindowAppearance=(?<appearance>[A-Za-z][A-Za-z0-9_-]{0,63}) " +
-        "rendererWindowFocused=(?:true|false) rendererWindowId=[1-9][0-9]* " +
+        "rendererWindowFocused=(?:true|false) rendererWindowId=(?<windowId>[1-9][0-9]*) " +
         "rendererWindowVisible=(?<visible>true|false)$");
     private static readonly Regex ReadyMessagePattern = CreatePattern(
         "^" + LogTimestampCapture + " info " +
@@ -337,10 +345,12 @@ internal sealed class OfficialCodexLogProbe
     internal DateTimeOffset? ReadyAtUtc { get; private set; }
     internal DateTimeOffset? RoutesMountedAtUtc { get; private set; }
     internal DateTimeOffset? AppServerConnectedAtUtc { get; private set; }
+    internal bool UsedMainFrameEvidence { get; private set; }
 
     internal OfficialCodexLogReadinessState Poll(bool primaryWindowObservedVisible = false)
     {
         ReadyAtUtc = RoutesMountedAtUtc = AppServerConnectedAtUtc = null;
+        UsedMainFrameEvidence = false;
         if (!IsAvailable ||
             !TryEnumerateCurrentIncrementFiles(out var candidates))
         {
@@ -374,13 +384,17 @@ internal sealed class OfficialCodexLogProbe
                 ReadyAtUtc = readiness.ReadyAtUtc;
                 RoutesMountedAtUtc = readiness.ReadyRoutesAtUtc;
                 AppServerConnectedAtUtc = readiness.AppServerConnectedAt;
+                UsedMainFrameEvidence = readiness.UsedMainFrameEvidence;
             }
         }
 
         return aggregate;
     }
 
-    internal static IReadOnlyList<string> EnumerateT0LogFiles(string root)
+    internal static IReadOnlyList<string> EnumerateT0LogFiles(string root) =>
+        EnumerateT0LogFiles(root, "codex-desktop-*.log");
+
+    private static IReadOnlyList<string> EnumerateT0LogFiles(string root, string searchPattern)
     {
         var matches = new List<string>();
         var clock = Stopwatch.StartNew();
@@ -399,7 +413,7 @@ internal sealed class OfficialCodexLogProbe
 
             foreach (var path in Directory.EnumerateFiles(
                          directory,
-                         "codex-desktop-*.log",
+                         searchPattern,
                          option))
             {
                 if (clock.Elapsed >= TimeSpan.FromSeconds(1) || inspected++ >= 4096)
@@ -467,7 +481,7 @@ internal sealed class OfficialCodexLogProbe
         candidates = [];
         try
         {
-            foreach (var path in EnumerateT0LogFiles(_root))
+            foreach (var path in EnumerateT0LogFiles(_root, $"codex-desktop-*-{_pid}-t0-*.log"))
             {
                 var match = T0LogFileNamePattern.Match(Path.GetFileName(path));
                 if (!int.TryParse(match.Groups["pid"].Value, out var filePid) ||
@@ -610,6 +624,17 @@ internal sealed class OfficialCodexLogProbe
 
                         if (_stage == OfficialCodexLogReadinessStage.InitialLaunch)
                         {
+                            var frame = MainFrameLoadedPattern.Match(line);
+                            if (frame.Success)
+                            {
+                                // A replacement primary frame must establish its own connection.
+                                readiness.Invalidate();
+                                if (IsFreshTimestamp(frame, out var loadedAt))
+                                {
+                                    readiness.MainFrameLoadedAt = loadedAt;
+                                    readiness.MainFrame = RendererKey.From(frame);
+                                }
+                            }
                             var appServerMatch = TryMatchAppServerConnected(
                                 line,
                                 out var connectedAt,
@@ -639,14 +664,13 @@ internal sealed class OfficialCodexLogProbe
                                     {
                                         readiness.AppServerPrimaryVisible = true;
                                     }
+                                    var renderer = PrimaryRendererPattern.Match(line);
+                                    readiness.ConnectedRenderer = renderer.Success
+                                        ? RendererKey.From(renderer) : null;
                                 }
                                 else
                                 {
-                                    readiness.ObservedReady = false;
-                                    readiness.PrimaryRoutesMountedAt = null;
-                                    readiness.AppServerConnectedAt = null;
-                                    readiness.AppServerConnectionId = null;
-                                    readiness.AppServerPrimaryVisible = false;
+                                    readiness.ClearConnection();
                                 }
                                 ResetLineBuffer(lineBytes, ref lineOverflowed);
                                 segmentStart = index + 1;
@@ -684,6 +708,21 @@ internal sealed class OfficialCodexLogProbe
                                      MaximumAppServerToRoutesInterval)))
                             {
                                 readiness.PrimaryRoutesMountedAt = routesAt;
+                                // 26.1209 no longer emits the legacy 'ready' event. Only the
+                                // passive initial-launch observer can use this alternative.
+                                if (_stage == OfficialCodexLogReadinessStage.InitialLaunch &&
+                                    primaryWindowObservedVisible &&
+                                    readiness.MainFrame is { } frameKey &&
+                                    frameKey == readiness.ConnectedRenderer &&
+                                    frameKey == RendererKey.From(routesMounted) &&
+                                    readiness.AppServerConnectedAt is { } connected &&
+                                    IsOrderedWithin(readiness.MainFrameLoadedAt, connected,
+                                        MaximumAppServerToRoutesInterval))
+                                {
+                                    readiness.ObservedReady = true;
+                                    readiness.UsedMainFrameEvidence = true;
+                                    readiness.ReadyAtUtc = readiness.ReadyRoutesAtUtc = routesAt;
+                                }
                             }
                         }
                         else
@@ -698,6 +737,7 @@ internal sealed class OfficialCodexLogProbe
                                         MaximumRoutesToReadyInterval))
                                 {
                                     readiness.ObservedReady = true;
+                                    readiness.UsedMainFrameEvidence = false;
                                     readiness.ReadyAtUtc = readyAt;
                                     readiness.ReadyRoutesAtUtc = readiness.PrimaryRoutesMountedAt;
                                 }
@@ -791,7 +831,10 @@ internal sealed class OfficialCodexLogProbe
                line.Contains(" source=host_connection_snapshot ", StringComparison.Ordinal));
         if (!isConnected)
         {
-            return false;
+            // A later local disconnect invalidates any earlier snapshot for this page.
+            return IsFreshTimestamp(remotePrefix, out _) &&
+                   (line.EndsWith(" state=disconnected", StringComparison.Ordinal) ||
+                    line.Contains(" nextState=disconnected ", StringComparison.Ordinal));
         }
 
         var webContentsMatch = RendererWebContentsIdPattern.Match(line);
@@ -898,6 +941,19 @@ internal sealed class OfficialCodexLogProbe
             count--;
         }
 
+        // All accepted events start after a fixed 24-byte UTC timestamp. Skip unrelated
+        // desktop traffic before allocating a string or running the anchored matchers.
+        const int timestampLength = 24;
+        if (count <= timestampLength) return false;
+        var message = buffer.AsSpan(timestampLength, count - timestampLength);
+        if (!message.StartsWith(" info [electron-message-handler] remote_connections."u8) &&
+            !message.StartsWith(" info [electron-message-handler] [startup][renderer]"u8) &&
+            !message.StartsWith(" info [electron-message-handler] Handled 'ready'"u8) &&
+            !message.StartsWith(" info [window-manager] window main frame finished load "u8) &&
+            !message.StartsWith(" info [AppServerConnection] "u8) &&
+            !message.StartsWith(" error [electron-message-handler] [persisted-atom]"u8))
+            return false;
+
         try
         {
             line = StrictUtf8.GetString(buffer.Array!, buffer.Offset, count);
@@ -919,8 +975,18 @@ internal sealed class OfficialCodexLogProbe
             TimeSpan.FromSeconds(1));
     }
 
+    private readonly record struct RendererKey(string Contents, string Window)
+    {
+        internal static RendererKey From(Match match) =>
+            new(match.Groups["webContentsId"].Value, match.Groups["windowId"].Value);
+    }
+
     private sealed class ReadinessAccumulator
     {
+        internal RendererKey? MainFrame { get; set; }
+        internal DateTimeOffset? MainFrameLoadedAt { get; set; }
+        internal RendererKey? ConnectedRenderer { get; set; }
+        internal bool UsedMainFrameEvidence { get; set; }
         internal DateTimeOffset? AppServerConnectedAt { get; set; }
         internal int? AppServerConnectionId { get; set; }
         internal bool AppServerPrimaryVisible { get; set; }
@@ -931,6 +997,15 @@ internal sealed class OfficialCodexLogProbe
 
         internal void Invalidate()
         {
+            MainFrame = null;
+            MainFrameLoadedAt = null;
+            ClearConnection();
+        }
+
+        internal void ClearConnection()
+        {
+            ConnectedRenderer = null;
+            UsedMainFrameEvidence = false;
             AppServerConnectedAt = null;
             AppServerConnectionId = null;
             AppServerPrimaryVisible = false;
@@ -993,6 +1068,7 @@ internal static class OfficialCodexLogReadiness
                 CreateTestDirectory(root, "read-bounds"));
             ValidateRemoteConnectionLocalAppServer(
                 CreateTestDirectory(root, "remote-local-app-server"));
+            ValidatePrimaryFrameLaunch(CreateTestDirectory(root, "primary-frame-launch"));
             ValidateDatePartitionedDirectories(
                 CreateTestDirectory(root, "date-partitioned"));
         }
@@ -1922,6 +1998,53 @@ internal static class OfficialCodexLogReadiness
             CreateProbe(baseline, previouslyVisiblePrimaryPid, clock.Activation, OfficialCodexLogReadinessStage.InitialLaunch),
             OfficialCodexLogReadinessState.Ready,
             "a primary window that was already visible during app-server connection was rejected after occlusion");
+    }
+
+    private static void ValidatePrimaryFrameLaunch(string directory)
+    {
+        var baseline = CaptureUsable(directory);
+        var clock = EvidenceClock.After(baseline);
+        var frame = Timestamp(clock.Activation.AddMilliseconds(20)) +
+            " info [window-manager] window main frame finished load appearance=primary hostId=local " +
+            "startupElapsedMs=2174 webContentsId=1 windowId=1\n";
+        var connection = Timestamp(clock.AppServer) +
+            " info [electron-message-handler] remote_connections.manager_state_set " +
+            "hostId=local nextError=null nextState=connected previousError=null previousState=disconnected " +
+            "rendererWebContentsId=1 rendererWindowAppearance=primary rendererWindowFocused=false " +
+            "rendererWindowId=1 rendererWindowVisible=true source=host_connection_snapshot\n";
+        var routes = PrimaryRoute(clock.Routes) + "\n";
+        var sequence = frame + connection + routes;
+        var pid = 49100;
+        OfficialCodexLogProbe Probe(string text, OfficialCodexLogReadinessStage stage = OfficialCodexLogReadinessStage.InitialLaunch)
+        {
+            File.WriteAllText(NewT0Path(directory, ++pid), text, Utf8WithoutBom);
+            return CreateProbe(baseline, pid, clock.Activation, stage);
+        }
+
+        var current = Probe(sequence);
+        Expect(current.Poll(false) == OfficialCodexLogReadinessState.Pending,
+            "modern startup needs an observed native window");
+        Expect(current.Poll(true) == OfficialCodexLogReadinessState.Ready &&
+               current.UsedMainFrameEvidence && current.ReadyAtUtc == clock.Routes,
+            "26.1209 primary frame, local snapshot and routes without legacy ready were rejected");
+        Expect(Probe(sequence, OfficialCodexLogReadinessStage.RendererReload).Poll(true) ==
+               OfficialCodexLogReadinessState.Pending, "renderer reload must still require a ready handshake");
+        foreach (var invalid in new[]
+        {
+            connection + routes, frame + routes, frame + connection, connection + frame + routes,
+            frame + connection + routes.TrimEnd(),
+            frame + connection + routes.Replace("rendererWindowId=1", "rendererWindowId=2"),
+            frame + connection + routes.Replace("rendererWebContentsId=1", "rendererWebContentsId=2"),
+            frame + connection.Replace("hostId=local", "hostId=durable") + routes,
+            frame + connection.Replace("rendererWindowId=1", "rendererWindowId=2") + routes,
+            frame + connection + connection.Replace("nextState=connected", "nextState=disconnected") + routes,
+            frame.Replace("appearance=primary", "appearance=avatar") + connection + routes,
+            sequence + frame.Replace("webContentsId=1", "webContentsId=2")
+        })
+            Expect(Probe(invalid).Poll(true) == OfficialCodexLogReadinessState.Pending,
+                "partial or conflicting primary-window evidence was accepted");
+        Expect(Probe(sequence + PersistedAtomFailure(clock.Ready, "primary") + "\n").Poll(true) ==
+               OfficialCodexLogReadinessState.PersistedAtomSyncFailed, "initialization failure was masked");
     }
 
     private static void ValidateDatePartitionedDirectories(string directory)

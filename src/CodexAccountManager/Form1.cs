@@ -23,7 +23,8 @@ public partial class Form1 : Form
     private enum QuotaTrendScope
     {
         Realtime,
-        Monitoring
+        Monitoring,
+        Speed
     }
 
     private sealed record QuotaUsageLoadResult(
@@ -199,7 +200,7 @@ public partial class Form1 : Form
         public required Label Meta { get; init; }
         public required UsageMetricBinding[] Metrics { get; init; }
         public required PassiveQuotaMonitorBinding Monitor { get; init; }
-        public required QuotaTrendChart Chart { get; init; }
+        public required Control Chart { get; init; }
         public required Button ExportButton { get; init; }
         public required ModelUsageDistributionControl ModelDistribution { get; init; }
         public required QuotaUsageTableBinding UsageTable { get; init; }
@@ -386,6 +387,7 @@ public partial class Form1 : Form
     private int _workspaceLoadGeneration;
     private int _quotaUsageRequestedGeneration;
     private TimeSpan _quotaTrendRange = TimeSpan.FromHours(24);
+    private TimeSpan _speedTrendRange = TimeSpan.FromMinutes(15);
     private QuotaTrendMetric _quotaTrendMetric = QuotaTrendMetric.Tokens;
     private readonly Dictionary<string, QuotaTrendScope> _quotaTrendScopes =
         new(StringComparer.Ordinal);
@@ -3479,18 +3481,22 @@ public partial class Form1 : Form
 
             UpdatePassiveQuotaMonitor(binding.Monitor, account, usage, monitoring);
 
-            var chartSamples = BuildQuotaChartSamples(
-                trendData,
-                GetQuotaTrendBucketSize(_quotaTrendRange),
-                ShouldTrimLeadingQuotaTrendBuckets(_quotaTrendRange),
-                GetQuotaTrendLeadingContextDuration(_quotaTrendRange));
-            if (!QuotaChartSamplesEqual(binding.Chart.Samples, chartSamples))
+            if (binding.Chart is QuotaTrendChart quotaChart)
             {
-                binding.Chart.Samples = chartSamples;
+                var chartSamples = BuildQuotaChartSamples(
+                    trendData,
+                    GetQuotaTrendBucketSize(_quotaTrendRange),
+                    ShouldTrimLeadingQuotaTrendBuckets(_quotaTrendRange),
+                    GetQuotaTrendLeadingContextDuration(_quotaTrendRange));
+                if (!QuotaChartSamplesEqual(quotaChart.Samples, chartSamples))
+                {
+                    quotaChart.Samples = chartSamples;
+                }
+                quotaChart.EmptyText = trendData.EmptyText;
+                binding.ExportButton.Tag = trendData.Points;
             }
-            binding.Chart.EmptyText = trendData.EmptyText;
-            binding.ExportButton.Tag = trendData.Points;
-            binding.ModelDistribution.RangeLabel = GetModelDistributionRangeLabel(_quotaTrendRange);
+            binding.ModelDistribution.RangeLabel = GetModelDistributionRangeLabel(
+                binding.Chart is SpeedTrendChart ? _speedTrendRange : _quotaTrendRange);
             binding.ModelDistribution.Items = modelDistributionItems;
             UpdateQuotaUsageTable(binding.UsageTable, usage, priceProfile);
         }
@@ -9294,6 +9300,18 @@ public partial class Form1 : Form
                 StringComparison.OrdinalIgnoreCase));
     }
 
+    private DateTimeOffset? _composerSince;
+    internal ComposerAccount? GetComposerAccount()
+    {
+        if (_formClosed || IsDisposed || _accountLaunchInProgress != 0) return null;
+        _composerSince ??= _usageTracker.GetLatestAccountSwitchAtUtc() ?? DateTimeOffset.MinValue;
+        if (GetCurrentAccountRecord() is not { } account) return new(_composerSince.Value, null, false);
+        var usage = _quotaUsageCache == null || account.IsCompatibleApi
+            ? null : FindUsageForAccount(_quotaUsageCache, account);
+        return new(_composerSince.Value, ComposerStatistics.FiveHour(usage, account.IsCompatibleApi, DateTimeOffset.UtcNow),
+            account.IsCompatibleApi);
+    }
+
     private void SetCurrentAccount(
         string? accountName,
         bool render = true,
@@ -9332,6 +9350,7 @@ public partial class Form1 : Form
             }
         }
         _currentAccountName = normalizedAccountName;
+        if (accountChanged) _composerSince = DateTimeOffset.UtcNow;
         _appSettings.CurrentAccountName = _currentAccountName;
         if (persistSettings)
         {
@@ -11514,12 +11533,9 @@ public partial class Form1 : Form
             out var exportButton);
         card.Controls.Add(trendToolbar);
 
-        var chart = new QuotaTrendChart
+        var showSpeed = _quotaTrendScopes[QuotaAccountIdentity.CreateKey(account)] == QuotaTrendScope.Speed;
+        Control chart = showSpeed ? new SpeedTrendChart(_store.RootPath, _palette, _speedTrendRange) : new QuotaTrendChart
         {
-            Left = innerLeft,
-            Top = trendToolbar.Bottom + 8,
-            Width = innerWidth,
-            Height = GetQuotaTrendChartHeight(innerWidth),
             Metric = _quotaTrendMetric,
             Samples = BuildQuotaChartSamples(
                 new QuotaTrendDisplayData(
@@ -11543,6 +11559,8 @@ public partial class Form1 : Form
             MutedColor = _palette.MutedTextColor,
             BackColor = _palette.SurfaceAltColor
         };
+        chart.SetBounds(innerLeft, trendToolbar.Bottom + 8, innerWidth, GetQuotaTrendChartHeight(innerWidth));
+        if (showSpeed) exportButton.Tag = chart;
         card.Controls.Add(chart);
 
         // Model statistics share the trend toolbar above. Both the selected time range
@@ -11558,7 +11576,7 @@ public partial class Form1 : Form
                 innerWidth,
                 modelDistributionItems.Count,
                 Math.Max(1F, DeviceDpi / 96F)),
-            RangeLabel = GetModelDistributionRangeLabel(_quotaTrendRange),
+            RangeLabel = GetModelDistributionRangeLabel(showSpeed ? _speedTrendRange : _quotaTrendRange),
             Items = modelDistributionItems,
             SurfaceColor = _palette.SurfaceAltColor,
             BorderColor = _palette.BorderColor,
@@ -12310,12 +12328,14 @@ public partial class Form1 : Form
             _quotaTrendScopes[accountKey] = scope;
         }
 
+        var showSpeed = scope == QuotaTrendScope.Speed;
         var realtimeWidth = MeasureActionButtonWidth("全部日志", 112);
         var monitoringWidth = MeasureActionButtonWidth("本轮监测", 124);
+        var speedWidth = MeasureActionButtonWidth("tok/s", 76);
         var apiMetricWidth = MeasureActionButtonWidth("API 等值", 88);
         var tokenMetricWidth = MeasureActionButtonWidth("Token", 76);
         var exportWidth = MeasureActionButtonWidth("导出 CSV", 108);
-        var ranges = new (string Label, TimeSpan Range)[]
+        (string Label, TimeSpan Range)[] ranges = showSpeed ? SpeedTrendChart.Ranges : new (string Label, TimeSpan Range)[]
         {
             ("1h", TimeSpan.FromHours(1)),
             ("5h", TimeSpan.FromHours(5)),
@@ -12329,13 +12349,25 @@ public partial class Form1 : Form
         const int rangeGap = 6;
         var rangeGroupWidth = rangeWidths.Sum() + (rangeGap * (ranges.Length - 1));
         const int metricGap = 6;
-        var metricGroupWidth = apiMetricWidth + metricGap + tokenMetricWidth;
+        var metricGroupWidth = showSpeed ? 0 : 18 + apiMetricWidth + metricGap + tokenMetricWidth;
         var singleLineRequiredWidth =
-            16 + realtimeWidth + 8 + monitoringWidth + 18 + rangeGroupWidth +
-            18 + metricGroupWidth + 18 + exportWidth + 16;
+            16 + realtimeWidth + 8 + monitoringWidth + 8 + speedWidth + 18 + rangeGroupWidth +
+            metricGroupWidth + 18 + exportWidth + 16;
         var compact = width < singleLineRequiredWidth;
-        var veryCompact = compact &&
-            width < 16 + rangeGroupWidth + 18 + metricGroupWidth + 16;
+        var veryCompact = compact && !showSpeed &&
+            width < 16 + rangeGroupWidth + metricGroupWidth + 16;
+        // Trim the generous button padding before wrapping controls on high-DPI screens.
+        var firstRowSpace = width - 32 - 8 - 8 - 12;
+        var requested = realtimeWidth + monitoringWidth + speedWidth + exportWidth;
+        if (firstRowSpace < requested)
+        {
+            realtimeWidth = realtimeWidth * firstRowSpace / requested;
+            monitoringWidth = monitoringWidth * firstRowSpace / requested;
+            speedWidth = speedWidth * firstRowSpace / requested;
+            exportWidth = exportWidth * firstRowSpace / requested;
+        }
+        if (rangeGroupWidth > width - 32)
+            Array.Fill(rangeWidths, Math.Max(1, (width - 32 - rangeGap * (ranges.Length - 1)) / ranges.Length));
         var toolbar = new RoundedPanel
         {
             Left = left,
@@ -12399,12 +12431,24 @@ public partial class Form1 : Form
                     : "尚未建立监测周期；开启额度监测后即可查看本轮数据。");
         toolbar.Controls.Add(monitoring);
 
+        var speed = MakeActionButton("tok/s", monitoring.Right + 8, firstRowTop, speedWidth, showSpeed);
+        speed.Height = 36;
+        speed.UseMnemonic = false;
+        speed.AccessibleName = "整体输出速度 tok/s";
+        speed.Click += (_, _) =>
+        {
+            _quotaTrendScopes[accountKey] = QuotaTrendScope.Speed;
+            RenderCards();
+        };
+        _toolTip.SetToolTip(speed, "汇总本机全部账号和对话的输出速度。平均速度按输出 Token 总数除以有效生成总时长计算。");
+        toolbar.Controls.Add(speed);
+
         var buttonTop = compact ? 50 : 8;
-        var rangeLeft = compact ? 16 : monitoring.Right + 18;
+        var rangeLeft = compact ? 16 : speed.Right + 18;
         for (var index = 0; index < ranges.Length; index++)
         {
             var option = ranges[index];
-            var selected = _quotaTrendRange == option.Range;
+            var selected = (showSpeed ? _speedTrendRange : _quotaTrendRange) == option.Range;
             var button = MakeActionButton(option.Label, rangeLeft, buttonTop, rangeWidths[index], selected);
             button.Height = 36;
             button.Font = UiFontCache.Get(Font.FontFamily, 8F, selected ? FontStyle.Bold : FontStyle.Regular);
@@ -12414,7 +12458,8 @@ public partial class Form1 : Form
             }
             button.Click += (_, _) =>
             {
-                _quotaTrendRange = option.Range;
+                if (showSpeed) _speedTrendRange = option.Range;
+                else _quotaTrendRange = option.Range;
                 RenderCards();
             };
             toolbar.Controls.Add(button);
@@ -12425,45 +12470,23 @@ public partial class Form1 : Form
         var metricLeft = veryCompact
             ? 16
             : rangeLeft - rangeGap + 18;
-        var apiMetric = MakeActionButton(
-            "API 等值",
-            metricLeft,
-            metricTop,
-            apiMetricWidth,
-            _quotaTrendMetric == QuotaTrendMetric.ApiEquivalent);
-        apiMetric.Height = 36;
-        apiMetric.UseMnemonic = false;
-        if (apiMetric is ModernButton apiMetricButton)
+        if (!showSpeed)
         {
-            apiMetricButton.AutoShrinkText = false;
+            void AddMetric(string text, int x, int size, QuotaTrendMetric metric, string hint)
+            {
+                var button = MakeActionButton(text, x, metricTop, size, _quotaTrendMetric == metric);
+                button.Height = 36;
+                button.UseMnemonic = false;
+                if (button is ModernButton modern) modern.AutoShrinkText = false;
+                button.Click += (_, _) => { _quotaTrendMetric = metric; RenderCards(); };
+                _toolTip.SetToolTip(button, hint);
+                toolbar.Controls.Add(button);
+            }
+            AddMetric("API 等值", metricLeft, apiMetricWidth, QuotaTrendMetric.ApiEquivalent,
+                "按各模型的 sub2api 实际账单口径显示每个时间段的美元等值。");
+            AddMetric("Token", metricLeft + apiMetricWidth + metricGap, tokenMetricWidth, QuotaTrendMetric.Tokens,
+                "按日志中的真实 Token 数显示每个时间段的用量。");
         }
-        apiMetric.Click += (_, _) =>
-        {
-            _quotaTrendMetric = QuotaTrendMetric.ApiEquivalent;
-            RenderCards();
-        };
-        _toolTip.SetToolTip(apiMetric, "按各模型的 sub2api 实际账单口径显示每个时间段的美元等值。");
-        toolbar.Controls.Add(apiMetric);
-
-        var tokenMetric = MakeActionButton(
-            "Token",
-            apiMetric.Right + metricGap,
-            metricTop,
-            tokenMetricWidth,
-            _quotaTrendMetric == QuotaTrendMetric.Tokens);
-        tokenMetric.Height = 36;
-        tokenMetric.UseMnemonic = false;
-        if (tokenMetric is ModernButton tokenMetricButton)
-        {
-            tokenMetricButton.AutoShrinkText = false;
-        }
-        tokenMetric.Click += (_, _) =>
-        {
-            _quotaTrendMetric = QuotaTrendMetric.Tokens;
-            RenderCards();
-        };
-        _toolTip.SetToolTip(tokenMetric, "按日志中的真实 Token 数显示每个时间段的用量。");
-        toolbar.Controls.Add(tokenMetric);
 
         var trendData = GetQuotaTrendData(account, usage, priceProfile, passiveMonitoring);
         trendPoints = trendData.Points;
@@ -12483,11 +12506,14 @@ public partial class Form1 : Form
             modernExportButton.AutoShrinkText = false;
         }
         export.Tag = trendPoints;
-        export.Click += (_, _) => ExportQuotaTrendCsv(
-            account,
-            export.Tag as IReadOnlyList<PassiveQuotaTrendPoint> ?? []);
+        export.Click += (_, _) =>
+        {
+            if (export.Tag is SpeedTrendChart speedChart) ExportSpeedCsv(speedChart.Records);
+            else ExportQuotaTrendCsv(account, export.Tag as IReadOnlyList<PassiveQuotaTrendPoint> ?? []);
+        };
         _toolTip.SetToolTip(
             export,
+            showSpeed ? "导出所选时段的整体输出速度明细，不含账号和对话信息。" :
             scope == QuotaTrendScope.Monitoring
                 ? "导出当前显示的本轮监测数据；关闭后的上一轮数据保持冻结。"
                 : $"导出当前显示的 {GetQuotaTrendRangeLabel(_quotaTrendRange)} 日志；不包含聊天内容或凭据。");
@@ -12518,6 +12544,7 @@ public partial class Form1 : Form
         }
 
         var hasMonitoringEpoch = monitoringState?.StartedAtUtc.HasValue == true;
+        var range = scope == QuotaTrendScope.Speed ? _speedTrendRange : _quotaTrendRange;
         var nowUtc = DateTimeOffset.UtcNow;
         DateTimeOffset fromUtc;
         DateTimeOffset throughUtc;
@@ -12527,7 +12554,7 @@ public partial class Form1 : Form
             throughUtc = monitoringState.IsEnabled
                 ? nowUtc
                 : monitoringState.StoppedAtUtc ?? nowUtc;
-            fromUtc = GetQuotaTrendStartUtc(_quotaTrendRange, throughUtc);
+            fromUtc = GetQuotaTrendStartUtc(range, throughUtc);
             if (monitoringStarted > fromUtc)
             {
                 fromUtc = monitoringStarted;
@@ -12539,7 +12566,7 @@ public partial class Form1 : Form
         else
         {
             throughUtc = nowUtc;
-            fromUtc = GetQuotaTrendStartUtc(_quotaTrendRange, throughUtc);
+            fromUtc = GetQuotaTrendStartUtc(range, throughUtc);
             emptyText = scope == QuotaTrendScope.Monitoring
                 ? "尚未建立监测周期；请先开启额度监测"
                 : "这个时间段还没有自然使用记录";
@@ -12564,7 +12591,7 @@ public partial class Form1 : Form
                 usage,
                 item => EstimateUsageEventCost(item, priceProfile),
                 fromUtc,
-                GetQuotaTrendBucketSize(_quotaTrendRange),
+                GetQuotaTrendBucketSize(range),
                 throughUtc,
                 officialObservations);
         return new QuotaTrendDisplayData(
@@ -12632,12 +12659,12 @@ public partial class Form1 : Form
             preferredResetAtUtc);
     }
 
-    private static DateTimeOffset GetQuotaTrendStartUtc(TimeSpan range, DateTimeOffset throughUtc)
+    internal static DateTimeOffset GetQuotaTrendStartUtc(TimeSpan range, DateTimeOffset throughUtc)
     {
         var normalizedThroughUtc = throughUtc.ToUniversalTime();
         if (range <= TimeSpan.FromHours(1))
         {
-            return normalizedThroughUtc - TimeSpan.FromHours(1);
+            return normalizedThroughUtc - range;
         }
         if (range <= TimeSpan.FromHours(5))
         {
@@ -12886,11 +12913,36 @@ public partial class Form1 : Form
 
     private static string GetModelDistributionRangeLabel(TimeSpan range)
     {
+        if (range < TimeSpan.FromHours(1)) return $"{range.TotalMinutes:0} 分钟";
         if (range <= TimeSpan.FromHours(1)) return "1h";
         if (range <= TimeSpan.FromHours(5)) return "5h";
         if (range <= TimeSpan.FromHours(24)) return "今天";
         if (range <= TimeSpan.FromDays(7)) return "本周";
         return "本月";
+    }
+
+    private void ExportSpeedCsv(ComposerSpeedSample[] samples)
+    {
+        if (samples.Length == 0)
+        {
+            _statusBox.Text = "所选时段暂无有效的输出速度记录。";
+            return;
+        }
+        using var dialog = new SaveFileDialog
+        {
+            Title = "导出整体输出速度", Filter = "CSV 文件 (*.csv)|*.csv",
+            FileName = $"codex-speed-{DateTime.Now:yyyyMMdd-HHmm}.csv"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            File.WriteAllLines(dialog.FileName, SpeedTrendChart.Csv(samples), new System.Text.UTF8Encoding(true));
+            _statusBox.Text = $"已导出 {samples.Length} 条输出速度记录。";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowError("无法保存速度记录。" + ex.Message);
+        }
     }
 
     private void ExportQuotaTrendCsv(
@@ -16461,6 +16513,7 @@ public partial class Form1 : Form
         SetButtonsEnabled(false);
         buttonsLocked = true;
         _statusBox.Text = "正在准备启动，检查配置与网关；可点击其他账号改选…";
+        _toolTip.SetToolTip(_statusBox, null);
         _statusBox.Refresh();
         launchProgress.Start();
         try
@@ -16488,8 +16541,12 @@ public partial class Form1 : Form
                 var result = await observation.Task.WaitAsync(cancellationToken);
                 launchProgress.Stop();
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!_formClosed && !IsDisposed && !Disposing) _statusBox.Text = result +
-                    (string.IsNullOrEmpty(launchTrace.ModelCatalogWarning) ? "" : " " + launchTrace.ModelCatalogWarning);
+                if (!_formClosed && !IsDisposed && !Disposing)
+                {
+                    _statusBox.Text = result +
+                        (string.IsNullOrEmpty(launchTrace.ModelCatalogWarning) ? "" : " " + launchTrace.ModelCatalogWarning);
+                    _toolTip.SetToolTip(_statusBox, $"{_statusBox.Text}\n{_toolTip.GetToolTip(_statusBox)}".TrimEnd());
+                }
             }
             return launched;
         }

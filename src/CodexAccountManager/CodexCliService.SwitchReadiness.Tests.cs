@@ -29,8 +29,12 @@ public sealed partial class CodexCliService
             client.Connect(IPAddress.Loopback, port);
             using var accepted = server.AcceptTcpClient();
             Require(FindBridgeBlocker([port], false) == "bridge-listener", "live listener missed");
+            Require(FindBridgeBlocker([], true, [port]) == "bridge-listener" &&
+                    FindBridgeBlocker([port], true, [port]) == "bridge-listener",
+                "the shared shutdown sample missed a captured port or relaxed its ownership check");
             Require(!IsOfficialNativeFastCdpPortAvailable(port), "live listener selected for launch");
             server.Stop();
+            Require(FindBridgeBlocker([], true, [port]) == null, "released captured port still blocks launch");
             Require(FindBridgeBlocker([port], false) == null,
                 "an established connection was mistaken for a listening socket");
         }

@@ -31,6 +31,61 @@ static class Program
             }
         }
 
+        var composerTest = Array.IndexOf(args, "--composer-self-test");
+        if (composerTest >= 0)
+        {
+            try
+            {
+                ApplicationConfiguration.Initialize();
+                ComposerStatisticsTests.Validate(composerTest + 1 < args.Length ? args[composerTest + 1] : null);
+                Console.WriteLine("Composer metrics, switching, 5h quota and adaptive layout passed.");
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        }
+
+        if (args.Contains("--composer-monitor", StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                ApplicationConfiguration.Initialize();
+                return ComposerStatisticsMonitor.Run();
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex.GetType().Name); return 1; }
+        }
+        var composerSmoke = Array.IndexOf(args, "--composer-smoke-test");
+        if (composerSmoke >= 0 && composerSmoke + 1 < args.Length &&
+            int.TryParse(args[composerSmoke + 1], out var smokePid))
+        {
+            ApplicationConfiguration.Initialize();
+            return ComposerStatisticsWindow.SmokeTest(smokePid);
+        }
+        var composerAudit = Array.IndexOf(args, "--audit-composer");
+        if (composerAudit >= 0 && composerAudit + 1 < args.Length &&
+            int.TryParse(args[composerAudit + 1], out var composerPid))
+        {
+            try
+            {
+                ApplicationConfiguration.Initialize();
+                using var process = System.Diagnostics.Process.GetProcessById(composerPid);
+                var anchor = ComposerAnchor.Locate(process.MainWindowHandle, requireForeground: false);
+                if (anchor == null) { Console.WriteLine("Composer not located."); return 1; }
+                var reader = new ComposerStatisticsReader(CodexCliService.GetDefaultCodexHome());
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var measured = reader.Read(DateTimeOffset.MinValue);
+                var elapsed = clock.ElapsedMilliseconds;
+                var recent = reader.Recent(DateTimeOffset.UtcNow);
+                clock.Restart();
+                reader.Read(DateTimeOffset.MinValue);
+                Console.WriteLine($"Gap={anchor.Value.Gap} foreground={anchor.Value.IsCurrent} " +
+                    $"speed={measured.TokensPerSecond:F1} cache={measured.CachePercent:F1} context={measured.ContextPercent:F1} " +
+                    $"samples={recent.Length} average={ComposerSpeedSample.Average(recent):F1} " +
+                    $"firstReadMs={elapsed} nextReadMs={clock.Elapsed.TotalMilliseconds:F1}");
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex.GetType().Name); return 1; }
+        }
+
         var uiPreview = Array.IndexOf(args, "--ui-preview");
         if (uiPreview >= 0 && uiPreview + 1 < args.Length)
         {
@@ -517,6 +572,9 @@ static class Program
             try
             {
                 var mainForm = new Form1(preserveExistingPatGateway, refreshNativeFastBridge);
+                using var composerOwner = ComposerStatisticsMonitor.RegisterManager();
+                using var speedHistory = SpeedHistory.Start(managerRoot);
+                using var composerStatistics = new ComposerStatisticsWindow(mainForm.GetComposerAccount);
                 try
                 {
                     activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, activateEventName);

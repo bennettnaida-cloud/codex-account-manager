@@ -10,18 +10,20 @@ public sealed partial class CodexCliService
 {
     private static readonly TimeSpan DesktopDatabaseTimeout = TimeSpan.FromSeconds(5);
 
-    private static string? FindBridgeBlocker(IReadOnlyCollection<int> ports, bool requireOfficialOwner)
+    private static string? FindBridgeBlocker(IReadOnlyCollection<int> ports, bool requireOfficialOwner,
+        IReadOnlyCollection<int>? shutdownPorts = null)
     {
-        if (ports.Count == 0) return null;
+        if (ports.Count == 0 && shutdownPorts is not { Count: > 0 }) return null;
         try
         {
             // Rebinding is for choosing a NEW endpoint. For shutdown, observe only
             // listeners, never make a probe socket briefly look like the old bridge.
             foreach (var endpoint in IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners())
             {
-                if (!ports.Contains(endpoint.Port) ||
-                    !(endpoint.Address.Equals(IPAddress.Loopback) || endpoint.Address.Equals(IPAddress.Any)))
+                if (!(endpoint.Address.Equals(IPAddress.Loopback) || endpoint.Address.Equals(IPAddress.Any)))
                     continue;
+                if (shutdownPorts?.Contains(endpoint.Port) == true) return "bridge-listener";
+                if (!ports.Contains(endpoint.Port)) continue;
                 if (!requireOfficialOwner || TryGetOfficialCodexLoopbackListenerIdentity(endpoint.Port, out _))
                     return "bridge-listener";
             }

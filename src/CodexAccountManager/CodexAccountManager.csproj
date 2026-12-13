@@ -31,6 +31,8 @@
     <EmbeddedResource Include="..\..\assets\theme\amethyst-orbit.png" LogicalName="AmethystTheme.amethyst-orbit.png" />
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.9" />
     <PackageReference Include="SQLitePCLRaw.provider.winsqlite3" Version="3.0.3" />
+    <!-- Read only the native composer's accessibility bounds without bundling WPF. -->
+    <PackageReference Include="Interop.UIAutomationClient" Version="10.19041.0" />
     <!-- Managed zstd decoder used to inspect/replay Codex model requests.  The
          desktop client may send Content-Encoding: zstd; keeping the decoder
          in-process avoids rejecting an otherwise valid request or depending on

@@ -4,6 +4,70 @@ namespace CodexAccountManager;
 
 public partial class Form1
 {
+    internal static void RenderSpeedPreview(string preview)
+    {
+        var root = Directory.CreateTempSubdirectory("cam-speed-ui-");
+        const string variable = "CODEX_ACCOUNT_MANAGER_HOME";
+        const string shared = "CODEX_ACCOUNT_MANAGER_SHARED_CODEX_HOME";
+        var previous = Environment.GetEnvironmentVariable(variable);
+        var oldShared = Environment.GetEnvironmentVariable(shared);
+        Environment.SetEnvironmentVariable(variable, root.FullName);
+        Environment.SetEnvironmentVariable(shared, Path.Combine(root.FullName, "shared"));
+        try
+        {
+            using var form = new Form1(true, renderSample: true) { ShowInTaskbar = false, Opacity = 0 };
+            var demo = new AccountRecord
+            {
+                Name = "Preview", CodexHome = Path.Combine(root.FullName, "demo"), AuthKind = AccountAuthKind.CompatibleApi
+            };
+            form._accounts = [demo];
+            var key = QuotaAccountIdentity.CreateKey(demo);
+            var end = new DateTimeOffset(2026, 12, 12, 9, 30, 0, TimeSpan.Zero);
+            var samples = Enumerable.Range(0, 90).Where(i => i < 22 || i > 30).Select(i =>
+                new ComposerSpeedSample(end.AddSeconds(-895 + 10 * i),
+                    (int)(138 + 31 * Math.Sin(i * .52) + 12 * Math.Cos(i * 1.64) + i % 13), 1900)).ToArray();
+            foreach (var (width, mode, scope, suffix) in new[]
+            {
+                (1358, ThemeMode.Galaxy, QuotaTrendScope.Speed, ".manager.png"),
+                (900, ThemeMode.PureWhite, QuotaTrendScope.Speed, ".compact.png"),
+                (1358, ThemeMode.Galaxy, QuotaTrendScope.Realtime, ".toolbar.png")
+            })
+            {
+                form._palette = form._themeService.GetPalette(mode);
+                form._quotaTrendScopes[key] = scope;
+                using var card = form.CreateQuotaUsageDetailCard(demo,
+                    new AccountUsageSummary { AccountName = demo.Name, AccountKey = key }, width + 44);
+                var binding = (QuotaUsageDetailBinding)card.Tag!;
+                var toolbar = binding.ExportButton.Parent!;
+                var buttons = toolbar.Controls.OfType<Button>().ToArray();
+                var speed = buttons.Single(b => b.Text == "tok/s");
+                var monitoring = buttons.Single(b => b.Text == "本轮监测");
+                if (speed.Left != monitoring.Right + 8 || speed.Top != monitoring.Top ||
+                    buttons.Any(b => !toolbar.ClientRectangle.Contains(b.Bounds) ||
+                    buttons.Any(other => other != b && b.Bounds.IntersectsWith(other.Bounds))))
+                    throw new InvalidOperationException("Speed toolbar geometry");
+                var chart = binding.Chart as SpeedTrendChart;
+                if (scope == QuotaTrendScope.Speed && (chart == null || buttons.Length != 9 || binding.ExportButton.Tag != chart))
+                    throw new InvalidOperationException("Speed chart, five time ranges and export binding");
+                using var image = new Bitmap(width, toolbar.Height + (chart == null ? 0 : 8 + chart.Height));
+                using (var g = Graphics.FromImage(image)) g.Clear(form._palette.CardColor);
+                toolbar.DrawToBitmap(image, new Rectangle(Point.Empty, toolbar.Size));
+                if (chart != null)
+                {
+                    chart.SetSamples(samples, end);
+                    chart.DrawToBitmap(image, new Rectangle(0, toolbar.Height + 8, width, chart.Height));
+                }
+                image.Save(Path.ChangeExtension(preview, suffix), ImageFormat.Png);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, previous);
+            Environment.SetEnvironmentVariable(shared, oldShared);
+            root.Delete(recursive: true);
+        }
+    }
+
     // Exercise the production controls in a throwaway profile without running
     // login, client activation, automatic updates, or the normal startup tasks.
     internal static void RenderUiPreview(string directory, bool captureMotion)

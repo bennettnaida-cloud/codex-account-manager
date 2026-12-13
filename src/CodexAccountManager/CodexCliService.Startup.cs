@@ -316,17 +316,29 @@ public sealed partial class CodexCliService
         CurrentLaunch.Value?.StartPageObservation();
         if (allowRendererPatch && port.HasValue)
             StartOptionalFastWithoutReload(port.Value, identity, launchGeneration);
-        ObserveOfficialStartupInBackground(baseline, identity, launchStartedUtc,
-            launchGeneration, port, allowRendererPatch);
+        ObserveOfficialStartupInBackground(baseline, identity, launchStartedUtc, launchGeneration);
         return true;
+    }
+
+    private static string DescribeIncompleteStartup(StartupProcessState state, bool visible,
+        bool runtime, bool logAvailable)
+    {
+        if (state == StartupProcessState.Exited) return "Codex 启动进程已退出，请查看启动诊断。";
+        if (state == StartupProcessState.Unobservable)
+            return "未确认 Codex 进程状态，请查看客户端窗口。";
+        if (!visible) return "Codex 进程仍在运行，未确认主窗口已显示。";
+        if (!logAvailable) return "Codex 窗口已打开，启动日志不可用，未确认页面状态。";
+        return runtime
+            ? "Codex 窗口和后台服务已运行，未确认页面加载完成。"
+            : "Codex 窗口已打开，未确认后台服务就绪。";
     }
 
     private static void ObserveOfficialStartupInBackground(
         OfficialCodexLogBaseline baseline, WindowsClientActivationIdentity identity,
-        DateTime originalLaunchStartedUtc, long generation, int? nativeFastPort, bool optionalFast)
+        DateTime originalLaunchStartedUtc, long generation)
     {
         var trace = CurrentLaunch.Value;
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
             try
             {
@@ -335,6 +347,7 @@ public sealed partial class CodexCliService
                 var clock = Stopwatch.StartNew();
                 var visibleRecorded = false;
                 var runtimeRecorded = false;
+                var nextRuntimeCheck = TimeSpan.Zero;
                 while (clock.Elapsed < OfficialCodexPrimaryPageReadyTimeout &&
                        trace?.Cancellation.IsCancellationRequested != true &&
                        IsCurrentWindowsClientLaunchGeneration(generation))
@@ -347,8 +360,11 @@ public sealed partial class CodexCliService
                         {
                             LaunchPhase("official-activation-handoff-verified", "Codex 正在完成启动交接…",
                                 $"old_pid={identity.ProcessId}; pid={handoff.ProcessId}; start_ticks={handoff.StartTimeUtcTicks}");
+                            if (!ReferenceEquals(Interlocked.CompareExchange(
+                                    ref _pendingOfficialStartup, handoff, identity), identity)) return;
                             identity = handoff;
-                            Volatile.Write(ref _pendingOfficialStartup, identity);
+                            visibleRecorded = runtimeRecorded = false;
+                            nextRuntimeCheck = TimeSpan.Zero;
                             probe = baseline.CreateProbe(identity.ProcessId, identity.StartTimeUtcTicks,
                                 OfficialCodexLogReadinessStage.InitialLaunch);
                             continue;
@@ -377,7 +393,8 @@ public sealed partial class CodexCliService
                     {
                         Interlocked.CompareExchange(ref _pendingOfficialStartup, null, identity);
                         LaunchPhase("official-main-page-interactive", "Codex 主页面已就绪",
-                            $"pid={identity.ProcessId}; start_ticks={identity.StartTimeUtcTicks}; evidence=routes-and-ready; reload=false; " +
+                            $"pid={identity.ProcessId}; start_ticks={identity.StartTimeUtcTicks}; " +
+                            $"evidence={(probe.UsedMainFrameEvidence ? "primary-frame-local-routes" : "routes-and-ready")}; reload=false; " +
                             $"app_server_utc={probe.AppServerConnectedAtUtc:O}; routes_utc={probe.RoutesMountedAtUtc:O}; ready_utc={probe.ReadyAtUtc:O}");
                         trace?.FinishPageObservation("Codex 主页面已就绪。");
                         return;
@@ -389,32 +406,42 @@ public sealed partial class CodexCliService
                         trace?.FinishPageObservation("Codex 报告初始化错误；已保留窗口和账号，请查看启动诊断。");
                         return;
                     }
-                    if (!runtimeRecorded && IsWindowsClientRuntimeHealthySince(
-                            originalLaunchStartedUtc.AddSeconds(-2), identity))
+                    // Runtime checks cannot succeed before a window and need a process snapshot.
+                    if (visibleRecorded && !runtimeRecorded && state == StartupProcessState.Alive &&
+                        clock.Elapsed >= nextRuntimeCheck)
                     {
-                        runtimeRecorded = true;
-                        LaunchPhase("official-runtime-observed", "Codex 窗口和后台进程已运行…",
-                            $"pid={identity.ProcessId}; log_probe_available={probe.IsAvailable}; interactive=not-yet-verified");
+                        nextRuntimeCheck = clock.Elapsed + TimeSpan.FromSeconds(1);
+                        if (IsWindowsClientRuntimeHealthySince(originalLaunchStartedUtc.AddSeconds(-2), identity))
+                        {
+                            runtimeRecorded = true;
+                            LaunchPhase("official-runtime-observed", "Codex 后台服务已运行，正在加载主页面…",
+                                $"pid={identity.ProcessId}; log_probe_available={probe.IsAvailable}; interactive=not-yet-verified");
+                        }
                     }
-                    Thread.Sleep(100); // Sampling, not a mandatory startup delay.
+                    await Task.Delay(visibleRecorded ? 350 : 250, trace?.Cancellation ?? default).ConfigureAwait(false);
                 }
                 if (trace?.Cancellation.IsCancellationRequested != true && IsCurrentWindowsClientLaunchGeneration(generation))
-                    LaunchPhase("official-readiness-observation-ended", "Codex 已启动，页面就绪尚未确认",
+                {
+                    var state = ObserveStartupIdentity(identity);
+                    var status = DescribeIncompleteStartup(state, visibleRecorded, runtimeRecorded, probe.IsAvailable);
+                    LaunchPhase("official-readiness-observation-ended", status,
                         $"pid={identity.ProcessId}; visible={visibleRecorded}; runtime={runtimeRecorded}; " +
-                        $"log_probe_available={probe.IsAvailable}; process_state={ObserveStartupIdentity(identity)}; " +
+                        $"log_probe_available={probe.IsAvailable}; process_state={state}; " +
                         "restart=false; navigation=false; observation_timeout_not_window_latency=true");
+                    trace?.FinishPageObservation(status);
+                }
             }
+            catch (OperationCanceledException) when (trace?.Cancellation.IsCancellationRequested == true) { }
             catch (Exception ex)
             {
                 WriteWindowsClientLaunchDiagnostic("official-observation-unavailable",
                     $"pid={identity.ProcessId}; error_type={ex.GetType().Name}; restart=false; navigation=false");
+                trace?.FinishPageObservation("启动状态检测异常，未确认页面状态，请查看 Codex 窗口。");
             }
             finally
             {
                 Interlocked.CompareExchange(ref _pendingOfficialStartup, null, identity);
-                trace?.FinishPageObservation(IsCurrentWindowsClientLaunchGeneration(generation)
-                    ? "Codex 窗口已启动，但尚未确认主页面就绪。若仍停在标志页，请检查所选账号节点对官方登录和功能服务的连接。"
-                    : "本次启动观察已被新的启动取代。");
+                trace?.FinishPageObservation("本次启动观察已被新的启动取代。");
             }
         });
     }
@@ -665,6 +692,12 @@ public sealed partial class CodexCliService
             trace.FinishPageObservation("timeout");
             Require(trace.PageObservation.Task.Result == "ready", "late observer cleanup cannot overwrite readiness");
         }
+        Require(DescribeIncompleteStartup(StartupProcessState.Exited, true, true, true).Contains("已退出") &&
+            DescribeIncompleteStartup(StartupProcessState.Unobservable, true, true, true).Contains("未确认") &&
+            DescribeIncompleteStartup(StartupProcessState.Alive, false, false, true).Contains("未确认主窗口") &&
+            DescribeIncompleteStartup(StartupProcessState.Alive, true, false, false).Contains("日志不可用") &&
+            DescribeIncompleteStartup(StartupProcessState.Alive, true, true, true).Contains("未确认页面"),
+            "incomplete observation must not infer a network error or a loaded page");
         ValidateDesktopNativePluginPreservation();
         using (var first = new DesktopLaunchLease())
         {
@@ -780,6 +813,7 @@ public sealed partial class CodexCliService
             processState = ObserveStartupIdentity(identity).ToString(),
             runtimeHealthy = IsWindowsClientRuntimeHealthySince(main.StartTime.ToUniversalTime().AddSeconds(-2), identity),
             observationOnly = true, children, replayedOfficialLogReadiness = replayedReadiness.ToString(),
+            replay.UsedMainFrameEvidence,
             standardMainWindowFound = main.MainWindowHandle != IntPtr.Zero,
             windowFound = window != null, windowVisible = window?.Visible,
             windowMinimized = window?.Minimized, windowClassName = window?.ClassName,
@@ -788,6 +822,7 @@ public sealed partial class CodexCliService
 
     internal static void ValidateWindowsStartupSafety()
     {
+        ComposerStatisticsTests.Validate();
         ValidateOfficialCodexStartupObservation();
         OfficialCodexLogReadiness.Validate();
         CodexNativeFastBridge.ValidatePatchContract();
