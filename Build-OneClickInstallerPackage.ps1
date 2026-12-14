@@ -465,8 +465,8 @@ try {
     $bundledCliVersion = $bundledCliVersion.Trim()
     # Independent of VERSION: ordinary manager releases must reuse this CLI.
     # Change only for an explicit compatibility/security fix or user request.
-    if ($bundledCliVersion -ne '0.177.3') {
-        throw "Unexpected Codex CLI $bundledCliVersion. This release line is pinned to 0.177.3; manager version bumps must not change it."
+    if ($bundledCliVersion -ne '0.177.4') {
+        throw "Unexpected Codex CLI $bundledCliVersion. This release line is pinned to 0.177.4; manager version bumps must not change it."
     }
     [IO.File]::WriteAllText(
         (Join-Path $packageRoot 'required-cli-version.txt'),
@@ -732,7 +732,9 @@ try {
     }
     $installedCli = Join-Path $testInstallRoot '.tools\codex-cli\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe'
     $cliVersion = & $installedCli --version 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0 -or $cliVersion -notmatch 'codex-cli\s+\d+\.\d+\.\d+') { throw 'Installed Codex CLI smoke test failed.' }
+    if ($LASTEXITCODE -ne 0 -or "$cliVersion".Trim() -cne "codex-cli $bundledCliVersion") {
+        throw "Installed Codex CLI version does not match the required $bundledCliVersion."
+    }
     if ((Get-Content -LiteralPath (Join-Path $testInstallRoot 'accounts.json') -Raw).Trim() -ne '[]') {
         throw 'Isolated installer did not preserve clean account defaults.'
     }

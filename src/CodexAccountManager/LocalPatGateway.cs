@@ -87,7 +87,9 @@ internal static class LocalPatGateway
     // v20 removes the weekly-only reserve; retaining v19 would silently enforce 3%.
     internal const string LegacyV20RotationProtocolValue = "request-boundary-v20";
     // v21 adds optional pre-commit Capacity Relay overload fast-retry and 1s Retry-After capping.
-    internal const string RotationProtocolValue = "request-boundary-v21";
+    internal const string LegacyV21RotationProtocolValue = "request-boundary-v21";
+    // v22 aligns the gateway fallback with the CLI shipped in 2.4.41.
+    internal const string RotationProtocolValue = "request-boundary-v22";
     private static readonly SemaphoreSlim StartupLock = new(1, 1);
     private static readonly TimeSpan StartupLockTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan DesktopStartupTimeout = TimeSpan.FromSeconds(12);
@@ -175,7 +177,7 @@ internal static class LocalPatGateway
         }
         // Only injected gates/preparation callbacks are used: no real listener, account,
         // proxy or credential is read/changed by these tests.
-        foreach (var legacyProtocol in new[] { LegacyV15RotationProtocolValue, LegacyV16RotationProtocolValue, LegacyV17RotationProtocolValue, LegacyV18RotationProtocolValue, LegacyV19RotationProtocolValue, LegacyV20RotationProtocolValue })
+        foreach (var legacyProtocol in new[] { LegacyV15RotationProtocolValue, LegacyV16RotationProtocolValue, LegacyV17RotationProtocolValue, LegacyV18RotationProtocolValue, LegacyV19RotationProtocolValue, LegacyV20RotationProtocolValue, LegacyV21RotationProtocolValue })
         {
             using var legacy = new HttpResponseMessage();
             legacy.Headers.Add(RotationProtocolHeader, legacyProtocol);
@@ -1034,6 +1036,7 @@ internal static class LocalPatGateway
 
     internal static bool IsCompatibleRotationProtocolValue(string? value) =>
         string.Equals(value, RotationProtocolValue, StringComparison.Ordinal) ||
+        string.Equals(value, LegacyV21RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV20RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
@@ -1058,6 +1061,7 @@ internal static class LocalPatGateway
     // new executable waits for a request-boundary listener hand-off.
     internal static bool IsCurrentRotationProtocolValue(string? value) =>
         string.Equals(value, RotationProtocolValue, StringComparison.Ordinal) ||
+        string.Equals(value, LegacyV21RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV20RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
@@ -1072,6 +1076,7 @@ internal static class LocalPatGateway
 
     internal static bool IsTransparentRotationProtocolValue(string? value) =>
         string.Equals(value, RotationProtocolValue, StringComparison.Ordinal) ||
+        string.Equals(value, LegacyV21RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV20RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
@@ -1091,6 +1096,7 @@ internal static class LocalPatGateway
 
     internal static bool IsConfirmedQuotaRotationProtocolValue(string? value) =>
         string.Equals(value, RotationProtocolValue, StringComparison.Ordinal) ||
+        string.Equals(value, LegacyV21RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV20RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
@@ -1137,6 +1143,7 @@ internal static class LocalPatGateway
                         string.Equals(value, LegacyV11RotationProtocolValue, StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV18RotationProtocolValue, StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV19RotationProtocolValue, StringComparison.Ordinal) ||
+                        string.Equals(value, LegacyV21RotationProtocolValue, StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV20RotationProtocolValue, StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV17RotationProtocolValue, StringComparison.Ordinal) ||
                         string.Equals(value, LegacyV16RotationProtocolValue, StringComparison.Ordinal) ||
@@ -1255,11 +1262,10 @@ internal sealed partial class LocalPatGatewayHost
     private const string WhoAmIUrl =
         "https://auth.openai.com/api/accounts/v1/user-auth-credential/whoami";
     private const string DefaultOriginator = "codex_cli_rs";
-    // gpt-6 class models reject the pre-0.153 client identity. Prefer the real incoming
-    // desktop version, but keep this floor for old or incomplete third-party callers.
-    private const string RequiredCodexVersion = "0.153.4";
+    // Keep the fallback aligned with the bundled runtime. Preserve a newer desktop version.
+    private const string RequiredCodexVersion = "0.177.4";
     private const string DefaultUserAgent =
-        "codex_cli_rs/0.153.4 (Windows 10.0.0; x86_64) codex-account-manager";
+        "codex_cli_rs/" + RequiredCodexVersion + " (Windows 10.0.0; x86_64) codex-account-manager";
     private static readonly TimeSpan IdentityCacheLifetime = TimeSpan.FromMinutes(30);
     private const int MaxCachedUpstreamClients = 32;
     private static readonly TimeSpan UpstreamClientIdleLifetime = TimeSpan.FromMinutes(30);
@@ -1560,11 +1566,12 @@ internal sealed partial class LocalPatGatewayHost
             ShouldForwardRequestHeader("x-openai-workspace-id", true) ||
             ShouldForwardRequestHeader("x-openai-future-client-metadata", true) ||
             ShouldForwardRequestHeader(LocalPatGatewayControl.ChallengeHeader, true) ||
-            !IsVersionAtLeast("0.153.4", RequiredCodexVersion) ||
-            IsVersionAtLeast("0.153.3", RequiredCodexVersion) ||
+            !IsVersionAtLeast("0.177.4", RequiredCodexVersion) ||
+            IsVersionAtLeast("0.177.3", RequiredCodexVersion) ||
             !IsCodexUserAgentAtLeast(
-                "codex_cli_rs/0.153.4 (Windows 10.0.0; x86_64)",
+                DefaultUserAgent,
                 RequiredCodexVersion) ||
+            !IsCodexUserAgentAtLeast("codex_cli_rs/0.200.0 (Windows)", RequiredCodexVersion) ||
             IsCodexUserAgentAtLeast(
                 "codex_cli_rs/0.144.4 (Windows 10.0.0; x86_64)",
                 RequiredCodexVersion))

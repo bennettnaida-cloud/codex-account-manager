@@ -191,6 +191,20 @@ internal sealed partial class AppUpdateService
             string.Equals(matched.Update?.ExistingCliSourcePath, Path.GetFullPath(cliFixtureRoot), StringComparison.OrdinalIgnoreCase),
             "Matching local CLI version did not select lightweight app-only update package.");
 
+        // A release which forces CLI installation omits appUpdate, even if the
+        // matching lightweight asset and a reusable local runtime both exist.
+        using var fullOnly = JsonDocument.Parse($$"""
+        {
+          "name": "CodexAccountManager-Windows-2.4.16.2.zip",
+          "sha256": "{{fullSha}}",
+          "cliVersion": "0.163.0"
+        }
+        """);
+        var forced = SelectPlatformUpdate(fullOnly.RootElement, releaseAssets, "2.4.16.2",
+            "abc", "https://example.invalid/rel", new[] { cliFixtureRoot });
+        Require(forced.Update?.Sha256 == fullSha && forced.Update.ExistingCliSourcePath == null &&
+            forced.Update.ReusedCliVersion == null, "Full-only update reused an existing runtime.");
+
         // Missing local CLI must fall back to full offline package.
         var missingFallback = SelectPlatformUpdate(
             matchingManifest.RootElement, releaseAssets, "2.4.16.2", "abc", "https://example.invalid/rel",

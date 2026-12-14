@@ -25,7 +25,7 @@ try {
   run('/usr/bin/codesign', ['--verify', '--deep', '--strict', installed]);
   const cli = path.join(installed, 'Contents/Resources/codex-cli/bin/codex');
   assert.match(run('/usr/bin/lipo', ['-archs', cli]), /arm64/);
-  assert.equal(run(cli, ['--version']).trim(), 'codex-cli 0.177.3');
+  assert.equal(run(cli, ['--version']).trim(), 'codex-cli 0.177.4');
   run(process.execPath, [new URL('../../tools/Test-ConfiguredModelList.cjs', import.meta.url).pathname,
     cli, new URL('../../assets/codex-models/gpt-6.1-sol.json', import.meta.url).pathname,
     'gpt-6.1-sol', 'gpt-6.1-sol']);

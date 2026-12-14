@@ -7760,6 +7760,10 @@ public sealed partial class CodexCliService
             return overridePath;
         }
 
+        // Use the shipped runtime before any stale copy extracted by the desktop.
+        // Only search relative to the executable, never the opened project.
+        if (ResolveBundledCodexCliCommand() is { } packaged) return packaged;
+
         var appCliRoot = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "OpenAI",
@@ -7781,17 +7785,6 @@ public sealed partial class CodexCliService
             catch
             {
                 // Fall through to the npm shim if the app cache cannot be enumerated.
-            }
-        }
-
-        // Keep the manager aligned with the installed desktop protocol. The packaged CLI is a
-        // compatibility fallback for machines where Codex has not populated its app cache yet.
-        foreach (var root in GetCandidateManagerRoots())
-        {
-            var localCli = Path.Combine(root, LocalCodexCliRelativePath);
-            if (File.Exists(localCli))
-            {
-                return localCli;
             }
         }
 
@@ -7955,26 +7948,6 @@ public sealed partial class CodexCliService
             throw new InvalidOperationException(
                 "聊天目录 CLI 候选没有保持随包优先、桌面逐项回退和路径去重顺序。");
         }
-    }
-
-    private static IEnumerable<string> GetCandidateManagerRoots()
-    {
-        var candidates = new List<string?>();
-        candidates.Add(Environment.GetEnvironmentVariable("CODEX_ACCOUNT_MANAGER_HOME"));
-        candidates.Add(Directory.GetCurrentDirectory());
-        candidates.Add(AppContext.BaseDirectory);
-
-        var current = AppContext.BaseDirectory;
-        for (var i = 0; i < 4 && !string.IsNullOrWhiteSpace(current); i++)
-        {
-            candidates.Add(current);
-            current = Directory.GetParent(current)?.FullName;
-        }
-
-        return candidates
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path => Path.GetFullPath(path!))
-            .Distinct(StringComparer.OrdinalIgnoreCase);
     }
 
     public void RestoreWindowsClientAccountProjection(WindowsClientAccountProjection projection)
@@ -14885,7 +14858,7 @@ public sealed partial class CodexCliService
 
     private static string? ResolveBundledCodexCliCommand()
     {
-        foreach (var root in GetCandidateManagerRoots())
+        foreach (var root in GetThreadSectionPackagedManagerRoots())
         {
             var localCli = Path.Combine(root, LocalCodexCliRelativePath);
             if (File.Exists(localCli))

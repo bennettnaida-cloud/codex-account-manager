@@ -299,25 +299,43 @@ public sealed partial class CodexCliService
         return Encoding.UTF8.GetString(bytes);
     }
 
-    private static string? ResolveModelDiscoveryCliCommand()
-    {
-        // A desktop release may ship a newer CLI than the extracted bin cache.
-        var explicitCommand = Environment.GetEnvironmentVariable("CODEX_SWITCHER_CODEX_COMMAND");
-        if (!string.IsNullOrWhiteSpace(explicitCommand) && File.Exists(explicitCommand))
-            return explicitCommand;
-        var desktop = GetCodexWindowsClientAppDirectory();
-        if (desktop != null)
-        {
-            var embedded = Path.Combine(desktop, "resources", "codex.exe");
-            if (File.Exists(embedded)) return embedded;
-        }
-        return ResolveCodexCliCommand();
-    }
-
     private static async Task<string> GetModelDiscoveryCliVersionAsync(CancellationToken cancellationToken)
     {
-        var command = ResolveModelDiscoveryCliCommand();
-        if (string.IsNullOrWhiteSpace(command)) throw new InvalidOperationException("找不到 Codex CLI，无法确定在线模型查询的客户端版本。");
+        var explicitCommand = Environment.GetEnvironmentVariable("CODEX_SWITCHER_CODEX_COMMAND");
+        if (!string.IsNullOrWhiteSpace(explicitCommand) && File.Exists(explicitCommand))
+            return await ReadDiscoveryCliVersionAsync(explicitCommand, cancellationToken);
+        var packaged = ResolveBundledCodexCliCommand();
+        var desktop = GetCodexWindowsClientAppDirectory();
+        var embedded = desktop == null ? null : Path.Combine(desktop, "resources", "codex.exe");
+        if (packaged == null)
+        {
+            var command = File.Exists(embedded) ? embedded : ResolveCodexCliCommand();
+            if (string.IsNullOrWhiteSpace(command)) throw new InvalidOperationException("找不到 Codex CLI，无法确定在线模型查询的客户端版本。");
+            return await ReadDiscoveryCliVersionAsync(command, cancellationToken);
+        }
+        var bundledVersion = await ReadDiscoveryCliVersionAsync(packaged, cancellationToken);
+        if (!File.Exists(embedded) || PathsEqual(embedded, packaged)) return bundledVersion;
+        // Desktop updates can add models between manager releases. Use only versions
+        // obtained from installed binaries, without downgrading to a stale desktop CLI.
+        try
+        {
+            var desktopVersion = await ReadDiscoveryCliVersionAsync(embedded, cancellationToken);
+            return ChooseDiscoveryVersion(bundledVersion, desktopVersion);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or TimeoutException or
+            UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return bundledVersion;
+        }
+    }
+
+    private static string ChooseDiscoveryVersion(string bundled, string desktop) =>
+        Version.TryParse(desktop.Split('-', '+')[0], out var current) &&
+        Version.TryParse(bundled.Split('-', '+')[0], out var pin) && current > pin ? desktop : bundled;
+
+    private static async Task<string> ReadDiscoveryCliVersionAsync(string command, CancellationToken cancellationToken)
+    {
         var fileInfo = new FileInfo(command);
         var key = command + "|" + fileInfo.LastWriteTimeUtc.Ticks + "|" + fileInfo.Length;
         if (ModelDiscoveryCliVersions.TryGetValue(key, out var cached)) return cached;

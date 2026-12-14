@@ -15,6 +15,10 @@ public sealed partial class CodexCliService
 
     internal static async Task ValidateAccessTokenRemoteDiscoveryAsync()
     {
+        Check(ChooseDiscoveryVersion("0.177.4", "0.177.3") == "0.177.4" &&
+              ChooseDiscoveryVersion("0.177.4", "0.177.10") == "0.177.10" &&
+              ChooseDiscoveryVersion("0.177.4", "0.177.4-beta") == "0.177.4",
+              "Prefer the new package over older desktop cache and retain later desktop upgrades");
         var directory = Path.Combine(Path.GetTempPath(), "cam-at-discovery-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try

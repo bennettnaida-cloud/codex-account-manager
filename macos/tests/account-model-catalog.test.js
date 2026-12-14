@@ -30,7 +30,7 @@ test('AT refresh bypasses static catalog/cache, uses the PAT workspace and prese
     assert.equal((await service.refresh(f.account)).count, 1);
     assert.equal(calls.length, 2);
     assert.equal(calls[1].headers['chatgpt-account-id'], 'fixture-workspace');
-    assert.match(calls[1].url, /client_version=0.177.3/);
+    assert.match(calls[1].url, /client_version=0\.177\.4/);
     assert.deepEqual(JSON.parse(fs.readFileSync(file)).models[0].future, { enabled: true });
     assert.match(fs.readFileSync(path.join(f.root, 'config.toml'), 'utf8'), /model = "gpt-6-astra"/);
     await service.refresh(f.account, { force: false });

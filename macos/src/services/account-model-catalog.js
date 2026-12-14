@@ -77,7 +77,7 @@ async function responseJson(fetchImpl, url, headers, signal) {
 }
 
 class AccountModelCatalogService {
-  constructor({ store, fetchForAccount, clientVersion = async () => '0.177.3' }) {
+  constructor({ store, fetchForAccount, clientVersion = async () => '0.177.4' }) {
     this.store = store;
     this.fetchForAccount = fetchForAccount;
     this.clientVersion = clientVersion;

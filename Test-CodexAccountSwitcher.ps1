@@ -2359,7 +2359,7 @@ if ($localPatGatewaySource -notmatch 'ProviderBaseUrl\s*=\s*ReleaseConfiguration
     $localPatGatewaySource -notmatch 'chatgpt_account_id' -or
     $localPatGatewaySource -notmatch 'chatgpt-account-id' -or
     $localPatGatewaySource -notmatch 'UseCookies\s*=\s*false' -or
-    $localPatGatewaySource -notmatch 'RequiredCodexVersion\s*=\s*"0\.153\.4"' -or
+    $localPatGatewaySource -notmatch 'RequiredCodexVersion\s*=\s*"0\.177\.4"' -or
     $localPatGatewaySource -notmatch 'ClientCompatibilityHeaderAllowList' -or
     $localPatGatewaySource -notmatch '!ShouldForwardRequestHeader\("user-agent"\)' -or
     $localPatGatewaySource -notmatch 'IsCodexUserAgentAtLeast' -or
@@ -2913,10 +2913,10 @@ $globalDesktopCandidateIndex = if ($globalCliResolverMethod.Success) {
 }
 else { -1 }
 $globalPackagedCandidateIndex = if ($globalCliResolverMethod.Success) {
-    $globalCliResolverMethod.Value.IndexOf('GetCandidateManagerRoots()', [StringComparison]::Ordinal)
+    $globalCliResolverMethod.Value.IndexOf('ResolveBundledCodexCliCommand()', [StringComparison]::Ordinal)
 }
 else { -1 }
-if ($buildLatestWorkflowSource -notmatch "@openai/codex@0\.163\.0" -or
+if ($buildLatestWorkflowSource -notmatch "@openai/codex@0\.177\.4" -or
     -not $threadSectionCliResolverMethod.Success -or
     $threadSectionPackagedCandidateIndex -lt 0 -or
     $threadSectionDesktopCandidateIndex -le $threadSectionPackagedCandidateIndex -or
@@ -2932,12 +2932,13 @@ if ($buildLatestWorkflowSource -notmatch "@openai/codex@0\.163\.0" -or
     $threadSectionCliResolverMethod.Value -notmatch 'OrderByDescending\(File\.GetLastWriteTimeUtc\)' -or
     -not $globalCliResolverMethod.Success -or
     $globalDesktopCandidateIndex -lt 0 -or
-    $globalPackagedCandidateIndex -le $globalDesktopCandidateIndex -or
+    $globalPackagedCandidateIndex -lt 0 -or
+    $globalPackagedCandidateIndex -ge $globalDesktopCandidateIndex -or
     -not $threadSectionSessionStartMethod.Success -or
     $threadSectionSessionStartMethod.Value -notmatch 'ResolveThreadSectionCodexCliCandidates\(\)' -or
     $threadSectionSessionStartMethod.Value -notmatch 'RequestAsync\(\s*"threadSection/list",\s*new JsonObject \{ \["limit"\] = 1 \}' -or
     $appServerClientSource -notmatch 'catch \(OperationCanceledException\)[\s\S]*?throw;[\s\S]*?failures\.Add') {
-    throw 'The package must pin Codex 0.153.4 for GPT-6; thread-section RPCs must search packaged CLIs only under AppContext, fall back through desktop CLIs, and leave the global resolver order unchanged.'
+    throw 'The package must pin Codex 0.177.4. Prefer the packaged CLI over desktop caches and search for packaged CLIs only relative to AppContext.'
 }
 if (-not $listThreadSectionsMethod.Success -or
     -not $listThreadsMethod.Success -or

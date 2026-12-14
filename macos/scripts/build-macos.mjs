@@ -32,8 +32,8 @@ const PACKAGING_DIR = path.join(MACOS_DIR, 'packaging');
 const APP_NAME = 'Codex Account Manager';
 const ELECTRON_VERSION = '43.8.1';
 const ELECTRON_PAYLOAD_SHA256 = '01bb5d8756d220002ed5f8dccfb5a01391c4b919667af7156257cf5252e3e8ae';
-const CODEX_CLI_VERSION = '0.177.3';
-const CODEX_CLI_PAYLOAD_SHA256 = '36c1be20358cb69de2152265ebede052e9fc5cc0160f26a739d429e87cebe357';
+const CODEX_CLI_VERSION = '0.177.4';
+const CODEX_CLI_PAYLOAD_SHA256 = '38ebfe0d774a57c9daa20db059291349f08ed8ef703497140551bd125da59131';
 const APP_VERSION = (await readFile(path.join(PROJECT_DIR, 'VERSION'), 'utf8')).trim();
 if ((process.env.CAM_VERSION && process.env.CAM_VERSION !== APP_VERSION) ||
     JSON.parse(await readFile(path.join(MACOS_DIR, 'package.json'), 'utf8')).version !== APP_VERSION)
